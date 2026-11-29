@@ -70,7 +70,13 @@ import type {RequestNode, SessionTree, TreeIssue} from './session-tree';
 
 import {formatLocalDate, formatLocalTime} from '../date';
 import {parseInstant} from './answer-store';
-import {ARCHIVED_PREFIX, ASK_LABEL, DONE_PREFIX} from './ask-format';
+import {
+  ARCHIVED_PREFIX,
+  ASK_LABEL,
+  DONE_PREFIX,
+  FYI_LABEL,
+  REPLY_LABEL,
+} from './ask-format';
 import {newestSuccessor, successorsOf} from './chain-step';
 import {handedOffAtOf} from './handoff-view';
 import {isOverarching, overarchingSetAt, pickOverarching} from './overarching';
@@ -804,7 +810,10 @@ function byCreatedAt(a: TreeIssue, b: TreeIssue): number {
 /**
  * D2: the beads this session created that nothing in the session tree holds:
  * not the session bead, a request, a request's child or a question; not
- * labelled `request` or `ask` (adopted by any session); and not the child of
+ * labelled `request` or `ask` (adopted by any session), nor `fyi` or `reply`
+ * (a light record, home-base-qx61b.2 R1: information for Justin, never work
+ * to adopt; today only a plain `br create` reaches here, so this is a guard
+ * for one filed by hand with the label); and not the child of
  * a request or of a request's child (it already hangs under a request). One
  * entry per topmost bead: a candidate whose parent is another candidate is
  * listed under it. Oldest first.
@@ -826,6 +835,8 @@ export function adoptCandidates(
       !held.has(bead.id) &&
       !bead.labels.includes(REQUEST_LABEL) &&
       !bead.labels.includes(ASK_LABEL) &&
+      !bead.labels.includes(FYI_LABEL) &&
+      !bead.labels.includes(REPLY_LABEL) &&
       !bead.parentIds.some((parent) => requestish.has(parent)),
   );
   const ids = new Map(candidates.map((bead) => [bead.id, bead]));

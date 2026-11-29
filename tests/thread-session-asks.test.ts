@@ -16,7 +16,7 @@ import type {AnswerTerminal} from '../src/thread/session-answer';
 import type {Sandbox} from './sandbox';
 
 import {afterEach, describe, expect, spyOn, test} from 'bun:test';
-import {mkdirSync, writeFileSync} from 'fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'fs';
 import {dirname, join} from 'path';
 
 import {brCreate, brList, brShow, runBr} from '../src/beads/br';
@@ -31,12 +31,20 @@ import {answersDeliveredPath, messageLogPath} from '../src/thread/archive';
 import {describeAskOutcome, fileAsk, validateAsk} from '../src/thread/ask';
 import {
   DEFAULT_JUDGED_LABEL,
+  DEFAULT_TIMEOUT_HOURS,
   P0_NO_DEFAULT,
   P4_NO_DEFAULT,
   parseAsk,
   parseOptionFlag,
+  parseTimeoutFlag,
+  readTimeout,
   renderAskDescription,
   RISKY_DEFAULT_LABEL,
+  TIMEOUT_LABEL_PREFIX,
+  TIMEOUT_MAX_HOURS,
+  TIMEOUT_MIN_HOURS,
+  timeoutDeadline,
+  timeoutLabel,
 } from '../src/thread/ask-format';
 import {renderAsk, renderAsks} from '../src/thread/ask-render';
 import {serializeMessageLine} from '../src/thread/message-log';
@@ -158,6 +166,8 @@ async function ask(
   w: World,
   overrides: Partial<typeof VALID> & {
     riskyDefault?: boolean;
+    timeout?: null | string;
+    timeoutRepeated?: boolean;
     to?: string | null;
   } = {},
 ) {
@@ -313,6 +323,226 @@ describe('validateAsk: every refusal in the design, one line each', () => {
     expect(form({approve: true, options: [], recommend: ''})).toBe('approve');
     expect(form({approve: true, do: true})).toMatch(/--do and --approve/);
   });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-nt6em.5.3.1: the timer on an optional question (T1, T2, T3),
+// with Justin's change of 2026-11-28: one 24-hour default, P2 and P3 only.
+// Negative controls: recorded in home-base-nt6em.5.3.1's notes.
+
+describe('the timer label (home-base-nt6em.5.3 T1, T3)', () => {
+  test('the constants: timeout:, 1 to 2160 hours, one 24-hour default', () => {
+    expect(TIMEOUT_LABEL_PREFIX).toBe('timeout:');
+    expect(TIMEOUT_MIN_HOURS).toBe(1);
+    expect(TIMEOUT_MAX_HOURS).toBe(2160);
+    expect(DEFAULT_TIMEOUT_HOURS).toBe(24);
+    expect(timeoutLabel(72)).toBe('timeout:72h');
+    expect(() => timeoutLabel(0)).toThrow();
+    expect(() => timeoutLabel(1.5)).toThrow();
+    expect(() => timeoutLabel(2161)).toThrow();
+  });
+
+  test('parseTimeoutFlag accepts <N>h and <N>d from 1 hour to 90 days', () => {
+    const accepted: [string, number][] = [
+      ['1h', 1],
+      ['48h', 48],
+      ['3d', 72],
+      ['90d', 2160],
+      ['2160h', 2160],
+    ];
+    for (const [raw, hours] of accepted) {
+      expect([raw, parseTimeoutFlag(raw)]).toEqual([raw, {hours, ok: true}]);
+    }
+  });
+
+  test('parseTimeoutFlag refuses everything else, each with a one-line reason', () => {
+    const refused: [string, RegExp][] = [
+      ['48', /is not <N>h or <N>d/],
+      ['1.5d', /is not <N>h or <N>d/],
+      ['2w', /is not <N>h or <N>d/],
+      ['0h', /is 0 hours, and a timer is 1 to 2160 hours/],
+      ['0d', /is 0 hours, and a timer is 1 to 2160 hours/],
+      ['91d', /is 2184 hours, and a timer is 1 to 2160 hours/],
+      ['2161h', /is 2161 hours, and a timer is 1 to 2160 hours/],
+      ['48 h', /is not <N>h or <N>d/],
+      ['-1h', /is not <N>h or <N>d/],
+      ['', /the value is empty/],
+      ['h', /is not <N>h or <N>d/],
+    ];
+    for (const [raw, reason] of refused) {
+      const parsed = parseTimeoutFlag(raw);
+      expect([raw, parsed.ok]).toEqual([raw, false]);
+      if (parsed.ok) continue;
+      expect(parsed.reason).toMatch(reason);
+      expect(parsed.reason).not.toContain('\n');
+    }
+  });
+
+  test('readTimeout: a valid label at any priority; with no label, 24 hours for P2 and P3 and none for P0, P1, P4 and an unknown priority', () => {
+    expect(readTimeout(['ask', 'timeout:48h'], 2)).toEqual({
+      hours: 48,
+      kind: 'label',
+    });
+    // A label is read at any priority: what it means on a P1 is the reader's.
+    expect(readTimeout(['timeout:5h'], 1)).toEqual({hours: 5, kind: 'label'});
+    expect(readTimeout(['timeout:2160h'], null)).toEqual({
+      hours: 2160,
+      kind: 'label',
+    });
+    expect(readTimeout(['ask'], 2)).toEqual({
+      hours: 24,
+      kind: 'priorityDefault',
+    });
+    expect(readTimeout([], 3)).toEqual({hours: 24, kind: 'priorityDefault'});
+    for (const priority of [0, 1, 4, null]) {
+      expect([priority, readTimeout(['ask'], priority)]).toEqual([
+        priority,
+        {kind: 'none'},
+      ]);
+    }
+  });
+
+  test('readTimeout: a doubled or malformed label is invalid with a reason, never the default', () => {
+    const invalid: [string[], RegExp][] = [
+      [['timeout:48h', 'timeout:24h'], /carries 2 timeout labels/],
+      [['timeout:0h'], /the label timeout:0h is not timeout:<N>h/],
+      [['timeout:48'], /the label timeout:48 is not timeout:<N>h/],
+      [['timeout:2d'], /the label timeout:2d is not timeout:<N>h/],
+      [['timeout:h'], /the label timeout:h is not timeout:<N>h/],
+      [['timeout:1.5h'], /the label timeout:1.5h is not timeout:<N>h/],
+      [['timeout:2161h'], /the label timeout:2161h is not timeout:<N>h/],
+      [['timeout:048h'], /the label timeout:048h is not timeout:<N>h/],
+    ];
+    for (const [labels, reason] of invalid) {
+      // P2 and P3 have a default, so a fallback would show here.
+      for (const priority of [2, 3]) {
+        const read = readTimeout(['ask', ...labels], priority);
+        expect([labels, priority, read.kind]).toEqual([
+          labels,
+          priority,
+          'invalid',
+        ]);
+        if (read.kind !== 'invalid') continue;
+        expect(read.reason).toMatch(reason);
+        expect(read.reason).not.toContain('\n');
+      }
+    }
+  });
+
+  test('timeoutDeadline: the created time plus the hours; null for a null or unparseable created time', () => {
+    expect(
+      timeoutDeadline('2026-11-28T13:24:43.293939Z', 24)?.toISOString(),
+    ).toBe('2026-11-29T13:24:43.293Z');
+    expect(
+      timeoutDeadline('2026-11-28T05:00:00-08:00', 72)?.toISOString(),
+    ).toBe('2026-12-01T13:00:00.000Z');
+    expect(timeoutDeadline('2026-11-28T13:24:43Z', 1)?.toISOString()).toBe(
+      '2026-11-28T14:24:43.000Z',
+    );
+    for (const created of [
+      null,
+      '',
+      'not a time',
+      '2026-11-28',
+      '11/28/2026 13:00',
+      '2026-11-28T13:24:43',
+      '2026-13-45T99:99:99Z',
+    ]) {
+      expect([created, timeoutDeadline(created, 24)]).toEqual([created, null]);
+    }
+  });
+});
+
+describe('validateAsk: who gets a timer, and what --timeout refuses (home-base-nt6em.5.3 T2)', () => {
+  const timerOf = (overrides: Parameters<typeof validateAsk>[0]) => {
+    const result = validateAsk(overrides);
+    return result.ok
+      ? {fromFlag: result.timeoutFromFlag, hours: result.timeoutHours}
+      : result.reason;
+  };
+
+  test('a P2 or P3 with a text default gets 24 hours, or the --timeout hours', () => {
+    expect(timerOf({...VALID, priority: '2'})).toEqual({
+      fromFlag: false,
+      hours: 24,
+    });
+    expect(timerOf({...VALID, priority: '3'})).toEqual({
+      fromFlag: false,
+      hours: 24,
+    });
+    expect(timerOf({...VALID, timeout: '3d'})).toEqual({
+      fromFlag: true,
+      hours: 72,
+    });
+    expect(timerOf({...VALID, priority: '3', timeout: '5h'})).toEqual({
+      fromFlag: true,
+      hours: 5,
+    });
+  });
+
+  test('a P0, a P1, a P4, a --do and a --risky-default question get no timer', () => {
+    const none = {fromFlag: false, hours: null};
+    expect(timerOf({...VALID, default: '', priority: '0'})).toEqual(none);
+    expect(timerOf({...VALID, priority: '1'})).toEqual(none);
+    expect(timerOf({...VALID, priority: '4'})).toEqual(none);
+    expect(timerOf({...VALID, default: '', priority: '4'})).toEqual(none);
+    expect(timerOf({...VALID, do: true, options: [], recommend: ''})).toEqual(
+      none,
+    );
+    expect(timerOf({...VALID, riskyDefault: true})).toEqual(none);
+  });
+
+  const refusals: [string, Parameters<typeof validateAsk>[0], RegExp][] = [
+    [
+      'a P0',
+      {...VALID, default: '', priority: '0', timeout: '48h'},
+      /--timeout is refused on a P0/,
+    ],
+    [
+      'a P1',
+      {...VALID, priority: '1', timeout: '48h'},
+      /--timeout is refused on a P1: a P1 waits for Justin to answer.*use P2 or P3/,
+    ],
+    [
+      'a P4 with a default',
+      {...VALID, priority: '4', timeout: '48h'},
+      /--timeout is refused on a P4/,
+    ],
+    [
+      'a P4 without a default',
+      {...VALID, default: '', priority: '4', timeout: '48h'},
+      /--timeout is refused on a P4/,
+    ],
+    [
+      '--do',
+      {...VALID, do: true, options: [], recommend: '', timeout: '48h'},
+      /--timeout is refused with --do/,
+    ],
+    [
+      '--risky-default',
+      {...VALID, riskyDefault: true, timeout: '48h'},
+      /--timeout is refused with --risky-default/,
+    ],
+    [
+      'a malformed value',
+      {...VALID, timeout: '1.5d'},
+      /--timeout is refused: "1\.5d" is not <N>h or <N>d.*such as 48h or 3d/,
+    ],
+    [
+      'the flag given twice',
+      {...VALID, timeout: null, timeoutRepeated: true},
+      /--timeout was given more than once/,
+    ],
+  ];
+  for (const [name, input, reason] of refusals) {
+    test(`refuses --timeout on ${name}, in one line`, () => {
+      const result = validateAsk(input);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.reason).toMatch(reason);
+      expect(result.reason).not.toContain('\n');
+    });
+  }
 });
 
 describe('the ask grammar', () => {
@@ -601,12 +831,14 @@ describe('thread ask (real br)', () => {
     // home-base-4wfoz D2: its id, the first the machine-wide counter hands
     // out (this test's state dir starts empty).
     // home-base-nt6em.5.1 F2: a question with a text default says it was
-    // filed where a default could be marked risky.
+    // filed where a default could be marked risky. home-base-nt6em.5.3 T1:
+    // a P2 with a default gets the 24-hour timer.
     expect(issue.labels.sort()).toEqual([
       'ask',
       DEFAULT_JUDGED_LABEL,
       'qid:100',
       `sid:${SESSION}`,
+      'timeout:24h',
     ]);
     expect(outcome.shortId).toBe('Q100');
     expect(issue.title).toBe(VALID.question);
@@ -665,6 +897,150 @@ describe('thread ask (real br)', () => {
     expect(show(w, p3.id).labels).toContain(DEFAULT_JUDGED_LABEL);
     expect(show(w, p4.id).labels).not.toContain(DEFAULT_JUDGED_LABEL);
     expect(show(w, p0.id).labels).not.toContain(DEFAULT_JUDGED_LABEL);
+  });
+
+  /** The `timeout:` labels br holds for a filed question. */
+  function timerLabels(w: World, id: string): string[] {
+    return show(w, id).labels.filter((label) =>
+      label.startsWith(TIMEOUT_LABEL_PREFIX),
+    );
+  }
+
+  test('[timer] a P2 and a P3 with a default carry timeout:24h, and --timeout writes its hours (3d as timeout:72h) (home-base-nt6em.5.3 T1)', async () => {
+    const w = world();
+    const p2 = await ask(w);
+    const p3 = await ask(w, {priority: '3'});
+    const days = await ask(w, {timeout: '3d'});
+    const hours = await ask(w, {priority: '3', timeout: '5h'});
+    const filed = [p2, p3, days, hours];
+    expect(filed.map((outcome) => outcome.kind)).toEqual([
+      'filed',
+      'filed',
+      'filed',
+      'filed',
+    ]);
+    const ids = filed.map((outcome) =>
+      outcome.kind === 'filed' ? outcome.id : '',
+    );
+    expect(ids.map((id) => timerLabels(w, id))).toEqual([
+      ['timeout:24h'],
+      ['timeout:24h'],
+      ['timeout:72h'],
+      ['timeout:5h'],
+    ]);
+    // br stored what readTimeout reads back.
+    expect(readTimeout(show(w, ids[2] ?? '').labels, 2)).toEqual({
+      hours: 72,
+      kind: 'label',
+    });
+  });
+
+  test('[timer] a P0, a P1, a P4 with and without a default, a --do and a --risky-default question carry no timeout: label (home-base-nt6em.5.3 T2)', async () => {
+    const w = world();
+    const bare = {options: [], recommend: ''};
+    const filed = [
+      await ask(w, {...bare, default: '', priority: '0'}),
+      await ask(w, {priority: '1'}),
+      await ask(w, {priority: '4'}),
+      await ask(w, {...bare, default: '', priority: '4'}),
+      await ask(w, {...bare, do: true}),
+      await ask(w, {riskyDefault: true}),
+    ];
+    expect(filed.every((outcome) => outcome.kind === 'filed')).toBe(true);
+    for (const outcome of filed) {
+      if (outcome.kind !== 'filed') continue;
+      expect([outcome.priority, timerLabels(w, outcome.id)]).toEqual([
+        outcome.priority,
+        [],
+      ]);
+      expect(outcome.timer).toBeNull();
+    }
+  });
+
+  test('[timer] every --timeout refusal exits 2 and files nothing', async () => {
+    const w = world();
+    const refused = [
+      await ask(w, {default: '', priority: '0', timeout: '48h'}),
+      await ask(w, {priority: '1', timeout: '48h'}),
+      await ask(w, {priority: '4', timeout: '48h'}),
+      await ask(w, {default: '', priority: '4', timeout: '48h'}),
+      await ask(w, {do: true, timeout: '48h'}),
+      await ask(w, {riskyDefault: true, timeout: '48h'}),
+      await ask(w, {timeout: '48'}),
+      await ask(w, {timeoutRepeated: true}),
+    ];
+    for (const outcome of refused) {
+      expect(outcome.kind).toBe('invalid');
+      expect(describeAskOutcome(outcome, PLAIN_STYLE).exitCode).toBe(2);
+    }
+    expect(questions(w)).toHaveLength(0);
+  });
+
+  test('[timer] thread ask prints the timer line for a question with one, the no-timer line for a P1, and neither for a P0, a P4, a --do or a --risky-default question; the first line keeps its shape', async () => {
+    const w = world();
+    const byDefault = await ask(w);
+    const byFlag = await ask(w, {priority: '3', timeout: '3d'});
+    const none = await ask(w, {priority: '1'});
+    if (
+      byDefault.kind !== 'filed' ||
+      byFlag.kind !== 'filed' ||
+      none.kind !== 'filed'
+    ) {
+      throw new Error('not filed');
+    }
+    const printed = (outcome: typeof byDefault) =>
+      describeAskOutcome(outcome, PLAIN_STYLE).lines;
+
+    const first = printed(byDefault);
+    expect(first[0]).toMatch(
+      new RegExp(
+        `^ask ${byDefault.id} · Q100 · 🟡 P2 · filed under ${w.sessionBead} \\(`,
+      ),
+    );
+    expect(first.slice(1, 5)).toEqual([
+      '',
+      '⏱️ Timer: 24 hours, the default for a P2. If it runs out with no answer, a restart of this session may act on the default.',
+      '',
+      'Justin will see:',
+    ]);
+
+    const second = printed(byFlag);
+    expect(second[0]).toMatch(
+      new RegExp(`^ask ${byFlag.id} · Q101 · ⚪ P3 · `),
+    );
+    expect(second[2]).toBe(
+      '⏱️ Timer: 72 hours, set with --timeout. If it runs out with no answer, a restart of this session may act on the default.',
+    );
+
+    // A P1 says it has no timer, in the same place.
+    const third = printed(none);
+    expect(third[0]).toMatch(new RegExp(`^ask ${none.id} · Q102 · 🟡 P1 · `));
+    expect(third.slice(1, 5)).toEqual([
+      '',
+      '⏱️ No timer: this is a P1, so its session is not restarted until Justin answers.',
+      '',
+      'Justin will see:',
+    ]);
+    expect(third.join('\n')).not.toContain('Timer:');
+
+    // A P0, a P4, a --do and a --risky-default question print neither line.
+    const bare = {options: [], recommend: ''};
+    for (const overrides of [
+      {...bare, default: '', priority: '0'},
+      {priority: '4'},
+      {...bare, do: true},
+      {riskyDefault: true},
+    ]) {
+      const outcome = await ask(w, overrides);
+      if (outcome.kind !== 'filed') throw new Error('not filed');
+      const lines = printed(outcome);
+      expect(lines[0]).toMatch(new RegExp(`^ask ${outcome.id} · Q[0-9]+ · `));
+      expect([overrides, lines.slice(1, 3)]).toEqual([
+        overrides,
+        ['', 'Justin will see:'],
+      ]);
+      expect(lines.join('\n')).not.toContain('⏱️');
+    }
   });
 
   test("links the session's ONLY in-progress request by label (the parent stays the session bead); with two, links none and says why", async () => {
@@ -1462,6 +1838,144 @@ describe('the CLI', () => {
     ]);
     expect(refused.code).toBe(2);
     expect(refused.err).toContain('a P0 has no default');
+  });
+
+  test('[timer] thread ask --help names --timeout, the 24-hour default, that a P1 has none, and what it refuses (home-base-nt6em.5.3)', () => {
+    const w = world();
+    const help = cli(w, ['ask', '--help']);
+    expect(help.code).toBe(0);
+    // Collapsed: yargs wraps piped help at a width set by the checkout's path.
+    const text = help.out.replace(/\s+/g, ' ');
+    expect(text).toContain('--timeout');
+    expect(text).toContain(
+      'a P2 or P3 question with a --default, not --do and not --risky-default, gets a 24-hour timer, or the one set with --timeout <N>h or <N>d (1h to 90d)',
+    );
+    expect(text).toContain(
+      'When it runs out with no answer, a restart of the session may act on the default',
+    );
+    expect(text).toContain(
+      'A P1 has no timer: its session is not restarted until he answers.',
+    );
+    expect(text).toContain(
+      '--timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h)',
+    );
+    // The option's own line.
+    expect(text).toContain(
+      'Without it the timer is 24 hours. A P1 has no timer: its session is not restarted until he answers. Refused on a P0, a P1, a P4, --do and --risky-default.',
+    );
+  });
+
+  test('[timer] the rule template gives the --timeout usage and the timer bullet (home-base-nt6em.5.3)', () => {
+    const template = readFileSync(
+      join(
+        import.meta.dirname,
+        '..',
+        'templates',
+        'rules',
+        'status-report-format.md',
+      ),
+      'utf8',
+    );
+    expect(template).toContain(
+      '[--default "<what you do if he never answers>"] [--timeout <N>h|<N>d] [--to <request or bead id>]',
+    );
+    expect(template).toContain(
+      '- A P2 or P3 question with a default gets a 24-hour timer, or the one you set with `--timeout <N>h` or `--timeout <N>d` (1 hour to 90 days). When it runs out unanswered, a restart of the session may act on the default; set it longer when he needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers.',
+    );
+  });
+
+  // One CLI run per refusal: exit 2, the reason on stderr, nothing filed.
+  const timeoutRefusals: [string, string[], string][] = [
+    [
+      'a P0',
+      ['Go on?', '-p', '0', '--timeout', '48h'],
+      '--timeout is refused on a P0',
+    ],
+    [
+      'a P1',
+      ['Go on?', '-p', '1', '--default', 'I go on', '--timeout', '48h'],
+      '--timeout is refused on a P1',
+    ],
+    [
+      'a P4 with a default',
+      ['FYI?', '-p', '4', '--default', 'Nothing', '--timeout', '48h'],
+      '--timeout is refused on a P4',
+    ],
+    [
+      'a P4 without a default',
+      ['FYI?', '-p', '4', '--timeout', '48h'],
+      '--timeout is refused on a P4',
+    ],
+    [
+      '--do',
+      ['Try it?', '-p', '2', '--do', '--default', 'I wait', '--timeout', '48h'],
+      '--timeout is refused with --do',
+    ],
+    [
+      '--risky-default',
+      [
+        'Delete it?',
+        '-p',
+        '2',
+        '--default',
+        'I delete it',
+        '--risky-default',
+        '--timeout',
+        '48h',
+      ],
+      '--timeout is refused with --risky-default',
+    ],
+    [
+      'a malformed value',
+      ['Go on?', '-p', '2', '--default', 'I go on', '--timeout', '1.5d'],
+      '--timeout is refused: "1.5d" is not <N>h or <N>d',
+    ],
+    [
+      'the flag given twice',
+      [
+        'Go on?',
+        '-p',
+        '2',
+        '--default',
+        'I go on',
+        '--timeout',
+        '48h',
+        '--timeout',
+        '24h',
+      ],
+      '--timeout was given more than once',
+    ],
+  ];
+  for (const [name, args, reason] of timeoutRefusals) {
+    test(`[timer] the CLI refuses --timeout on ${name}: exit 2, nothing filed`, () => {
+      const w = world();
+      const run = cli(w, ['ask', ...args]);
+      expect(run.code).toBe(2);
+      expect(run.err).toContain(reason);
+      expect(run.out).toBe('');
+      expect(questions(w)).toHaveLength(0);
+    });
+  }
+
+  test('[timer] the CLI files a P2 with --timeout 3d as timeout:72h', () => {
+    const w = world();
+    const run = cli(w, [
+      'ask',
+      'Go on?',
+      '-p',
+      '2',
+      '--default',
+      'I go on',
+      '--timeout',
+      '3d',
+    ]);
+    expect(run.err).toBe('');
+    expect(run.code).toBe(0);
+    const id = /^ask (\S+) · /.exec(run.out)?.[1] ?? '';
+    expect(
+      show(w, id).labels.filter((label) => label.startsWith('timeout:')),
+    ).toEqual(['timeout:72h']);
+    expect(run.out).toContain('⏱️ Timer: 72 hours, set with --timeout.');
   });
 
   test('ask → answer (piped into the readline walk) → answers → note → done, end to end', () => {

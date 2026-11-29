@@ -208,6 +208,18 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
     ['file-audit', 'hook'],
     [{event: 'PreToolUse', matcher: NO_MATCHER}],
   ),
+  // Quiet mode's session notice (home-base-9uobg D3, D17): every prompt and
+  // tool batch in every enrolled repo, so base-setup's. No knob here (D25):
+  // the entry is always written, and the handler reads
+  // componentConfig.quiet.sessionNotice itself at run time.
+  handler(
+    'base-setup',
+    ['quiet', 'hook'],
+    [
+      {event: 'UserPromptSubmit', matcher: NO_MATCHER},
+      {event: 'PostToolBatch', matcher: NO_MATCHER},
+    ],
+  ),
 ];
 
 export function isDispatchedEvent(event: string): event is DispatchedEvent {

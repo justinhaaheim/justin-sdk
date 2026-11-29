@@ -434,6 +434,8 @@ describe('the real registry, through the real CLI, without running a handler', (
       // home-base-fmf1n: started wherever the component is; it reads its
       // own knob (componentConfig.thread.draftsScanHook) and does nothing off.
       'thread drafts hook',
+      // home-base-9uobg.2: base-setup's, in every repo; silent with no state.
+      'quiet hook',
     ]);
     expect(body.componentSource).toBe('core');
   });
@@ -447,6 +449,7 @@ describe('the real registry, through the real CLI, without running a handler', (
     ]);
     expect(dryRun('PostToolBatch', root).body.handlers).toEqual([
       'usage-check',
+      'quiet hook',
     ]);
     expect(
       dryRun('PostToolUse', root, '{"tool_name":"Bash"}').body.handlers,
@@ -462,6 +465,7 @@ describe('the real registry, through the real CLI, without running a handler', (
     expect(dryRun('UserPromptSubmit', root).body.handlers).toEqual([
       'repo-state --hook',
       'time-check',
+      'quiet hook',
     ]);
   });
 

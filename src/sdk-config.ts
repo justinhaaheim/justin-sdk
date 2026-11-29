@@ -38,6 +38,7 @@ import {
   TS_CHECK_IN_HOOK_DEFAULT,
   TS_CHECK_ON_COMMIT_DEFAULT,
 } from './pre-commit-ts-check/defaults';
+import {QUIET_SESSION_NOTICE_DEFAULT} from './quiet/hook';
 import {sdkRunAtProjectRoot} from './sdk-invocation';
 import {
   HANDOFF_DEFAULTS,
@@ -65,6 +66,7 @@ import {
   THREAD_DEFAULT_NUDGE,
   THREAD_DEFAULT_OPEN_SINCE,
   THREAD_DEFAULT_PINNED_PROJECTS,
+  THREAD_DEFAULT_RECORDS,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
   THREAD_DEFAULT_STAGES,
@@ -332,6 +334,21 @@ const componentConfigSchema = z
       .describe(
         'mac-build: which variants `justin-sdk mac-build` builds as a Mac (Designed for iPad) app (home-base-0jeya.1). Set in the project file only. Its presence is also what makes the mac-build component apply to the repo.',
       ),
+    // home-base-9uobg D25: quiet mode's session notice. Read by hand by the
+    // hook (quiet/hook.ts quietSessionNoticeEnabled), never through this
+    // schema: the hook runs on every prompt and tool batch and must not load
+    // zod (D17).
+    quiet: z
+      .looseObject({
+        sessionNotice: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether `justin-sdk quiet hook` (UserPromptSubmit and PostToolBatch, in every enrolled repo) tells each Claude Code session, once per episode, that quiet mode is on (so a paused command is not mistaken for a hang), that it passed its time limit and is still on, that it ended and which of this session's commands were paused, or that its state file cannot be read (epic home-base-9uobg D17 to D22). It reads `$XDG_STATE_HOME/quiet/` (`QUIET_STATE_DIR` overrides) and prints nothing when there is no state file. Absent or true (DEFAULT): on. false in the USER file (`~/.config/justin-sdk/config.json`) silences it in every repo; false in a repo's justin-sdk.config.json silences it in that repo. Read by the hook at every run, so a change applies at once; the hook entries stay installed and do nothing while it is off.",
+          ),
+      })
+      .optional()
+      .describe("quiet: quiet mode's notice to each Claude Code session."),
     thread: z
       .looseObject({
         answerUi: z
@@ -630,6 +647,12 @@ const componentConfigSchema = z
           .describe(
             'thread.quota: the spend quota that stops a handoff chain or a project from using up the week while Justin is away (request home-base-ys9t7.5). Every limit is in percent of the week. Each field resolves on its own, default ← user file ← project file.',
           ),
+        records: z
+          .boolean()
+          .optional()
+          .describe(
+            'LIGHT RECORDS RULE (home-base-qx61b.2 R4, built 2026-11-28). DEFAULT FALSE. On: the thread-rules component installs `.claude/rules/justin-sdk/records.md`, which tells sessions to file each answer they give Justin with `thread reply "<his question>" --answer "<the answer>"` and each thing he should know with `thread fyi "<one line>"`, as well as writing them in the message. Each is one bead (type docs, label `fyi` or `reply` plus `sid:`, no parent), open until Justin archives it, for the triage app. Off: the rule is not installed, and doctor warns about a records.md that is present. The two commands work either way wherever `sessionBeads` is on; only the rule that teaches them is gated.',
+          ),
         render: z
           .looseObject({
             emojiHeader: z
@@ -652,6 +675,19 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'REQUEST CARRIES JUSTIN’S MESSAGE (home-base-6ujwi D9 to D14, built 2026-11-18). DEFAULT FALSE. When true, `thread request "<title>"` (with or without `--overarching`) and `thread request --bead <id>` append a section to the request bead’s description holding Justin’s newest message in this session, verbatim, with its id (`thread messages --context <id>` resolves it) and its local time. Existing description text is never changed, and a section for the same message is written once. A session with no message of his gets one line saying how it began; a private session gets nothing; when the message log lags the transcript nothing is attached and the section says the message could not be established. The command prints one line saying what was attached or why not, and a failed attach never changes its exit code. Requests carried over by `--continues` get nothing. Off: the message log is not read and the output is as before.',
+          ),
+        runApproved: z
+          .looseObject({
+            enabled: z
+              .boolean()
+              .optional()
+              .describe(
+                "EXPERIMENTAL, OFF (home-base-vy95a.17.1, 2026-11-28). DEFAULT FALSE: `thread run-approved` refuses with exit 3 and runs nothing, and `thread ask --run` is refused with exit 2. ONLY THE USER CONFIG FILE CAN TURN IT ON: `true` in a project justin-sdk.config.json is ignored and named as a config problem, while `false` there still turns it off (home-base-vy95a.17.3 F4). No allow rule exists for it, and it is not an approval path: do not use it to act on Justin's answers. Known gaps are listed in home-base-vy95a.17.3, which gates any further use.",
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.runApproved: whether `thread run-approved` may run in this repo at all (home-base-vy95a.17.1). default ← user file ← project file.',
           ),
         sessionBeads: z
           .boolean()
@@ -1038,6 +1074,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     tsCheckOnCommit: TS_CHECK_ON_COMMIT_DEFAULT,
   },
   'job-health': {sessionNotice: false},
+  quiet: {sessionNotice: QUIET_SESSION_NOTICE_DEFAULT},
   thread: {
     answerUi: THREAD_DEFAULT_ANSWER_UI,
     autoCommit: THREAD_DEFAULT_AUTO_COMMIT,
@@ -1059,6 +1096,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     pinnedProjects: THREAD_DEFAULT_PINNED_PROJECTS,
     privateRepos: [],
     quota: QUOTA_DEFAULTS,
+    records: THREAD_DEFAULT_RECORDS,
     render: {emojiHeader: THREAD_DEFAULT_EMOJI_HEADER},
     repoDir: '~/Dev/threads',
     requestMessage: THREAD_DEFAULT_REQUEST_MESSAGE,

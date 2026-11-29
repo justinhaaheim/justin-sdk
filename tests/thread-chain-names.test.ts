@@ -31,10 +31,13 @@ import {
 } from '../src/thread/chain-name';
 import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
 import {
+  chainEntryNamed,
   chainNameForRoot,
+  chainNameInRegistry,
   chainNamesPath,
   readChainNames,
   registryChainNamer,
+  reserveChainName,
 } from '../src/thread/chain-names';
 import {continuationLabels, successorMarks} from '../src/thread/handoff-number';
 import {handoffSummary} from '../src/thread/handoff-summary';
@@ -260,6 +263,179 @@ describe('failure is not empty: no name is handed out, and the file is left as i
       'stayed held',
     );
     expect(existsSync(chainNamesPath(env))).toBe(false);
+  });
+});
+
+// home-base-9fp8c.2: `thread spawn` reserves a first session's name before
+// launch, and that session's capture claims it.
+describe('reserved at spawn: a reservation line, then one claim', () => {
+  const ID = '20261128T210405Z-1a2b3c4d';
+  const lines = (env: Record<string, string | undefined>) =>
+    readFileSync(chainNamesPath(env), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  test('a reservation is a plain line an older reader parses, and its name is taken', () => {
+    const env = stateEnv();
+    const reserved = reserveChainName({
+      env,
+      id: ID,
+      pool: SMALL_POOL,
+      random: first,
+    });
+    expect(reserved).toEqual({
+      kind: 'reserved',
+      name: {base: 'Ann', generation: 1},
+    });
+    const [line] = lines(env);
+    // The shape an SDK pinned before reservations reads: a non-empty root and
+    // a pool name, and no bead id starts with the root.
+    expect(line).toMatchObject({name: 'Ann', root: `reservation:${ID}`});
+    expect(Object.keys(line ?? {}).sort()).toEqual([
+      'assignedAt',
+      'name',
+      'root',
+    ]);
+    expect(
+      chainNameForRoot({env, pool: SMALL_POOL, random: first, root: 't-a'}),
+    ).toEqual({
+      kind: 'assigned',
+      name: {base: 'Bob', generation: 1},
+    });
+  });
+
+  test('a claim takes the reserved name, once; the second asker gets an ordinary pick and why', () => {
+    const env = stateEnv();
+    reserveChainName({env, id: ID, pool: SMALL_POOL, random: first});
+    expect(
+      chainNameForRoot({
+        env,
+        pool: SMALL_POOL,
+        random: first,
+        reservation: ID,
+        root: 't-a',
+      }),
+    ).toEqual({kind: 'claimed', name: {base: 'Ann', generation: 1}});
+    expect(lines(env)[1]).toMatchObject({claims: ID, name: 'Ann', root: 't-a'});
+    const second = chainNameForRoot({
+      env,
+      pool: SMALL_POOL,
+      random: first,
+      reservation: ID,
+      root: 't-b',
+    });
+    expect(second).toMatchObject({
+      kind: 'assigned',
+      name: {base: 'Bob', generation: 1},
+    });
+    expect(second.kind === 'assigned' ? second.unclaimed : '').toBe(
+      `reservation ${ID} (Ann) was already claimed by t-a`,
+    );
+    // The first root asked again: its own, and nothing appended.
+    const before = readFileSync(chainNamesPath(env), 'utf8');
+    expect(
+      chainNameForRoot({env, pool: SMALL_POOL, reservation: ID, root: 't-a'}),
+    ).toEqual({kind: 'found', name: {base: 'Ann', generation: 1}});
+    expect(readFileSync(chainNamesPath(env), 'utf8')).toBe(before);
+    // A reader of a root gives t-a the name (the readers over the real pool
+    // are checked against a real capture in thread-workspace-name.test.ts).
+    const read = readChainNames(env, SMALL_POOL);
+    if (read.kind !== 'read') throw new Error(read.reason);
+    expect(chainNameInRegistry(read.entries, 't-a')).toEqual({
+      base: 'Ann',
+      generation: 1,
+    });
+  });
+
+  test('a reservation the registry does not hold, or not an id at all: an ordinary pick, and why', () => {
+    const env = stateEnv();
+    const missing = chainNameForRoot({
+      env,
+      pool: SMALL_POOL,
+      random: first,
+      reservation: ID,
+      root: 't-a',
+    });
+    expect(missing).toMatchObject({
+      kind: 'assigned',
+      unclaimed: `the registry holds no reservation ${ID}`,
+    });
+    const garbled = chainNameForRoot({
+      env,
+      pool: SMALL_POOL,
+      random: first,
+      reservation: 'x y',
+      root: 't-b',
+    });
+    expect(garbled).toMatchObject({
+      kind: 'assigned',
+      unclaimed: '"x y" is not a reservation id',
+    });
+    expect(reserveChainName({env, id: 'x y'})).toMatchObject({kind: 'failed'});
+  });
+
+  test('a root named before its claim keeps that name, and says the reservation was not used', () => {
+    const env = stateEnv();
+    reserveChainName({env, id: ID, pool: SMALL_POOL, random: first});
+    chainNameForRoot({env, pool: SMALL_POOL, random: first, root: 't-a'});
+    const late = chainNameForRoot({
+      env,
+      pool: SMALL_POOL,
+      reservation: ID,
+      root: 't-a',
+    });
+    expect(late).toEqual({
+      kind: 'found',
+      name: {base: 'Bob', generation: 1},
+      unclaimed: `the registry already named t-a Bob, so reservation ${ID} was not used`,
+    });
+  });
+
+  test('a name leads to the session that claimed it; a reservation nobody claimed leads nowhere', () => {
+    const env = stateEnv();
+    reserveChainName({env, id: ID, pool: SMALL_POOL, random: first});
+    const read = () => {
+      const got = readChainNames(env, SMALL_POOL);
+      if (got.kind !== 'read') throw new Error(got.reason);
+      return got.entries;
+    };
+    expect(chainEntryNamed(read(), 'ann')).toBeNull();
+    chainNameForRoot({env, pool: SMALL_POOL, reservation: ID, root: 't-a'});
+    expect(chainEntryNamed(read(), 'Ann')).toMatchObject({
+      claims: ID,
+      root: 't-a',
+    });
+  });
+
+  test('reserving fails like naming: nothing is reserved, and why comes back', () => {
+    const unreadable = stateEnv();
+    mkdirSync(chainNamesPath(unreadable), {recursive: true});
+    const read = reserveChainName({env: unreadable, id: ID});
+    expect(read).toMatchObject({kind: 'failed'});
+    expect(read.kind === 'failed' ? read.reason : '').toContain(
+      'could not be read',
+    );
+
+    const held = stateEnv();
+    const dir = held.JUSTIN_THREADS_STATE_DIR ?? '';
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(join(dir, 'chain-names.lock'), String(process.pid));
+    const locked = reserveChainName({env: held, id: ID, pool: SMALL_POOL});
+    expect(locked.kind === 'failed' ? locked.reason : '').toContain(
+      'stayed held',
+    );
+    expect(existsSync(chainNamesPath(held))).toBe(false);
+  });
+
+  test('a claims field that is not an id fails the read: it could be the claim that took a name', () => {
+    const env = stateEnv();
+    mkdirSync(env.JUSTIN_THREADS_STATE_DIR ?? '', {recursive: true});
+    writeFileSync(
+      chainNamesPath(env),
+      `${JSON.stringify({assignedAt: '', claims: 7, name: 'Ann', root: 't-a'})}\n`,
+    );
+    expect(readChainNames(env, SMALL_POOL)).toMatchObject({kind: 'failed'});
   });
 });
 

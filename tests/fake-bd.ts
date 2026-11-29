@@ -20,6 +20,11 @@ import {join} from 'path';
 
 export interface FakeIssue {
   closeReason?: string;
+  /**
+   * Printed as `created_at` when set (home-base-zati3.2: the merge keeper rule
+   * orders by it). Absent = the key is absent, as every older test expects.
+   */
+  createdAt?: string;
   description?: string;
   id: string;
   metadata?: Record<string, unknown>;
@@ -41,6 +46,15 @@ export interface FakeState {
   /** Every comment written, in order. */
   comments?: FakeComment[];
   /**
+   * Another writer that creates a thread bead RIGHT AFTER the next whole-type
+   * `list -t thread` (one with no `--metadata-field`): that list prints the
+   * rows from before, then this issue is added and the field cleared
+   * (home-base-zati3.1). It is the 2026-11-21 race, made deterministic: a
+   * capture child created th-sa8a after backfill's one listing and before
+   * backfill's create. Null or absent = no such writer.
+   */
+  createAfterThreadList?: FakeIssue | null;
+  /**
    * Mutate, print the id, THEN die in auto-export (home-base-p1uj.10). The
    * stderr is the measured one from bd 1.1.0 under the Claude Code sandbox.
    */
@@ -56,6 +70,18 @@ export interface FakeState {
   failAskCreateAt: number;
   /** Fail `comments add` for this bead id. Null = never fail. */
   failCommentAddFor?: string | null;
+  /**
+   * Fail `update <this id> --metadata …` before it writes anything
+   * (home-base-zati3.2: a merge whose close landed and whose detach did not).
+   * Absent or null = never fail.
+   */
+  failMetadataUpdateFor?: string | null;
+  /**
+   * Fail every `create -t thread` before it writes anything, the way a locked
+   * database does (home-base-zati3.1: the capture lock must not outlive a
+   * failed create). Absent or false = never fail.
+   */
+  failThreadCreate?: boolean;
   /**
    * Fail ONLY the `list -t thread --metadata-field sessionId=<this>` lookup
    * (home-base-k0b8n.5). Narrow on purpose: "the predecessor lookup failed" and
@@ -133,6 +159,11 @@ if (command === 'list') {
   }
   if (!argv.includes('--all')) rows = rows.filter((i) => i.status !== 'closed');
   out(rows.map(shape));
+  // The other writer lands AFTER the rows above were printed (createAfterThreadList).
+  if (type === 'thread' && field == null && state.createAfterThreadList != null) {
+    state.issues.push(state.createAfterThreadList);
+    state.createAfterThreadList = null;
+  }
   save(); process.exit(0);
 }
 
@@ -144,6 +175,11 @@ if (command === 'show') {
 
 if (command === 'create') {
   const type = flag('-t');
+  if (type === 'thread' && state.failThreadCreate === true) {
+    save();
+    console.error('error: database is locked');
+    process.exit(1);
+  }
   if (type === 'ask') {
     state.askCreates = (state.askCreates ?? 0) + 1;
     if (state.failAskCreateAt > 0 && state.askCreates === state.failAskCreateAt) {
@@ -173,6 +209,11 @@ if (command === 'create') {
 if (command === 'update') {
   const found = state.issues.find((i) => i.id === argv[1]);
   if (found == null) { console.error('no such issue'); process.exit(1); }
+  if (argv.includes('--metadata') && state.failMetadataUpdateFor === found.id) {
+    save();
+    console.error('error: database is locked');
+    process.exit(1);
+  }
   if (flag('--title') != null) found.title = flag('--title');
   if (flag('-d') != null) found.description = flag('-d');
   if (flag('--notes') != null) found.notes = flag('--notes');
@@ -213,6 +254,7 @@ if (command === 'close') {
 
 function shape(i) {
   return {
+    ...(i.createdAt == null ? {} : {created_at: i.createdAt}),
     close_reason: i.closeReason ?? null,
     description: i.description ?? '',
     id: i.id,

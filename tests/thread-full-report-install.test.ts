@@ -94,11 +94,14 @@ function doctor(root: string, env: Record<string, string | undefined>) {
     dryRun: DRY,
   });
   if (report.kind !== 'checked') throw new Error(report.reason);
-  // The thread handlers only: base-setup's repo-state entry is not this
-  // installer's to write.
+  // The thread handlers only: base-setup's repo-state and quiet hook entries
+  // (the quiet hook since home-base-9uobg.2) are not this installer's to write.
   const about = (lines: string[]) =>
     lines.filter(
-      (l) => l.startsWith('UserPromptSubmit') && !l.includes('repo-state'),
+      (l) =>
+        l.startsWith('UserPromptSubmit') &&
+        !l.includes('repo-state') &&
+        !l.includes('quiet hook'),
     );
   return {
     doubleRuns: about(report.doubleRuns),

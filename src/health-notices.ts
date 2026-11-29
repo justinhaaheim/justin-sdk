@@ -220,8 +220,15 @@ export const NEVER_COMMANDS = [
   'pre-commit-beads-export',
   'pre-commit-ts-check',
   'prime',
+  // Quiet mode's session hook, on every prompt and tool batch
+  // (home-base-9uobg.2): a notice there is noise.
+  'quiet',
   'repo-state',
   'session-start',
+  // `check`, `silence` and `restore` print `[sim-audio] …` lines that the
+  // nature-sounds sampler parses (home-base-be4eh.2): a notice there could
+  // break that parse.
+  'sim-audio',
   'skill',
   'sweep',
   'thread',
@@ -259,6 +266,7 @@ export const ALL_COMMANDS = [
   'pre-commit-beads-export',
   'pre-commit-ts-check',
   'prime',
+  'quiet',
   'remove',
   'repo-state',
   'repo-status',
@@ -270,6 +278,7 @@ export const ALL_COMMANDS = [
   // Tier 4, like mac-build: it runs in front of a build, at most once per
   // build, and its notices go to stderr (home-base-di8c7.1).
   'signing-guard',
+  'sim-audio',
   'skill',
   'sweep',
   'sync-rules',

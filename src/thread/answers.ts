@@ -22,6 +22,7 @@ import type {EnvLike} from './paths';
 import type {LocatedIssue} from './session-select';
 
 import {DETAIL_COLUMN, outputStyle, pad, paint} from '../cli-style';
+import {SDK_BIN_BY_PATH} from '../sdk-invocation';
 import {
   answerFrom,
   isAnswered,
@@ -29,8 +30,9 @@ import {
   markAnswersDelivered,
   readDeliveredAnswers,
 } from './answer-store';
-import {ASK_LABEL, QUESTION_BEAD_TYPE} from './ask-format';
+import {ASK_LABEL, parseAsk, QUESTION_BEAD_TYPE} from './ask-format';
 import {renderAsk, sortAsks} from './ask-render';
+import {questionIdOf, shortIdText} from './question-ids';
 import {resolveSession} from './session-bead';
 import {
   sessionBeadsKnob,
@@ -55,6 +57,12 @@ export type ThreadAnswersOutcome =
       kind: 'read';
       /** Beads DBs that could not be read: non-empty means exit 1. */
       problems: string[];
+      /**
+       * home-base-vy95a.17.3: componentConfig.thread.runApproved.enabled is
+       * on, so an answered question's run-approved line is printed. Absent
+       * is off.
+       */
+      runApprovedOn?: boolean;
       sessionId: string;
     }
   | {checkoutPath: string; kind: 'checkoutMissing'}
@@ -110,6 +118,8 @@ export async function readAnswers(
     delivered,
     kind: 'read',
     problems: questions.problems,
+    runApprovedOn: (await import('./config')).resolveThreadConfig({cwd, env})
+      .runApproved.enabled,
     sessionId: session.id,
   };
 }
@@ -121,6 +131,23 @@ function answerLine(
   indent: number,
 ): string {
   return `${pad(indent)}${paint("Justin's answer:", ['bold', 'green'], style.color)} ${answer}`;
+}
+
+/**
+ * home-base-vy95a.17.1 D5: for an answered question with a `Run:` line, the
+ * exact `thread run-approved` command to run, or null. It is printed whatever
+ * the answer says: run-approved itself checks Justin's typed yes.
+ */
+export function runApprovedLine(
+  issue: {description: string | null; labels: readonly string[]},
+  style: OutputStyle,
+  indent: number,
+): null | string {
+  const parsed = parseAsk(issue.description);
+  if (!parsed.ok || parsed.ask.run == null) return null;
+  const id = questionIdOf(issue.labels);
+  const ask = id.kind === 'one' ? shortIdText(id.number) : '<question id>';
+  return `${pad(indent)}${paint('To run the approved command:', ['bold'], style.color)} ${SDK_BIN_BY_PATH} thread run-approved --ask ${ask} --run '${parsed.ask.run}'`;
 }
 
 export function describeAnswersOutcome(
@@ -162,11 +189,17 @@ export function describeAnswersOutcome(
         const indent = style.color ? DETAIL_COLUMN : `${number}. `.length;
         // In markdown, two empty lines before the next question: Claude
         // pastes this, and Claude Code drops one (home-base-j8q3e.1.10 F7).
+        // vy95a.17.3 criterion 4: only where the experimental switch is on.
+        const run =
+          outcome.runApprovedOn === true
+            ? runApprovedLine(issue, style, indent)
+            : null;
         lines.push(
           renderAsk(issue, number, style, 2),
           '',
           answerLine(answerFrom(issue.closeReason) ?? '', style, indent),
           '',
+          ...(run == null ? [] : [run, '']),
           ...(style.color ? [] : ['']),
         );
       });

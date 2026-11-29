@@ -157,6 +157,7 @@ import {
   deriveAction,
   INBOX_SECTIONS,
   paneLineParts,
+  paneNameLines,
   sectionFor,
   sectionInfo,
   unreadableCard,
@@ -1812,6 +1813,12 @@ function markdownCard(
   lines.push(
     `- **Pane:** ${pane.before}${pane.command == null ? '' : `\`${pane.command}\``}${pane.after}`,
   );
+  // home-base-9fp8c.1 B: what cmux calls it, verbatim, under the command.
+  if (card.paneNames != null) {
+    for (const name of paneNameLines(card.paneNames)) {
+      lines.push(`  - **${name.label}:** ${name.value}`);
+    }
+  }
   return [
     `**${headingText(card, unread, flags)}**${card.age == null ? '' : ` (${card.age})`}`,
     lines.join('\n'),
@@ -1889,7 +1896,16 @@ function ansiCard(
   const pane = paneLineParts(card.paneFact, paneSummaryReason);
   fields.push({
     label: 'Pane',
-    value: `${pane.before}${pane.command == null ? '' : code(pane.command)}${pane.after}`,
+    value: [
+      `${pane.before}${pane.command == null ? '' : code(pane.command)}${pane.after}`,
+      // home-base-9fp8c.1 B: what cmux calls it, verbatim, under the command.
+      ...(card.paneNames == null
+        ? []
+        : paneNameLines(card.paneNames).map(
+            (name) =>
+              `${paint(`${name.label}:`, ['bold'], color)} ${name.value}`,
+          )),
+    ].join('\n'),
   });
   const heading = `${paint(headingText(card, unread, flags), ['bold'], color)}${card.age == null ? '' : `  ${paint(`(${card.age})`, ['dim'], color)}`}`;
   return [

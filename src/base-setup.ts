@@ -209,6 +209,37 @@ export function upsertFileAuditHook(registered: readonly unknown[]): {
   );
 }
 
+/** The SDK subcommand of quiet mode's session hook; identifies it in any spelling. */
+const QUIET_HOOK_SUBCOMMAND = 'quiet hook';
+
+/**
+ * Quiet mode's session notice (epic home-base-9uobg D3, D17), on every prompt
+ * and every tool batch: no matcher. base-setup's, so every enrolled repo gets
+ * it with no `add`. The handler reads componentConfig.quiet.sessionNotice at
+ * run time (D25), so the entries are written whatever the knob says. With no
+ * quiet state file it prints nothing.
+ */
+export const QUIET_HOOK_COMMAND = sdkRun(QUIET_HOOK_SUBCOMMAND);
+
+export const QUIET_HOOK_EVENTS = ['UserPromptSubmit', 'PostToolBatch'] as const;
+
+/**
+ * Add the quiet hook under one of its events, or rewrite an older SDK-emitted
+ * spelling of it in place. A hand-edited variant is left exactly as it is
+ * (`upsertHookCommand`'s contract).
+ */
+export function upsertQuietHook(registered: readonly unknown[]): {
+  changed: boolean;
+  entries: unknown[];
+} {
+  return upsertHookCommand(
+    registered,
+    QUIET_HOOK_SUBCOMMAND,
+    QUIET_HOOK_COMMAND,
+    () => ({hooks: [{command: QUIET_HOOK_COMMAND, type: 'command'}]}),
+  );
+}
+
 /**
  * Recognises THIS hook, in any generation of spelling, so that installing over
  * an older repo REPLACES the command rather than appending a second entry.
@@ -763,6 +794,17 @@ export function stepClaudeSettings(projectRoot: string): boolean {
     if (fileAudit.changed) {
       hooks[FILE_AUDIT_HOOK_EVENT] = fileAudit.entries;
       modified = true;
+    }
+    // Quiet mode's session notice (home-base-9uobg.2): its own entry on each
+    // of its two events, where hooks.dispatch is off.
+    for (const event of QUIET_HOOK_EVENTS) {
+      const quiet = upsertQuietHook(
+        (hooks[event] as unknown[] | undefined) ?? [],
+      );
+      if (quiet.changed) {
+        hooks[event] = quiet.entries;
+        modified = true;
+      }
     }
     settings.hooks = hooks;
     const cleared = removeDispatchEntriesForComponent(settings, 'base-setup');

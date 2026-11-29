@@ -54,6 +54,7 @@ import {
   THREAD_DEFAULT_NUDGE,
   THREAD_DEFAULT_OPEN_SINCE,
   THREAD_DEFAULT_PINNED_PROJECTS,
+  THREAD_DEFAULT_RECORDS,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
   THREAD_DEFAULT_STAGES,
@@ -69,6 +70,10 @@ import {
 import {type ResolvedHandoffConfig, resolveHandoffConfig} from './handoff-knob';
 import {parseSince} from './open-filters';
 import {type ResolvedQuotaConfig, resolveQuotaConfig} from './quota-knob';
+import {
+  type ResolvedRunApprovedConfig,
+  resolveRunApprovedConfig,
+} from './run-approved-knob';
 import {type ResolvedSpawnConfig, resolveSpawnConfig} from './spawn-knob';
 
 export function isThreadDashboardUi(
@@ -233,6 +238,13 @@ export interface ResolvedThreadConfig {
    * DISTINCT answer from a path, and is what lets `paths.ts` fall through to
    * its own default instead of treating a missing key as an empty directory.
    */
+  /**
+   * home-base-qx61b.2 R4: the `records.md` rule (file `thread reply` and
+   * `thread fyi`) is installed in this repo. Off by default.
+   */
+  records: boolean;
+  /** Which layer decided `records`. */
+  recordsSource: ThreadConfigSource;
   repoDir: string | null;
   /** Which layer decided `repoDir`. */
   repoDirSource: ThreadConfigSource;
@@ -249,6 +261,12 @@ export interface ResolvedThreadConfig {
    * v4, home-base-vzwbj.4.1). The RAW knob: the hook only runs when
    * `captureActive` is true as well.
    */
+  /**
+   * `componentConfig.thread.runApproved` (home-base-vy95a.17.1): whether
+   * `thread run-approved` may run here at all. Default off; see
+   * run-approved-knob.ts.
+   */
+  runApproved: ResolvedRunApprovedConfig;
   sessionBeads: boolean;
   /** Which layer decided `sessionBeads`. */
   sessionBeadsSource: ThreadConfigSource;
@@ -394,6 +412,7 @@ export function resolveThreadConfig(
     'titleSummary',
     THREAD_DEFAULT_TITLE_SUMMARY,
   );
+  const records = resolveFlag('records', THREAD_DEFAULT_RECORDS);
   const requestMessage = resolveFlag(
     'requestMessage',
     THREAD_DEFAULT_REQUEST_MESSAGE,
@@ -611,6 +630,15 @@ export function resolveThreadConfig(
     problems,
   );
 
+  // home-base-vy95a.17.1: whether `thread run-approved` may run, the same way.
+  const runApproved = resolveRunApprovedConfig(
+    layers.map((layer) => ({
+      name: layer.name,
+      section: threadSectionIn(layer.config)?.runApproved,
+    })),
+    problems,
+  );
+
   // home-base-bomy5.7.1: the project file only — a user-level tag would put
   // one tag on every repo. A bad value is NAMED and ignored, like `stages`.
   let projectTag: string | null = null;
@@ -669,10 +697,13 @@ export function resolveThreadConfig(
     projectRoot,
     projectTag,
     quota,
+    records: records.value,
+    recordsSource: records.source,
     repoDir,
     repoDirSource,
     requestMessage: requestMessage.value,
     requestMessageSource: requestMessage.source,
+    runApproved,
     sessionBeads: sessionBeads.value,
     sessionBeadsSource: sessionBeads.source,
     source: enabled.source,

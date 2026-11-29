@@ -137,7 +137,19 @@ export interface AttributedSession {
   cwd: string | null;
   pid: number | null;
   sessionId: string;
-  /** null = the pid is dead, or alive but on no surface cmux knows about. */
+  /**
+   * home-base-9fp8c.1 A: the refs of every surface that reports this
+   * session's tty, when two or more do and the hook store's surfaceId names
+   * none of them or more than one, so the join chose none (surfaceRef null).
+   * null when the join did not decline for that reason. Such a session is
+   * alive and its pane is UNKNOWN, never "no pane" (critical rule 7).
+   */
+  sharedTtyRefs: string[] | null;
+  /**
+   * null = the pid is dead, or alive but on no surface cmux knows about, or
+   * alive on a tty two or more surfaces report that the hook store's
+   * surfaceId does not settle (`sharedTtyRefs`).
+   */
   surfaceRef: string | null;
   transcriptPath: string | null;
   tty: string | null;
@@ -161,6 +173,40 @@ export function isClaudeProc(proc: Proc): boolean {
   return proc.exePath.endsWith(CLAUDE_SUFFIX);
 }
 
+/** Two surface uuids name the same surface (a uuid's case carries nothing). */
+function sameUuid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * home-base-9fp8c.1 A, pure: the surface a session on a tty runs in, from
+ * the surfaces that report that tty. One surface: that one, as always. Two or
+ * more: the one whose uuid is the hook store's surfaceId, when exactly one
+ * is; otherwise none, with every ref named.
+ */
+function surfaceOnTty(
+  onTty: readonly LiveSurface[],
+  storedSurfaceId: string | null,
+): {sharedTtyRefs: string[] | null; surface: LiveSurface | null} {
+  const [only] = onTty;
+  if (onTty.length <= 1) return {sharedTtyRefs: null, surface: only ?? null};
+  const matches =
+    storedSurfaceId == null || storedSurfaceId.trim() === ''
+      ? []
+      : onTty.filter(
+          (surface) =>
+            surface.id != null && sameUuid(surface.id, storedSurfaceId),
+        );
+  const [match] = matches;
+  if (matches.length === 1 && match != null) {
+    return {sharedTtyRefs: null, surface: match};
+  }
+  return {
+    sharedTtyRefs: onTty.map((surface) => surface.ref),
+    surface: null,
+  };
+}
+
 /**
  * Join every session in the hook store to the surface it runs in, via
  * pid -> tty -> surface. Pure.
@@ -178,6 +224,14 @@ export function isClaudeProc(proc: Proc): boolean {
  * or a bun on another pane would otherwise be placed there, and that pane's
  * real Claude session would never be read from its status line. Measured
  * 2026-10-17: all 36 live stored pids were /Users/jhaa/.local/bin/claude.
+ *
+ * home-base-9fp8c.1 A: cmux keeps an exited tab's old tty, so two surfaces
+ * can report one tty (measured 2026-11-28: 8 ttys, ttys052 on the live
+ * surface:1000000191 and on surface:1000000100, a tab whose claude had
+ * exited). The join never guesses between them: a session on such a tty goes
+ * on the one surface whose uuid is the hook store's surfaceId for it, and on
+ * none when no surface or more than one matches (`sharedTtyRefs`). It used to
+ * take whichever surface came last in the tree.
  */
 export function attributeSessions(
   store: HookStore,
@@ -189,10 +243,13 @@ export function attributeSessions(
       .filter((proc) => isClaudeProc(proc))
       .map((p) => [p.pid, normalizeTty(p.tty)]),
   );
-  const surfaceByTty = new Map<string, LiveSurface>();
+  const surfacesByTty = new Map<string, LiveSurface[]>();
   for (const surface of surfaces) {
     const tty = normalizeTty(surface.tty);
-    if (tty != null) surfaceByTty.set(tty, surface);
+    if (tty == null) continue;
+    const list = surfacesByTty.get(tty) ?? [];
+    list.push(surface);
+    surfacesByTty.set(tty, list);
   }
 
   const out: AttributedSession[] = [];
@@ -200,19 +257,35 @@ export function attributeSessions(
     const sessionId = session.sessionId ?? key;
     const pid = session.pid ?? null;
     const tty = pid == null ? null : (ttyByPid.get(pid) ?? null);
-    const surface = tty == null ? null : (surfaceByTty.get(tty) ?? null);
+    const onTty = tty == null ? [] : (surfacesByTty.get(tty) ?? []);
+    const placed = surfaceOnTty(onTty, session.surfaceId ?? null);
     out.push({
       alive: tty != null,
       cwd: session.cwd ?? null,
       pid,
       sessionId,
-      surfaceRef: surface?.ref ?? null,
+      sharedTtyRefs: placed.sharedTtyRefs,
+      surfaceRef: placed.surface?.ref ?? null,
       transcriptPath: session.transcriptPath ?? null,
       tty,
       workspaceId: session.workspaceId ?? null,
     });
   }
   return out;
+}
+
+/**
+ * home-base-9fp8c.1 A: how an unknown reason for a session the tty join left
+ * unplaced, because two or more tabs report its tty, begins. Like
+ * SHARED_PANE_REASON, such a reason is the whole of the card's "unknown (…)":
+ * the join did find the tty, so the card must not say it found none.
+ */
+export const SHARED_TTY_REASON = 'two tabs on one tty';
+
+/** The unknown reason for a session `attributeSessions` left on a shared tty. */
+export function sharedTtyReason(session: AttributedSession): string {
+  const refs = session.sharedTtyRefs ?? [];
+  return `${SHARED_TTY_REASON}: ${refs.length} tabs report ${session.tty ?? 'its tty'}, where its claude process (pid ${session.pid ?? 'unknown'}) runs (${refs.join(', ')}), cmux's hook store names none of them as its tab, and no tab's status line confirmed it`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1331,12 +1404,65 @@ export async function readStatusLineSource(input: {
 // The inbox's lookup (D6)
 // ---------------------------------------------------------------------------
 
+/**
+ * home-base-9fp8c.1 B: what cmux shows for a live pane, verbatim from the
+ * tree read that placed it, so the mayor can quote it exactly.
+ */
+export interface PaneNames {
+  /** The tab's title in cmux's tree; null when the tree gives it none. */
+  tab: string | null;
+  /** The workspace's name in cmux's tree; null when the tree gives it none. */
+  workspace: string | null;
+  /**
+   * How many open workspaces have exactly this name, this one included, so 1
+   * means only this one. Counted over the workspaces that hold a surface in
+   * the tree. null when the workspace has no name.
+   */
+  workspacesWithName: number | null;
+}
+
 /** The live pane that holds a session: its surface and that surface's workspace. */
 export interface LivePane {
   /** j8q3e.17 D2: which source placed it. */
   source: PaneSource;
   surfaceId: string;
   workspaceId: string;
+}
+
+/**
+ * home-base-9fp8c.1 B, pure: each surface's names, keyed by its uuid (a
+ * surface the tree gave no uuid has none, as it has no LivePane). The card
+ * reads them from the lookup's `live.surfaces`, the tree read that placed the
+ * pane. A workspace is counted once per uuid (else per ref).
+ */
+export function paneNamesBySurfaceId(
+  surfaces: readonly LiveSurface[],
+): Map<string, PaneNames> {
+  const workspaceNames = new Map<string, string>();
+  for (const surface of surfaces) {
+    if (surface.workspaceTitle == null) continue;
+    workspaceNames.set(
+      surface.workspaceId ?? surface.workspaceRef,
+      surface.workspaceTitle,
+    );
+  }
+  const countByName = new Map<string, number>();
+  for (const name of workspaceNames.values()) {
+    countByName.set(name, (countByName.get(name) ?? 0) + 1);
+  }
+  const out = new Map<string, PaneNames>();
+  for (const surface of surfaces) {
+    if (surface.id == null) continue;
+    out.set(surface.id, {
+      tab: surface.title,
+      workspace: surface.workspaceTitle,
+      workspacesWithName:
+        surface.workspaceTitle == null
+          ? null
+          : (countByName.get(surface.workspaceTitle) ?? null),
+    });
+  }
+  return out;
 }
 
 /**
@@ -1552,6 +1678,19 @@ export async function lookupPanes(sources: PaneSources): Promise<PaneLookup> {
   const unknownSessions = new Map(statusLine.unknownSessions);
   for (const [sessionId, why] of sharedUnknown) {
     if (!bySession.has(sessionId)) unknownSessions.set(sessionId, why);
+  }
+  // home-base-9fp8c.1 A: a live session the tty join left on a shared tty is
+  // unknown unless the status line placed it, never "no pane".
+  for (const session of attributed) {
+    if (!session.alive || session.sharedTtyRefs == null) continue;
+    if (bySession.has(session.sessionId)) continue;
+    const earlier = unknownSessions.get(session.sessionId);
+    unknownSessions.set(
+      session.sessionId,
+      earlier == null
+        ? sharedTtyReason(session)
+        : `${sharedTtyReason(session)}; ${earlier}`,
+    );
   }
   // kwand.12: the pids the pid join tied to a placed session (F8: of a pid's
   // stored sessions, the one placed).

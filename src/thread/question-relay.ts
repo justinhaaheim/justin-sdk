@@ -36,8 +36,15 @@
  * with its working directory at that checkout, so mise picks the br THAT repo
  * pins, and a database on a schema newer than that br writes is refused.
  *
+ * A DRY RUN (`dryRun`, home-base-qx61b.1) runs every step above, the fresh
+ * read last, with every refusal unchanged, and then returns `wouldRelay` in
+ * place of calling `brClose`: no br write of any kind. It stops short of
+ * brClose's own checks (the export-ahead import, br's own refusals), because
+ * the first of those can write; a real relay can still fail there.
+ *
  * Every refusal writes nothing and says why (critical rule 7: a read that
- * failed is never "not there"). Nothing here throws on a br failure.
+ * failed is never "not there"), and carries what was established before it
+ * (`known`, for `--json`). Nothing here throws on a br failure.
  */
 
 import type {BrIssue} from '../beads/br';
@@ -77,26 +84,48 @@ interface Candidate {
   repo: string;
 }
 
+/** The write a relay makes, or on a dry run would make. */
+interface RelayWrite {
+  /** The source database written (or, on a dry run, that would be). */
+  db: string;
+  id: string;
+  /** The close reason written (or that would be), exactly. */
+  reason: string;
+  repo: string;
+  /** The bead it was filed under, or null for a bead not under one. */
+  session: {id: string; title: null | string} | null;
+  /** Its `Q<n>`, or null when it has no D2 id. */
+  shortId: null | string;
+  /** The session ids its `sid:` labels name. */
+  sids: string[];
+  step: RelayStep;
+  title: string;
+}
+
+/**
+ * What a relay that stopped had established before it stopped (for
+ * `thread answer --relay --json`); null is "not established", never "none".
+ */
+export interface RelayKnown {
+  /** The source database, once the lookup settled on one. */
+  db: null | string;
+  /** The question bead, once a lookup found it. */
+  id: null | string;
+  repo: null | string;
+  /** The bead it is filed under, once the source was found. */
+  session: null | string;
+  /** Its `Q<n>`, from the fresh read's labels. */
+  shortId: null | string;
+  /** Its title, from the fresh read. */
+  title: null | string;
+}
+
 export type RelayOutcome =
-  | {
-      /** The source database written. */
-      db: string;
-      id: string;
-      kind: 'relayed';
-      /** The close reason written. */
-      reason: string;
-      repo: string;
-      /** The bead it was filed under, or null for a bead not under one. */
-      session: {id: string; title: null | string} | null;
-      /** Its `Q<n>`, or null when it has no D2 id. */
-      shortId: null | string;
-      /** The session ids its `sid:` labels name. */
-      sids: string[];
-      step: RelayStep;
-      title: string;
-    }
-  | {kind: 'failed'; reason: string}
-  | {kind: 'refused'; reason: string};
+  | (RelayWrite & {kind: 'relayed'})
+  /** A dry run: everything checked, nothing written (home-base-qx61b.1). */
+  | (RelayWrite & {kind: 'wouldRelay'})
+  | {kind: 'failed'; known: RelayKnown; reason: string}
+  | {kind: 'refused'; known: RelayKnown; reason: string};
 
 const SID_PREFIX = 'sid:';
 
@@ -352,40 +381,63 @@ function freshRefusal(
   return null;
 }
 
+/** Its `Q<n>` as its labels hold it, or null when it has no D2 id. */
+function shortIdOfLabels(labels: readonly string[]): null | string {
+  const read = questionIdOf(labels);
+  return read.kind === 'one' ? shortIdText(read.number) : null;
+}
+
 /**
  * Answer `ask` (a `Q<n>`, a `BD<n>` or a bead id) at its source with the close
- * reason `reason`. The whole relay; refusals write nothing.
+ * reason `reason`. The whole relay; refusals write nothing. With `dryRun`,
+ * nothing at all is written: `wouldRelay` says what would have been.
  */
 export function relayAnswer(input: {
   ask: string;
+  dryRun?: boolean;
   env: EnvLike;
   reason: string;
 }): RelayOutcome {
   const {env, reason} = input;
+  // Filled in as each step settles it; a refusal carries what is set so far.
+  const known: RelayKnown = {
+    db: null,
+    id: null,
+    repo: null,
+    session: null,
+    shortId: null,
+    title: null,
+  };
+  const refused = (why: string): RelayOutcome => ({
+    kind: 'refused',
+    known: {...known},
+    reason: why,
+  });
   const ask = input.ask.trim();
   const parsed = parseShortId(ask);
   if (parsed?.kind === 'listPosition') {
     // D6: `Q7` could be the seventh question of a list. Ask back.
-    return {kind: 'refused', reason: listPositionRefusal(parsed.text)};
+    return refused(listPositionRefusal(parsed.text));
   }
   const short = parsed;
   let id = ask;
   if (short != null) {
     const named = beadOfShortId(short, env);
     if (named.kind === 'refused') {
-      return {
-        kind: 'refused',
-        reason: `${named.reason}. Nothing was recorded.`,
-      };
+      return refused(`${named.reason}. Nothing was recorded.`);
     }
     id = named.id;
+    known.id = id;
   }
   const source = locateRelaySource(id, env);
   if (source.kind === 'refused') {
-    return {kind: 'refused', reason: `${source.reason}. Nothing was recorded.`};
+    return refused(`${source.reason}. Nothing was recorded.`);
   }
   const {candidate, step} = source;
   const target = {db: candidate.db, env};
+  known.id = id;
+  known.db = candidate.db;
+  known.repo = candidate.repo;
 
   // The session it was filed under, for the reader; read before the fresh
   // read so that one is the last thing before the write.
@@ -397,64 +449,87 @@ export function relayAnswer(input: {
       id: parentId,
       title: parent.kind === 'ok' ? parent.issue.title : null,
     };
+    known.session = parentId;
   }
 
   // The fresh read at the source, right before the write.
   const fresh = brShow(target, id);
   if (fresh.kind === 'failed') {
-    return {
-      kind: 'refused',
-      reason: `${id} could not be read again in ${candidate.db} just before writing: ${describeBrFailed(fresh)}. Nothing was recorded.`,
-    };
+    return refused(
+      `${id} could not be read again in ${candidate.db} just before writing: ${describeBrFailed(fresh)}. Nothing was recorded.`,
+    );
   }
   if (fresh.kind === 'notFound') {
-    return {
-      kind: 'refused',
-      reason: `${id} is no longer in ${candidate.db}. Nothing was recorded.`,
-    };
+    return refused(
+      `${id} is no longer in ${candidate.db}. Nothing was recorded.`,
+    );
   }
+  known.shortId = shortIdOfLabels(fresh.issue.labels);
+  known.title = fresh.issue.title;
   const refusal = freshRefusal(fresh.issue, short, candidate.db);
-  if (refusal != null) {
-    return {kind: 'refused', reason: `${refusal}. Nothing was recorded.`};
-  }
-  const closed = brClose(target, id, reason);
-  if (closed.kind === 'failed') {
-    return {
-      kind: 'failed',
-      reason: `${id} was NOT recorded in ${candidate.repo} (${candidate.db}): ${describeBrFailed(closed)}`,
-    };
-  }
-  const read = questionIdOf(fresh.issue.labels);
-  return {
+  if (refusal != null) return refused(`${refusal}. Nothing was recorded.`);
+  const write: RelayWrite = {
     db: candidate.db,
     id,
-    kind: 'relayed',
     reason,
     repo: candidate.repo,
     session,
-    shortId: read.kind === 'one' ? shortIdText(read.number) : null,
+    shortId: known.shortId,
     sids: fresh.issue.labels
       .filter((label) => label.startsWith(SID_PREFIX))
       .map((label) => label.slice(SID_PREFIX.length)),
     step,
     title: fresh.issue.title,
   };
+  // home-base-qx61b.1: a dry run stops here, after every check and before
+  // the write, so brClose and everything it does are never reached.
+  if (input.dryRun === true) return {...write, kind: 'wouldRelay'};
+  const closed = brClose(target, id, reason);
+  if (closed.kind === 'failed') {
+    return {
+      kind: 'failed',
+      known: {...known},
+      reason: `${id} was NOT recorded in ${candidate.repo} (${candidate.db}): ${describeBrFailed(closed)}`,
+    };
+  }
+  return {...write, kind: 'relayed'};
+}
+
+/** Where a relayed question was filed, in words. */
+function sessionWords(write: RelayWrite): string {
+  if (write.session == null) {
+    return write.sids.length > 0
+      ? `not filed under a session bead; its session${write.sids.length === 1 ? '' : 's'}: ${write.sids.join(', ')}`
+      : 'not filed under a session bead, and no session recorded on it';
+  }
+  return `${write.session.id} ${write.session.title == null ? '(its title could not be read)' : `"${write.session.title}"`}`;
 }
 
 /** The lines a relay prints. */
 export function relayedLines(
   outcome: Extract<RelayOutcome, {kind: 'relayed'}>,
 ): string[] {
-  const session =
-    outcome.session == null
-      ? outcome.sids.length > 0
-        ? `not filed under a session bead; its session${outcome.sids.length === 1 ? '' : 's'}: ${outcome.sids.join(', ')}`
-        : 'not filed under a session bead, and no session recorded on it'
-      : `${outcome.session.id} ${outcome.session.title == null ? '(its title could not be read)' : `"${outcome.session.title}"`}`;
   return [
     `✓ ${outcome.id}${outcome.shortId == null ? '' : ` [${outcome.shortId}]`} recorded at its source: ${outcome.reason}`,
     `  Question: ${outcome.title}`,
     `  Repo:     ${outcome.repo} (${outcome.db})`,
-    `  Session:  ${session}`,
+    `  Session:  ${sessionWords(outcome)}`,
+  ];
+}
+
+/**
+ * The lines a dry run prints (home-base-qx61b.1): first that nothing was
+ * written, then where and what the write would have been.
+ */
+export function wouldRelayLines(
+  outcome: Extract<RelayOutcome, {kind: 'wouldRelay'}>,
+): string[] {
+  return [
+    'Dry run: NOTHING WAS WRITTEN. Without --dry-run, this would be written:',
+    `  Database:     ${outcome.db}`,
+    `  Repo:         ${outcome.repo}`,
+    `  Question:     ${outcome.id}${outcome.shortId == null ? '' : ` [${outcome.shortId}]`} ${outcome.title}`,
+    `  Session:      ${sessionWords(outcome)}`,
+    `  Close reason: ${outcome.reason}`,
   ];
 }

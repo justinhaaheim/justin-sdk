@@ -16,6 +16,10 @@
  *                                   the same with `archived: <why>`, and the
  *                                   label `archived` on the session bead.
  *
+ * The session's open light records (`fyi` / `reply` + `sid:<id>`,
+ * home-base-qx61b.2 R2) are closed with the same reason, and on archive each
+ * also gets the label `archived` (in the undo line's labelChanges).
+ *
  * Requests and questions are found by label (`request` / `ask` + `sid:<id>`)
  * in EVERY beads DB the index names for the session, so a request adopted in a
  * second checkout is closed too. A DB that cannot be read stops done/archive
@@ -82,8 +86,10 @@ import {
   ARCHIVED_PREFIX,
   ASK_LABEL,
   DONE_PREFIX,
+  FYI_LABEL,
   oneLine,
   QUESTION_BEAD_TYPE,
+  REPLY_LABEL,
 } from './ask-format';
 import {
   appendMarkUndo,
@@ -254,6 +260,12 @@ export async function runThreadNote(
 export interface CloseSessionOptions {
   cwd?: string;
   env?: EnvLike;
+  /**
+   * How the session's beads are listed by label; default
+   * `sessionBeadsLabelled`. A test injects one that fails for one label, so
+   * the "nothing is closed" rule is proven for records on their own.
+   */
+  listLabelled?: typeof sessionBeadsLabelled;
   /** `done`: optional text after `done: Justin — `. `archive`: required. */
   reason: string | null;
   /** The positional: a session bead id or a session id. */
@@ -381,7 +393,8 @@ export async function closeSession(
   const {session} = selected;
   const reason = closeReasonFor(mode, options.reason);
 
-  const questions = sessionBeadsLabelled(
+  const listLabelled = options.listLabelled ?? sessionBeadsLabelled;
+  const questions = listLabelled(
     session,
     {
       all: false,
@@ -390,7 +403,7 @@ export async function closeSession(
     },
     env,
   );
-  const requests = sessionBeadsLabelled(
+  const requests = listLabelled(
     session,
     {
       all: false,
@@ -398,7 +411,20 @@ export async function closeSession(
     },
     env,
   );
-  const problems = [...new Set([...questions.problems, ...requests.problems])];
+  // home-base-qx61b.2 R2: the session's light records, found by `sid:` plus
+  // `fyi` or `reply`. They have no parent, so br's --force would never reach
+  // them, and they are listed under the same rule: a DB that cannot be read
+  // closes nothing.
+  const fyis = listLabelled(session, {all: false, label: FYI_LABEL}, env);
+  const replies = listLabelled(session, {all: false, label: REPLY_LABEL}, env);
+  const problems = [
+    ...new Set([
+      ...questions.problems,
+      ...requests.problems,
+      ...fyis.problems,
+      ...replies.problems,
+    ]),
+  ];
   if (problems.length > 0) {
     return {
       kind: 'failed',
@@ -435,27 +461,52 @@ export async function closeSession(
     entry.issue.id !== session.bead.id;
   const openQuestions = questions.issues.filter(open);
   const openRequests = requests.issues.filter(open);
+  const keyOf = (entry: LocatedIssue): string =>
+    `${entry.db}\u0000${entry.issue.id}`;
+  // R2: a record is one bead however many record labels it carries, and a
+  // bead already listed as a question or a request is handled as that.
+  const listedAlready = new Set([...openQuestions, ...openRequests].map(keyOf));
+  const openRecords = [
+    ...new Map(
+      [...fyis.issues, ...replies.issues]
+        .filter(open)
+        .filter((entry) => !listedAlready.has(keyOf(entry)))
+        .map((entry) => [keyOf(entry), entry]),
+    ).values(),
+  ];
   // home-base-npbse.1.3: what another session also holds is that session's.
   const heldElsewhere = (entry: LocatedIssue): boolean =>
     otherHolders(entry.issue, session.sessionId).length > 0;
   const onlyMine = (entry: LocatedIssue): boolean => !heldElsewhere(entry);
   const toLeave = [
     ...new Map(
-      [...openQuestions, ...openRequests]
+      [...openQuestions, ...openRequests, ...openRecords]
         .filter(heldElsewhere)
-        .map((entry) => [`${entry.db}\u0000${entry.issue.id}`, entry]),
+        .map((entry) => [keyOf(entry), entry]),
     ).values(),
   ];
   const toRelease = openRequests
     .filter(onlyMine)
     .filter((item) => !isCreated(item));
+  const recordsToClose = openRecords.filter(onlyMine);
   const order = [
     ...deepestFirst(openQuestions.filter(onlyMine)),
+    ...recordsToClose,
     ...deepestFirst(openRequests.filter(onlyMine).filter(isCreated)),
   ];
   const alreadyClosed = session.bead.status === 'closed';
   const addArchivedLabel =
     mode === 'archive' && !session.bead.labels.includes(ARCHIVED_LABEL);
+  // R2: on archive a closed record also carries `archived` (the triage app
+  // and session-restart read the label, not the close reason). Recorded per
+  // bead in the undo line's labelChanges, which `thread unmark` reverses.
+  const recordsToLabel =
+    mode === 'archive'
+      ? recordsToClose.filter(
+          (entry) => !entry.issue.labels.includes(ARCHIVED_LABEL),
+        )
+      : [];
+  const recordLabelled = new Set(recordsToLabel.map(keyOf));
 
   // D-GMAIL-KEYS (home-base-yukaf.9): the undo record is written BEFORE
   // anything changes, and a mark whose record cannot be written is refused,
@@ -478,6 +529,12 @@ export async function closeSession(
             },
           ]),
     ],
+    labelChanges: recordsToLabel.map((entry) => ({
+      added: [ARCHIVED_LABEL],
+      db: entry.db,
+      id: entry.issue.id,
+      removed: [],
+    })),
     labelsAdded: addArchivedLabel ? [ARCHIVED_LABEL] : [],
     leftWithOthers: toLeave.map((entry) => ({
       db: entry.db,
@@ -497,7 +554,8 @@ export async function closeSession(
     undo.closed.length > 0 ||
     undo.released.length > 0 ||
     undo.leftWithOthers.length > 0 ||
-    undo.labelsAdded.length > 0
+    undo.labelsAdded.length > 0 ||
+    undo.labelChanges.length > 0
   ) {
     const recorded = appendMarkUndo(undo, env);
     if (recorded.kind === 'failed') {
@@ -553,6 +611,19 @@ export async function closeSession(
     }
   }
   for (const entry of order) {
+    if (recordLabelled.has(keyOf(entry))) {
+      // R2: label first, so an archived record is never closed without the
+      // label its readers go by; one that cannot be labelled stays open.
+      const labelled = brUpdate({db: entry.db, env}, entry.issue.id, {
+        addLabels: [ARCHIVED_LABEL],
+      });
+      if (labelled.kind === 'failed') {
+        failures.push(
+          `${entry.issue.id} (${entry.issue.title}) was NOT closed: the label "${ARCHIVED_LABEL}" could not be added: ${describeBrFailed(labelled)}`,
+        );
+        continue;
+      }
+    }
     const result = brClose({db: entry.db, env}, entry.issue.id, reason, {
       force: true,
     });
@@ -1052,7 +1123,12 @@ export function describeUnmarkOutcome(outcome: UnmarkOutcome): {
           lines.push(`  - ${bead.id} · ${bead.status}`, '');
       }
       if (outcome.flagsRestored.length > 0) {
-        lines.push('', `Flags put back: ${outcome.flagsRestored.join(', ')}`);
+        // A flag mark's labels, or (home-base-qx61b.2 R2) the `archived`
+        // label an archive put on the session's records.
+        lines.push(
+          '',
+          `${outcome.mode === 'flag' ? 'Flags' : 'Labels'} put back: ${outcome.flagsRestored.join(', ')}`,
+        );
       }
       if (outcome.labelsRemoved.length > 0) {
         lines.push('', `Label removed: ${outcome.labelsRemoved.join(', ')}`);

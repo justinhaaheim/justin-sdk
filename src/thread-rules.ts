@@ -50,6 +50,7 @@ export const THREAD_RULES_FILES = [
   'status-report-format.md',
   'requests.md',
   'handoff.md',
+  'records.md',
   'full-report.md',
 ] as const;
 
@@ -79,24 +80,58 @@ export const FULL_REPORT_COMMAND_FILE =
  */
 export const HANDOFF_RULE_FILE = 'handoff.md' satisfies ThreadRulesFile;
 
-/** The files a repo should carry, given its successor knob. */
+/**
+ * The light records rule (home-base-qx61b.2 R4): file `thread reply` and
+ * `thread fyi`. Installed only where componentConfig.thread.records is on, so
+ * it changes what sessions are told one repo at a time. A file of its own
+ * because rule text is gated per FILE, never per sentence; the shared
+ * status-report-format.md is unchanged.
+ */
+export const RECORDS_RULE_FILE = 'records.md' satisfies ThreadRulesFile;
+
+/** The files a repo should carry, given its successor and records knobs. */
 export function threadRulesFilesFor(
   successor: boolean,
+  records: boolean,
 ): readonly ThreadRulesFile[] {
-  return successor
-    ? THREAD_RULES_FILES
-    : THREAD_RULES_FILES.filter((file) => file !== HANDOFF_RULE_FILE);
+  return THREAD_RULES_FILES.filter(
+    (file) =>
+      (successor || file !== HANDOFF_RULE_FILE) &&
+      (records || file !== RECORDS_RULE_FILE),
+  );
 }
 
 /**
- * componentConfig.thread.handoff.successor at one repo, or why it could not be
- * read. A read that throws is UNKNOWN, never "off" (critical rule 7): the
- * installer then writes no handoff rule and says so, and doctor says it could
- * not check.
+ * One rule knob at one repo, or why it could not be read. A read that throws
+ * is UNKNOWN, never "off" (critical rule 7): the installer then writes no
+ * gated rule and says so, and doctor says it could not check.
  */
-export type HandoffSuccessorKnob =
-  | {kind: 'off' | 'on'}
-  | {kind: 'unknown'; reason: string};
+export type RuleKnob = {kind: 'off' | 'on'} | {kind: 'unknown'; reason: string};
+
+/** componentConfig.thread.handoff.successor, as a RuleKnob. */
+export type HandoffSuccessorKnob = RuleKnob;
+
+/**
+ * componentConfig.thread.records at one repo (R4), resolved like the
+ * successor knob: resolveThreadConfig at the project root, DEFAULT <- user
+ * file <- project file. `await import` for the same reason as below.
+ */
+export async function recordsRuleKnob(
+  projectRoot: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<RuleKnob> {
+  try {
+    const {resolveThreadConfig} = await import('./thread/config');
+    return {
+      kind: resolveThreadConfig({cwd: projectRoot, env}).records ? 'on' : 'off',
+    };
+  } catch (error) {
+    return {
+      kind: 'unknown',
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 /**
  * Resolve the knob as `thread handoff`, the session guard and the hooks

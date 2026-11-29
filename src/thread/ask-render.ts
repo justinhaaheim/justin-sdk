@@ -40,6 +40,7 @@ import {
   wrapHanging,
 } from '../cli-style';
 import {optionLetter, parseAsk} from './ask-format';
+import {parseShortId} from './question-ids';
 import {markEmoji} from './report-delta';
 
 /** The fields of a question bead the renderer reads. `BrIssue` satisfies it. */
@@ -142,6 +143,28 @@ export function escapeLeadingListMarker(line: string): string {
 }
 
 /**
+ * home-base-vy95a.17.1 D2: the two lines under a question that asks him to
+ * approve one exact command, or none when it has no `Run:` line. `id` is the
+ * text of the question's brackets: only an id like Q107 can approve it, since
+ * `thread run-approved` looks for that id in what he typed.
+ */
+export function runLines(ask: AskFields, id: null | string): string[] {
+  if (ask.run == null) return [];
+  const command = `Command: \`${ask.run}\``;
+  const short = id == null ? null : parseShortId(id);
+  if (short?.kind === 'id' && short.prefix === 'Q') {
+    return [
+      command,
+      `To approve, type \`${short.text} yes\` in a Claude Code session, not as the first message of one.`,
+    ];
+  }
+  return [
+    command,
+    'It shows no id like Q107, and only such an id can approve it: answer it in this conversation instead.',
+  ];
+}
+
+/**
  * home-base-1rxt0.4 D2: the marker of a question new or changed since the last
  * report, right after its number so it is the first thing on the line, with
  * the space that follows it. '' for none.
@@ -199,6 +222,7 @@ function markdownItem(
       return `- ${optionLetter(index)}. ${mark}${option.label}${why}`;
     });
     const fallback = `*If you don't answer: ${defaultSentence(ask, question.priority)}*`;
+    const run = runLines(ask, id);
     if (gap === 2) {
       // The context bullets and the options are ONE nested list in markdown,
       // so every one of them is a sibling of the next: two empty lines each.
@@ -206,11 +230,13 @@ function markdownItem(
       return spacedList([
         first,
         markdownItems(items),
+        ...run.map((line) => `${indent}${line}`),
         withDefault ? `${indent}${fallback}` : '',
       ]);
     }
     if (context.length > 0) blocks.push({lines: context});
     for (const option of options) blocks.push({lines: [option]});
+    for (const line of run) blocks.push({lines: [line]});
     if (withDefault) blocks.push({lines: [fallback]});
   }
   return [
@@ -301,6 +327,11 @@ function ansiItem(
       wrap(`${letter} ${mark}${label}${why}`, DETAIL_COLUMN, DETAIL_COLUMN + 3),
     );
   });
+  for (const line of runLines(ask, id)) {
+    blocks.push(
+      wrap(paint(line, ['bold'], color), DETAIL_COLUMN, DETAIL_COLUMN),
+    );
+  }
   if (withDefault) {
     blocks.push(
       wrap(

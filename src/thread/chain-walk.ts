@@ -46,7 +46,11 @@ import {dirname} from 'path';
 
 import {findBeadsWorkspace} from '../beads/br';
 import {chainNameOfLabels, chainNameText} from './chain-name';
-import {chainNameInRegistry, readChainNames} from './chain-names';
+import {
+  chainEntryNamed,
+  chainNameInRegistry,
+  readChainNames,
+} from './chain-names';
 import {stepBack, stepForward} from './chain-step';
 import {CHAIN_WALK_LIMIT} from './handoff-chain';
 import {handedOffAtOf} from './handoff-view';
@@ -461,14 +465,12 @@ export function resolveChainStart(input: {
 
   // A chain name: letters, then an optional Roman numeral (`scorpio_ii`).
   if (/^[a-z]+(?:[ _]+[ivxlcdm]+)?$/iu.test(value)) {
-    const spelled = value.replace(/[ _]+/gu, ' ').toLowerCase();
     const registry = readChainNames(input.env);
     if (registry.kind === 'failed') {
       return {kind: 'failed', reason: registry.reason};
     }
-    const entry = registry.entries.find(
-      (candidate) => chainNameText(candidate.name).toLowerCase() === spelled,
-    );
+    // home-base-9fp8c.2: never a reservation line, whose root is no bead.
+    const entry = chainEntryNamed(registry.entries, value);
     if (entry != null) return {beadId: entry.root, kind: 'found'};
   }
 

@@ -22,6 +22,24 @@
  * that does not parse, a lock that cannot be taken or an append that fails
  * hands out no name, and the reason comes back in words. A line that does not
  * parse could hold a name, so it is never skipped. Nothing here throws.
+ *
+ * RESERVED AT SPAWN (home-base-9fp8c.2, D3 of home-base-9fp8c): `thread spawn`
+ * picks a first session's name before launch, so its launch name already
+ * carries the mark, and the new session's capture claims it. Two more line
+ * shapes, both under the same lock:
+ *
+ *   reservation  {"root": "reservation:<id>", "name": "Moe II", "assignedAt": …}
+ *   claim        {"root": "<bead id>", "name": "Moe II", "claims": "<id>", "assignedAt": …}
+ *
+ * The reservation keeps the plain shape, a non-empty root and a pool name, so
+ * an SDK pinned before this reads it as one more taken name and never hands
+ * that name out (pickChainName counts every line). No bead id starts with
+ * `reservation:`, so no root reads its name from it. The claim is an ordinary
+ * root line, the bead's first, so every reader of either age gives the bead
+ * the reserved name; `claims` says which reservation it used, and a second
+ * claim of the same id gets an ordinary pick. A reservation never claimed (a
+ * spawn that failed after reserving) leaves its name used, which only moves
+ * the pool towards the next generation.
  */
 
 import type {ChainName} from './chain-name';
@@ -64,8 +82,23 @@ function errorCode(error: unknown): null | string {
 
 export interface ChainNameEntry {
   assignedAt: string;
+  /** A claim line: the reservation whose name this root took; else null. */
+  claims: null | string;
   name: ChainName;
+  /** A reservation line (root `reservation:<id>`): its id; else null. */
+  reservation: null | string;
   root: string;
+}
+
+/** The root of a reservation line: no bead id starts with it. */
+export const RESERVATION_ROOT_PREFIX = 'reservation:';
+
+/**
+ * A reservation id `thread spawn` makes up (`20261128T210405Z-1a2b3c4d`): it
+ * is typed into a pane, so plain ASCII only, and it is short.
+ */
+export function isReservationId(text: string): boolean {
+  return /^[A-Za-z0-9-]{8,64}$/u.test(text);
 }
 
 export type ChainNamesRead =
@@ -109,15 +142,23 @@ export function readChainNames(
     }
     if (parsed == null || typeof parsed !== 'object')
       return bad('is not an object');
-    const {assignedAt, name, root} = parsed as Record<string, unknown>;
+    const {assignedAt, claims, name, root} = parsed as Record<string, unknown>;
     if (typeof root !== 'string' || root === '') return bad('has no root');
     if (typeof name !== 'string') return bad('has no name');
     const chainName = parseChainName(name, known);
     if (chainName == null)
       return bad(`holds "${name}", which is not a chain name`);
+    // home-base-9fp8c.2: a claim that cannot be read could be the one that
+    // makes a reservation taken, so it fails the read like any bad line.
+    if (claims !== undefined && (typeof claims !== 'string' || claims === ''))
+      return bad('has a claims field that is not a reservation id');
     entries.push({
       assignedAt: typeof assignedAt === 'string' ? assignedAt : '',
+      claims: typeof claims === 'string' ? claims : null,
       name: chainName,
+      reservation: root.startsWith(RESERVATION_ROOT_PREFIX)
+        ? root.slice(RESERVATION_ROOT_PREFIX.length)
+        : null,
       root,
     });
   }
@@ -130,6 +171,27 @@ export function chainNameInRegistry(
   root: string,
 ): ChainName | null {
   return entries.find((entry) => entry.root === root)?.name ?? null;
+}
+
+/**
+ * The line of the chain a name belongs to (`Moe II`, any case, `_` or spaces
+ * for the space): the first line naming it that is not a reservation, so a
+ * reserved name leads to the session that claimed it (home-base-9fp8c.2), and
+ * a reservation nobody claimed leads nowhere. `thread show <name>` and
+ * `--chain <name>` read it.
+ */
+export function chainEntryNamed(
+  entries: readonly ChainNameEntry[],
+  value: string,
+): ChainNameEntry | null {
+  const spelled = value.trim().replace(/[ _]+/gu, ' ').toLowerCase();
+  return (
+    entries.find(
+      (entry) =>
+        entry.reservation == null &&
+        chainNameText(entry.name).toLowerCase() === spelled,
+    ) ?? null
+  );
 }
 
 /**
@@ -242,10 +304,15 @@ function releaseLock(env: EnvLike): void {
 // ---- naming a chain ----------------------------------------------------------
 
 export type ChainNameForRoot =
-  /** The registry already named this root. */
-  | {kind: 'found'; name: ChainName}
-  /** Named just now, and the line is in the file. */
-  | {kind: 'assigned'; name: ChainName}
+  /**
+   * The registry already named this root. `unclaimed`: a reservation was
+   * offered and not used, and why (home-base-9fp8c.2).
+   */
+  | {kind: 'found'; name: ChainName; unclaimed?: string}
+  /** Named just now, and the line is in the file. `unclaimed` as above. */
+  | {kind: 'assigned'; name: ChainName; unclaimed?: string}
+  /** Named just now with the name `thread spawn` reserved for it. */
+  | {kind: 'claimed'; name: ChainName}
   | {kind: 'failed'; reason: string};
 
 export interface ChainNameForRootInput {
@@ -257,20 +324,91 @@ export interface ChainNameForRootInput {
   pool?: readonly string[];
   /** TESTS ONLY: the pick's random source. */
   random?: () => number;
+  /**
+   * home-base-9fp8c.2: the reservation `thread spawn` made for this session
+   * (CHAIN_NAME_RESERVATION_ENV), offered for a root the registry does not
+   * name yet. Null or absent: an ordinary pick.
+   */
+  reservation?: null | string;
   /** The chain's first session bead (chainRootOf). */
   root: string;
+}
+
+/** Append one line to the registry: null, or why it failed. */
+function appendLine(env: EnvLike, line: Record<string, string>): null | string {
+  const path = chainNamesPath(env);
+  try {
+    appendFileSync(path, `${JSON.stringify(line)}\n`);
+    return null;
+  } catch (error) {
+    return `${path} could not be appended to: ${probeErrorMessage(error)}`;
+  }
+}
+
+/**
+ * Whether `reservation` can be claimed in `entries`: its name, or why not. A
+ * reservation is claimed once; the second asker (a `/clear` in the same
+ * process keeps the environment and files a new bead) gets an ordinary pick.
+ */
+function claimable(
+  entries: readonly ChainNameEntry[],
+  reservation: string,
+): {kind: 'free'; name: ChainName} | {kind: 'not'; reason: string} {
+  if (!isReservationId(reservation)) {
+    return {
+      kind: 'not',
+      reason: `"${reservation}" is not a reservation id`,
+    };
+  }
+  const reserved = entries.find((entry) => entry.reservation === reservation);
+  if (reserved == null) {
+    return {
+      kind: 'not',
+      reason: `the registry holds no reservation ${reservation}`,
+    };
+  }
+  const claim = entries.find((entry) => entry.claims === reservation);
+  if (claim != null) {
+    return {
+      kind: 'not',
+      reason: `reservation ${reservation} (${chainNameText(reserved.name)}) was already claimed by ${claim.root}`,
+    };
+  }
+  return {kind: 'free', name: reserved.name};
+}
+
+/** A root already named, with what became of an offered reservation. */
+function alreadyNamed(
+  entries: readonly ChainNameEntry[],
+  root: string,
+  reservation: null | string,
+): ChainNameForRoot | null {
+  const entry = entries.find((candidate) => candidate.root === root);
+  if (entry == null) return null;
+  if (reservation == null || entry.claims === reservation) {
+    return {kind: 'found', name: entry.name};
+  }
+  return {
+    kind: 'found',
+    name: entry.name,
+    unclaimed: `the registry already named ${root} ${chainNameText(entry.name)}, so reservation ${reservation} was not used`,
+  };
 }
 
 function nameForRoot(input: ChainNameForRootInput): ChainNameForRoot {
   const {env, root} = input;
   const pool = input.pool ?? CHAIN_NAME_POOL;
+  const reservation =
+    input.reservation == null || input.reservation.trim() === ''
+      ? null
+      : input.reservation.trim();
   if (root.trim() === '')
     return {kind: 'failed', reason: 'the chain root is empty'};
   // A name already given needs no lock: lines are only ever appended.
   const before = readChainNames(env, pool);
   if (before.kind === 'failed') return before;
-  const known = chainNameInRegistry(before.entries, root);
-  if (known != null) return {kind: 'found', name: known};
+  const known = alreadyNamed(before.entries, root, reservation);
+  if (known != null) return known;
 
   const lock = takeLock(env);
   if (lock.kind === 'failed') {
@@ -281,30 +419,105 @@ function nameForRoot(input: ChainNameForRootInput): ChainNameForRoot {
   }
   try {
     // Read again under the lock: another process may have named it, or taken
-    // the name this one would pick.
+    // the name this one would pick, or claimed the reservation.
     const read = readChainNames(env, pool);
     if (read.kind === 'failed') return read;
-    const raced = chainNameInRegistry(read.entries, root);
-    if (raced != null) return {kind: 'found', name: raced};
+    const raced = alreadyNamed(read.entries, root, reservation);
+    if (raced != null) return raced;
+    const assignedAt = (input.now ?? new Date()).toISOString();
+    const claim =
+      reservation == null ? null : claimable(read.entries, reservation);
+    if (claim?.kind === 'free' && reservation != null) {
+      const failed = appendLine(env, {
+        assignedAt,
+        claims: reservation,
+        name: chainNameText(claim.name),
+        root,
+      });
+      if (failed != null) return {kind: 'failed', reason: failed};
+      return {kind: 'claimed', name: claim.name};
+    }
     const name = pickChainName(read.entries, pool, input.random ?? Math.random);
     if (input.holdMs != null && input.holdMs > 0) sleepSync(input.holdMs);
-    const line = JSON.stringify({
-      assignedAt: (input.now ?? new Date()).toISOString(),
+    const failed = appendLine(env, {
+      assignedAt,
       name: chainNameText(name),
       root,
     });
-    const path = chainNamesPath(env);
-    try {
-      appendFileSync(path, `${line}\n`);
-    } catch (error) {
-      return {
-        kind: 'failed',
-        reason: `${path} could not be appended to: ${probeErrorMessage(error)}`,
-      };
-    }
-    return {kind: 'assigned', name};
+    if (failed != null) return {kind: 'failed', reason: failed};
+    return claim?.kind === 'not'
+      ? {kind: 'assigned', name, unclaimed: claim.reason}
+      : {kind: 'assigned', name};
   } finally {
     releaseLock(env);
+  }
+}
+
+export type ChainNameReservation =
+  | {kind: 'failed'; reason: string}
+  /** The reservation line is in the file. */
+  | {kind: 'reserved'; name: ChainName};
+
+/**
+ * home-base-9fp8c.2: reserve a name for a chain whose first session has not
+ * started yet, under `id`. The same lock, read and pick as a root's name, and
+ * a `reservation:<id>` line; the session's capture claims it by `id`
+ * (chainNameForRoot with `reservation`). Writes no bead. Never throws.
+ */
+export function reserveChainName(input: {
+  env: EnvLike;
+  /** TESTS ONLY: how long to hold the lock between the read and the append. */
+  holdMs?: number;
+  id: string;
+  now?: Date;
+  /** TESTS ONLY: a small pool. */
+  pool?: readonly string[];
+  /** TESTS ONLY: the pick's random source. */
+  random?: () => number;
+}): ChainNameReservation {
+  const {env, id} = input;
+  const pool = input.pool ?? CHAIN_NAME_POOL;
+  if (!isReservationId(id)) {
+    return {kind: 'failed', reason: `"${id}" is not a reservation id`};
+  }
+  try {
+    const lock = takeLock(env);
+    if (lock.kind === 'failed') {
+      return {
+        kind: 'failed',
+        reason: `the chain-name registry could not be locked: ${lock.reason}`,
+      };
+    }
+    try {
+      const read = readChainNames(env, pool);
+      if (read.kind === 'failed') return read;
+      if (read.entries.some((entry) => entry.reservation === id)) {
+        return {
+          kind: 'failed',
+          reason: `the registry already holds a reservation ${id}`,
+        };
+      }
+      const name = pickChainName(
+        read.entries,
+        pool,
+        input.random ?? Math.random,
+      );
+      if (input.holdMs != null && input.holdMs > 0) sleepSync(input.holdMs);
+      const failed = appendLine(env, {
+        assignedAt: (input.now ?? new Date()).toISOString(),
+        name: chainNameText(name),
+        root: `${RESERVATION_ROOT_PREFIX}${id}`,
+      });
+      if (failed != null) return {kind: 'failed', reason: failed};
+      return {kind: 'reserved', name};
+    } finally {
+      releaseLock(env);
+    }
+  } catch (error) {
+    return {
+      kind: 'failed',
+      reason: `the chain-name registry threw: ${probeErrorMessage(error)}`,
+    };
   }
 }
 
@@ -337,9 +550,31 @@ export function chainNamesKnob(cwd: string, env: EnvLike): boolean {
   }
 }
 
+/**
+ * home-base-9fp8c.2: whether a session starting in `cwd` will name its chain
+ * itself, so a name reserved for it at spawn is claimed: the three knobs the
+ * capture reads there (capture.ts runThreadCaptureApply), sessionBeads,
+ * nameWorkspaces and chainNames. A config that throws reads as off, so
+ * nothing is reserved that nobody claims.
+ */
+export function captureNamesChains(cwd: string, env: EnvLike): boolean {
+  try {
+    const config = resolveThreadConfig({cwd, env});
+    return config.sessionBeads && config.nameWorkspaces && config.chainNames;
+  } catch {
+    return false;
+  }
+}
+
+/** What a chain-name asker may offer beyond the root. */
+export interface ChainNameAsk {
+  /** A reservation to claim (home-base-9fp8c.2); only the capture offers one. */
+  reservation?: null | string;
+}
+
 /** Names chains by their root; the read side and the capture share the shape. */
 export interface ChainNamer {
-  nameFor: (root: string) => ChainNameForRoot;
+  nameFor: (root: string, ask?: ChainNameAsk) => ChainNameForRoot;
 }
 
 /**
@@ -359,7 +594,15 @@ export function registryChainNamer(
   const named = new Map<string, ChainName>();
   let loaded = false;
   return {
-    nameFor: (root) => {
+    nameFor: (root, ask = {}) => {
+      // home-base-9fp8c.2: an offered reservation is decided under the lock,
+      // where the claim is read and written, never from this run's copy.
+      const reservation = ask.reservation ?? null;
+      if (reservation != null && options.assign !== false) {
+        const outcome = chainNameForRoot({env, reservation, root});
+        if (outcome.kind !== 'failed') named.set(root, outcome.name);
+        return outcome;
+      }
       if (!loaded) {
         loaded = true;
         const read = readChainNames(env);

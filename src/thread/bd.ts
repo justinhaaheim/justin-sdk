@@ -108,6 +108,8 @@ export function describeBdFailure(rawFailure: BdFailure): string {
 
 export interface BdIssue {
   close_reason?: string | null;
+  /** ISO-8601 UTC, set by bd at create (e.g. `2026-11-21T10:57:25Z`). */
+  created_at?: string;
   description?: string | null;
   id: string;
   issue_type?: string;
@@ -459,12 +461,22 @@ export const REGISTER_TYPES_COMMAND =
   'cd ~/Dev/threads && bun run bd config set types.custom thread,ask';
 
 /**
+ * The command that resolves a session's duplicate thread beads
+ * (home-base-zati3 D4). Every duplicate failure names it, so the reader of a
+ * red job is one copy-paste from the fix. It is a dry run; `--yes` writes.
+ */
+export function mergeDuplicatesCommand(sessionId: string): string {
+  return `${SDK_RUN} thread merge-duplicates ${sessionId}`;
+}
+
+/**
  * The thread bead for one session, or null when there genuinely is none.
  *
  * Null here is a MEASURED absence — every failure path returns a failure, so a
  * caller can safely read null as "create one". More than one match is itself a
  * failure: D1 says one bead per session, and silently picking the first would
- * hide a duplicate forever.
+ * hide a duplicate forever. The failure names `thread merge-duplicates`
+ * (home-base-zati3 D4).
  */
 export async function findThreadBySession(
   ctx: BdContext,
@@ -494,7 +506,9 @@ export async function findThreadBySession(
         command: `bd ${args.join(' ')}`,
         detail: `${open.length} open thread beads carry sessionId=${sessionId} (${open
           .map((issue) => issue.id)
-          .join(', ')}); D1 says there must be exactly one`,
+          .join(
+            ', ',
+          )}); D1 says there must be exactly one. To merge them, run \`${mergeDuplicatesCommand(sessionId)}\` (a dry run; add --yes to write)`,
         exitCode: 0,
         kind: 'failed',
       },
@@ -538,6 +552,35 @@ export async function listOpenAsks(
   if (!parsed.ok) return parsed;
   const issues = Array.isArray(parsed.value) ? parsed.value : [];
   return {ok: true, value: issues.filter((issue) => issue.status !== 'closed')};
+}
+
+/**
+ * EVERY child of one bead, of any type and in ANY status (home-base-zati3.2).
+ * Empty means MEASURED empty.
+ *
+ * `thread merge-duplicates` refuses to merge away a thread that has a child,
+ * so a closed child counts: `--all` is what includes it. Measured 2026-11-28
+ * on real bd 1.1.0 in a throwaway workspace: `bd list --parent <id> --limit 0
+ * --json` left out a closed ask child, and the same with `--all` returned it.
+ */
+export async function listChildren(
+  ctx: BdContext,
+  parentId: string,
+): Promise<BdResult<BdIssue[]>> {
+  const args = [
+    'list',
+    '--parent',
+    parentId,
+    '--limit',
+    '0',
+    '--all',
+    '--json',
+  ];
+  const raw = await runBd(ctx, args);
+  if (!raw.ok) return raw;
+  const parsed = parseJson<BdIssue[]>(`bd ${args.join(' ')}`, raw.value);
+  if (!parsed.ok) return parsed;
+  return {ok: true, value: Array.isArray(parsed.value) ? parsed.value : []};
 }
 
 /**

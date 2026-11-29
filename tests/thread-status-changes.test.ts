@@ -7,7 +7,14 @@
  * "same as the full report" check compares against a real full-report run.
  */
 
-import {afterEach, describe, expect, spyOn, test} from 'bun:test';
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from 'bun:test';
 import {
   appendFileSync,
   existsSync,
@@ -57,6 +64,11 @@ import {needBr} from './pinned-br';
 import {createSandbox, type Sandbox} from './sandbox';
 
 const SESSION = '5e551011-cccc-4ccc-8ccc-0123456789ab';
+
+// Each test builds a world with many real br calls (about 2 s each alone): one
+// timed out at 5.0 s in the 2026-11-28 release run, and the next test then
+// failed on its leftovers.
+setDefaultTimeout(60_000);
 
 const sandboxes: Sandbox[] = [];
 afterEach(() => {

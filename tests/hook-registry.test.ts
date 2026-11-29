@@ -11,6 +11,8 @@ import {join} from 'path';
 import {
   FILE_AUDIT_HOOK_COMMAND,
   FILE_AUDIT_HOOK_EVENT,
+  QUIET_HOOK_COMMAND,
+  QUIET_HOOK_EVENTS,
   REPO_STATE_HOOK_COMMAND,
 } from '../src/base-setup';
 import {
@@ -75,6 +77,25 @@ describe('the registry says what the installers write', () => {
     );
     expect(byId('thread drafts hook').command).toBe(THREAD_DRAFTS_HOOK_COMMAND);
     expect(byId('file-audit hook').command).toBe(FILE_AUDIT_HOOK_COMMAND);
+    expect(byId('quiet hook').command).toBe(QUIET_HOOK_COMMAND);
+  });
+
+  // home-base-9uobg.2 (D3, D25): quiet mode's session notice is base-setup's,
+  // on every prompt and tool batch, with no knob (the handler reads its own).
+  test('the quiet hook: base-setup, UserPromptSubmit and PostToolBatch, no knob', () => {
+    const quiet = byId('quiet hook');
+    expect(quiet.component).toBe('base-setup');
+    expect(quiet.events).toEqual(
+      QUIET_HOOK_EVENTS.map((event) => ({event, matcher: null})),
+    );
+    expect(quiet.knob).toBeNull();
+    expect(
+      selectHandlers({
+        components: ['base-setup'],
+        event: 'PostToolBatch',
+        toolName: null,
+      }).map((h) => h.id),
+    ).toEqual(['quiet hook']);
   });
 
   // home-base-n1qy7.15.1: the file-access audit log is base-setup's, on
@@ -178,6 +199,7 @@ describe('dispatcher entries', () => {
     'setup-env',
     'session-start',
     'file-audit hook',
+    'quiet hook',
   ];
 
   test('no dispatcher command contains a handler subcommand, in either spelling', () => {
@@ -262,6 +284,7 @@ describe('selectHandlers', () => {
 
     expect(ids(['base-setup'], 'UserPromptSubmit')).toEqual([
       'repo-state --hook',
+      'quiet hook',
     ]);
     expect(ids(['base-setup', 'thread-hooks-setup'], 'Stop')).toEqual([
       'thread capture',

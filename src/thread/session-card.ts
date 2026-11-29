@@ -22,7 +22,7 @@
  */
 
 import type {InputDraft} from './input-drafts';
-import type {PaneLookup} from './pane-join';
+import type {LiveSurface, PaneLookup, PaneNames} from './pane-join';
 import type {RequestStateLine} from './request-state';
 import type {MergeState, SessionModel} from './session-model';
 import type {SessionStatus, StatusCounts} from './session-status';
@@ -39,7 +39,11 @@ import {
   handoffRefusalOf,
   handoffStopOf,
 } from './handoff-view';
-import {SHARED_PANE_REASON} from './pane-join';
+import {
+  paneNamesBySurfaceId,
+  SHARED_PANE_REASON,
+  SHARED_TTY_REASON,
+} from './pane-join';
 import {FIRST_MESSAGE_CUT, firstLineOf, tildeText} from './part-one';
 import {landingActionText, landingStages} from './request-state';
 import {
@@ -587,6 +591,12 @@ export interface SessionCard {
   pane: string | null;
   /** D7 (home-base-j8q3e.7): what the card's Pane line says. */
   paneFact: PaneFact;
+  /**
+   * home-base-9fp8c.1 B: the live pane's workspace name and tab title as cmux
+   * shows them (`paneNamesOf`). Every card builder sets it; null when the pane
+   * is not live or not known. Absent: a card built by hand (tests).
+   */
+  paneNames?: PaneNames | null;
   repo: string | null;
   /**
    * The tag the heading's "[TAG] <title>" starts with, resolved from this
@@ -879,15 +889,72 @@ export function paneFactOf(
   if (why != null) {
     return {
       kind: 'unknown',
-      // j8q3e.13 F8: a shared pane's reason says what the join found itself.
+      // j8q3e.13 F8: a shared pane's reason says what the join found itself;
+      // so does a shared tty's (home-base-9fp8c.1 A).
       reason:
-        failure == null && why.startsWith(SHARED_PANE_REASON)
+        failure == null &&
+        (why.startsWith(SHARED_PANE_REASON) ||
+          why.startsWith(SHARED_TTY_REASON))
           ? why
           : `the pid/tty join found none, and the status line could not be checked: ${why}`,
       recorded: known,
     };
   }
   return {kind: 'none'};
+}
+
+/** One names map per lookup's surface list, so a run's cards share it. */
+const namesBySurfaces = new WeakMap<
+  readonly LiveSurface[],
+  Map<string, PaneNames>
+>();
+
+/**
+ * home-base-9fp8c.1 B: what cmux shows for the session's live pane, from the
+ * tree read that placed it (`live.surfaces`); null when the pane is not live
+ * or not known, or the lookup carries no tree (a test's lookup).
+ */
+export function paneNamesOf(
+  panes: PaneLookup,
+  sessionId: string,
+): PaneNames | null {
+  if (!panes.ok || panes.live == null) return null;
+  const pane = panes.bySession.get(sessionId);
+  if (pane == null) return null;
+  const {surfaces} = panes.live;
+  let names = namesBySurfaces.get(surfaces);
+  if (names == null) {
+    names = paneNamesBySurfaceId(surfaces);
+    namesBySurfaces.set(surfaces, names);
+  }
+  return names.get(pane.surfaceId) ?? null;
+}
+
+/** home-base-9fp8c.1 B: one name, quoted verbatim, or why there is none. */
+function quotedName(name: string | null): string {
+  return name == null ? '(cmux shows none)' : `"${name}"`;
+}
+
+/**
+ * home-base-9fp8c.1 B: the two lines under the Pane line, label and value,
+ * so each renderer styles the label. A workspace name that another open
+ * workspace also has says so.
+ */
+export function paneNameLines(
+  names: PaneNames,
+): {label: string; value: string}[] {
+  const others = names.workspacesWithName;
+  const shared =
+    others != null && others > 1
+      ? ` (${others} open workspaces have this name)`
+      : '';
+  return [
+    {
+      label: 'cmux workspace',
+      value: `${quotedName(names.workspace)}${shared}`,
+    },
+    {label: 'cmux tab', value: quotedName(names.tab)},
+  ];
 }
 
 /** j8q3e.17 D3: the Pane line for a session neither source placed. */
@@ -1112,6 +1179,7 @@ export function buildCard(input: CardInput): SessionCard {
     optional: optionalLine(counts, model.sessionBeadId),
     pane: paneCommandOf(paneFact),
     paneFact,
+    paneNames: paneNamesOf(input.panes, model.sessionId),
     repo: model.repo,
     repoTag: model.repoTag,
     resume: `claude --resume ${model.sessionId}`,
@@ -1201,6 +1269,7 @@ export function unreadableCard(input: {
     optional: null,
     pane: paneCommandOf(paneFact),
     paneFact,
+    paneNames: paneNamesOf(input.panes, input.sessionId),
     repo: input.repo,
     repoTag: input.repoTag,
     resume: `claude --resume ${input.sessionId}`,

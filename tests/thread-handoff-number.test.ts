@@ -20,11 +20,13 @@ import {delimiter, dirname, join} from 'node:path';
 
 import {brShow, brUpdate, findBeadsWorkspace, runBr} from '../src/beads/br';
 import {messageLogPath} from '../src/thread/archive';
+import {chainNameLabel, chainNameText} from '../src/thread/chain-name';
 import {
   type ChainNamer,
   chainNamesPath,
   readChainNames,
   registryChainNamer,
+  reserveChainName,
 } from '../src/thread/chain-names';
 import {runAutoPickup} from '../src/thread/handoff-auto-pickup-run';
 import {walkedSessionMarks} from '../src/thread/handoff-marks';
@@ -49,6 +51,7 @@ import {
   typedCommandBytes,
 } from '../src/thread/respawn';
 import {
+  CHAIN_NAME_RESERVATION_ENV,
   CONDUCTOR_ROLE_LABEL,
   ensureSessionBead,
   MAYOR_ROLE_LABEL,
@@ -1401,5 +1404,45 @@ describe('chain names: a handed-off chain keeps one name', () => {
     const healed = healOf(w, A, neverAsked);
     expect(healed).toMatchObject({kind: 'failed'});
     expect(chainLabels(w, A)).toEqual([]);
+  });
+
+  // home-base-9fp8c.2 AC3: `/clear` keeps the environment and files a new
+  // bead, so a second bead can carry the same reservation id.
+  test('a reservation is claimed once: a second bead with the same id gets an ordinary name, and the first keeps its own', () => {
+    const w = world([A, B]);
+    const id = '20261128T210405Z-0c1ea700';
+    const reserved = reserveChainName({env: w.env, id});
+    if (reserved.kind !== 'reserved') throw new Error(reserved.reason);
+    const reservedName = chainNameText(reserved.name);
+    const spawned = {...w.env, [CHAIN_NAME_RESERVATION_ENV]: id};
+    const healIn = (session: string) =>
+      healChainName({
+        beadId: beadOf(w, session),
+        db: w.db,
+        enabled: true,
+        env: spawned,
+        labels: labelsOf(w, session),
+      });
+    const first = healIn(A);
+    expect(nameOf(first)).toBe(reservedName);
+    expect(first.kind === 'named' ? first.detail : '').toContain(
+      `claimed reservation ${id}`,
+    );
+    const second = healIn(B);
+    expect(nameOf(second)).not.toBe(reservedName);
+    expect(second.kind === 'named' ? second.detail : '').toContain(
+      `was already claimed by ${beadOf(w, A)}`,
+    );
+    expect(chainLabels(w, A)).toEqual([chainNameLabel(reserved.name)]);
+    expect(chainLabels(w, B)).toEqual([
+      `chain:${nameOf(second).replace(' ', '_')}`,
+    ]);
+    const lookUp = registryChainNamer(w.env, {assign: false});
+    expect(lookUp.nameFor(beadOf(w, A))).toEqual({
+      kind: 'found',
+      name: reserved.name,
+    });
+    // The first bead's next prompt changes nothing.
+    expect(healIn(A)).toEqual({kind: 'current'});
   });
 });

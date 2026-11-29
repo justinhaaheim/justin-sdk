@@ -30,7 +30,9 @@
  * COST (K5). ONE `bd list` of every thread up front, then the whole diff is
  * in-process. Per-session lookups — 200+ of them, hourly, against the same
  * database live sessions are writing to — is the shape this deliberately
- * avoids.
+ * avoids. The one exception is a CREATE, a handful an hour: it re-checks that
+ * one session under its capture lock first (home-base-zati3.1, D2; see
+ * `createUnderCaptureLock`), because the listing is minutes old by then.
  */
 
 import type {BdContext, BdIssue} from './bd';
@@ -61,11 +63,18 @@ import {
   bdContext,
   createThread,
   describeBdFailure,
+  findThreadBySession,
   listThreads,
+  mergeDuplicatesCommand,
   mergeMetadata,
   updateThreadBody,
 } from './bd';
-import {NON_INTERACTIVE_ENTRYPOINT} from './capture';
+import {
+  NON_INTERACTIVE_ENTRYPOINT,
+  releaseCaptureLock,
+  tryCaptureLock,
+} from './capture';
+import {type CaptureLockHolder, readCaptureLockHolder} from './capture-lock';
 import {commitThreadsRepo, describeCommit} from './commit';
 import {readGitFacts, transcriptsRoot} from './facts';
 import {syncMessageLogFromTranscript} from './message-log';
@@ -511,11 +520,15 @@ export function planBackfill(
     const matches = bySession.get(session.sessionId) ?? [];
     if (matches.length > 1) {
       // D1 says one bead per session. Writing to one of several would pick a
-      // winner silently and make the duplicate permanent.
+      // winner silently and make the duplicate permanent. It stays a FAILURE
+      // (the run exits 1) and names the command that resolves it
+      // (home-base-zati3 D4): never merged automatically from here.
       failures.push(
         `session ${session.sessionId} already has ${matches.length} thread beads (${matches
           .map((thread) => thread.id)
-          .join(', ')}); D1 says one. NOTHING was written for it.`,
+          .join(
+            ', ',
+          )}); D1 says one. NOTHING was written for it. To merge them, run \`${mergeDuplicatesCommand(session.sessionId)}\` (a dry run; add --yes to write).`,
       );
       continue;
     }
@@ -863,7 +876,21 @@ export function partitionPrivate(
 
 export interface BackfillSummary {
   created: number;
+  /**
+   * One line per session whose create was skipped because the re-check under
+   * its capture lock found a thread bead filed after this run's listing: by a
+   * capture child, most likely (home-base-zati3.1, D2). A named skip, not a
+   * failure; never on a dry run, which re-checks nothing.
+   */
+  createdMeanwhile: string[];
   days: number;
+  /**
+   * One line per session whose create was put off because its capture lock was
+   * held, or its holder could not be told (home-base-zati3.1, D2): its id and
+   * what was seen. Nothing was written for it; the next run decides. A named
+   * skip, not a failure; never on a dry run, which takes no lock.
+   */
+  deferred: string[];
   dryRun: boolean;
   /** Every named failure. A non-empty list means the counts above are incomplete. */
   failures: string[];
@@ -938,7 +965,9 @@ export function describeBackfill(
     `${pad(HEADER_COLUMN)}📼 ${paint(title, ['bold'], color)}`,
     body(`${summary.sessionsInWindow} sessions in window`),
     body(
-      `${summary.created} created, ${summary.refreshed} refreshed, ${summary.scan.skippedNoUserMessage} skipped (no user message), ${summary.scan.skippedNonInteractive} skipped (claude -p, non-interactive), ${summary.skippedPrivate} skipped (private), ${summary.unchanged} unchanged`,
+      // zati3.1: the two new counts go at the END, so the line Justin knows
+      // keeps its order.
+      `${summary.created} created, ${summary.refreshed} refreshed, ${summary.scan.skippedNoUserMessage} skipped (no user message), ${summary.scan.skippedNonInteractive} skipped (claude -p, non-interactive), ${summary.skippedPrivate} skipped (private), ${summary.unchanged} unchanged, ${summary.deferred.length} deferred (capture lock held), ${summary.createdMeanwhile.length} skipped (thread created meanwhile)`,
     ),
     body(
       `message logs: ${logs.written} ${summary.dryRun ? 'would be written' : 'written'} (${logs.messages} messages), ${logs.unchanged} unchanged${failed}`,
@@ -987,6 +1016,104 @@ export interface BackfillOptions {
   now?: Date;
 }
 
+/** What one create became under its session's capture lock (zati3.1, D2). */
+type GuardedCreate =
+  | {kind: 'created'}
+  | {kind: 'deferred'; line: string}
+  | {kind: 'failed'; line: string}
+  | {kind: 'foundMeanwhile'; line: string};
+
+/**
+ * Why a session's capture lock could not be taken, for its `deferred` line.
+ * Read just AFTER `tryCaptureLock` said no, so the holder may have moved on;
+ * the line says what was seen, and the next run decides either way.
+ */
+function describeLockRefusal(holder: CaptureLockHolder): string {
+  switch (holder.kind) {
+    case 'alive':
+      return `its capture lock is held by running process ${holder.pid}`;
+    case 'unknown':
+      return `its capture lock could not be taken, and its holder cannot be told: ${holder.reason}`;
+    case 'gone':
+      return `its capture lock could not be taken from process ${holder.pid}, which has exited`;
+    case 'free':
+      return 'its capture lock could not be taken, and it was free a moment later: its holder had just let go, or the lock directory could not be created';
+    case 'self':
+      return 'its capture lock is held by this process already';
+  }
+}
+
+/**
+ * Create one session's thread bead under its capture lock (home-base-zati3.1,
+ * epic home-base-zati3 D2).
+ *
+ * The plan was decided from ONE listing taken at the start of the run, and a
+ * capture child can file the session's bead after it. On 2026-11-21 one held
+ * the lock for 148 s while bd was busy and filed th-sa8a; this run then filed
+ * th-7o8y from its stale listing (D1). So a create runs only under the same
+ * per-session lock that `applyCapture` (capture.ts) holds around its own
+ * find-or-create, and only after a lookup under that lock MEASURES that the
+ * session still has no bead. Both halves are needed: the lock alone still
+ * creates from the stale listing once capture lets go.
+ *
+ * It never waits for the lock: a held one, or one whose holder cannot be told,
+ * defers the session to the next run. The lock is held only around the
+ * re-check and the create, and released in a finally, so a thrown create never
+ * strands it. A capture child that arrives meanwhile defers, and its message
+ * lands at the session's next prompt (D2's accepted residual).
+ */
+async function createUnderCaptureLock(
+  ctx: BdContext,
+  env: EnvLike,
+  session: BackfillSession,
+): Promise<GuardedCreate> {
+  const {sessionId} = session;
+  // Everything that needs no bd is worked out BEFORE the lock, so the lock is
+  // held for two bd calls and nothing else.
+  const git = gitFactsForSession(session);
+  const fields = {
+    description: backfillDescription(session, git),
+    metadata: backfillMetadata(session, git),
+    notes: backfillNotes(session),
+    title: backfillTitle(session),
+  };
+  if (!tryCaptureLock(sessionId, env)) {
+    return {
+      kind: 'deferred',
+      line: `session ${sessionId}: ${describeLockRefusal(readCaptureLockHolder(sessionId, env))}. No thread bead was created; the next run decides.`,
+    };
+  }
+  try {
+    const found = await findThreadBySession(ctx, sessionId);
+    if (!found.ok) {
+      return {
+        kind: 'failed',
+        line: `NOT RECORDED — session ${sessionId}: the re-check under its capture lock failed: ${describeBdFailure(found.failure)}. No thread bead was created.`,
+      };
+    }
+    if (found.value != null) {
+      const source = metaString(metaOf(found.value), 'source') ?? 'not set';
+      return {
+        kind: 'foundMeanwhile',
+        line: `session ${sessionId}: created meanwhile: ${found.value.id} (source ${source}), found by the re-check under its capture lock after this run's listing. Backfill did not create a second.`,
+      };
+    }
+    const created = await createThread(ctx, backfillOwner(session), fields);
+    // NO `-s in_progress` FOLLOW-UP. A backfilled session is not running; it
+    // is a record of one that ended. `open` is the honest status and is what
+    // K5 asks for.
+    if (!created.ok) {
+      return {
+        kind: 'failed',
+        line: `NOT RECORDED — session ${sessionId}: ${describeBdFailure(created.failure)}`,
+      };
+    }
+    return {kind: 'created'};
+  } finally {
+    releaseCaptureLock(sessionId, env);
+  }
+}
+
 /** The one line D-B prints per relabelled thread: which, and why (k0b8n.19). */
 function relabelLine(
   action: {threadId: string},
@@ -1014,7 +1141,9 @@ export async function backfillThreads(
   const logs = syncSessionLogs(scan.sessions, {dryRun, env});
   const summary: BackfillSummary = {
     created: 0,
+    createdMeanwhile: [],
     days,
+    deferred: [],
     dryRun,
     failures: [...discovery.failures, ...scan.failures, ...logs.failures],
     messageLogs: logs.counts,
@@ -1091,23 +1220,22 @@ export async function backfillThreads(
     }
 
     if (action.kind === 'create') {
-      const git = gitFactsForSession(action.session);
-      const created = await createThread(ctx, backfillOwner(action.session), {
-        description: backfillDescription(action.session, git),
-        metadata: backfillMetadata(action.session, git),
-        notes: backfillNotes(action.session),
-        title: backfillTitle(action.session),
-      });
-      // NO `-s in_progress` FOLLOW-UP. A backfilled session is not running; it
-      // is a record of one that ended. `open` is the honest status and is what
-      // K5 asks for.
-      if (!created.ok) {
-        summary.failures.push(
-          `NOT RECORDED — session ${action.session.sessionId}: ${describeBdFailure(created.failure)}`,
-        );
-        continue;
+      // zati3.1 (D2): under the session's capture lock, after a re-check.
+      const outcome = await createUnderCaptureLock(ctx, env, action.session);
+      switch (outcome.kind) {
+        case 'created':
+          summary.created += 1;
+          break;
+        case 'deferred':
+          summary.deferred.push(outcome.line);
+          break;
+        case 'foundMeanwhile':
+          summary.createdMeanwhile.push(outcome.line);
+          break;
+        case 'failed':
+          summary.failures.push(outcome.line);
+          break;
       }
-      summary.created += 1;
       continue;
     }
 
@@ -1222,6 +1350,20 @@ export async function runThreadBackfill(
       console.error('');
       console.error(
         `  note: private, not written to the threads repo — ${line}`,
+      );
+    }
+    // home-base-zati3.1 (D2): a create the capture lock put off, or one the
+    // re-check found unneeded, is named every time and is never a failure.
+    for (const line of summary.deferred) {
+      console.error('');
+      console.error(
+        `  note: deferred, no thread bead created this run — ${line}`,
+      );
+    }
+    for (const line of summary.createdMeanwhile) {
+      console.error('');
+      console.error(
+        `  note: not created, the session got its thread bead meanwhile — ${line}`,
       );
     }
     if (summary.failures.length > 0) console.error('');

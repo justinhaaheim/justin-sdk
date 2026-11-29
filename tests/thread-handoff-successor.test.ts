@@ -16,7 +16,7 @@ import type {
 import type {ThreadHandoffCommandOptions} from '../src/thread/handoff-successor';
 import type {Sandbox} from './sandbox';
 
-import {afterEach, describe, expect, test} from 'bun:test';
+import {afterEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
 import {execFileSync} from 'child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'fs';
 import {dirname, join} from 'path';
@@ -66,6 +66,11 @@ const SURF = 'CCCC0000-1111-4222-8333-0000000000c3';
 const PANE = 'DDDD0000-1111-4222-8333-0000000000d4';
 const SOCK = '/tmp/handoff-successor-test/cmux.sock';
 const NOW = new Date('2030-01-01T10:00:00.000Z');
+
+// Many tests here run whole handoffs against real br: on 2026-11-28 six
+// different ones timed out at about 5.0 to 5.1 s, bun's default, at load
+// averages of 70 to 481.
+setDefaultTimeout(60_000);
 
 const FIXTURES = join(import.meta.dir, 'fixtures', 'handoff-successor');
 const screen = (name: string) => readFileSync(join(FIXTURES, name), 'utf8');

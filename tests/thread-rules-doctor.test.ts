@@ -44,10 +44,15 @@ afterEach(() => {
  * successor knob (home-base-jm5kg.8) set explicitly: it decides whether
  * handoff.md belongs.
  */
-function threadsRepo(enabled: boolean, successor: boolean): string {
+/** `records` (home-base-qx61b.2 R4) follows the successor knob unless given. */
+function threadsRepo(
+  enabled: boolean,
+  successor: boolean,
+  records: boolean = successor,
+): string {
   const sb = createProjectSandbox({
     justinSdkConfig: {
-      componentConfig: {thread: {enabled, handoff: {successor}}},
+      componentConfig: {thread: {enabled, handoff: {successor}, records}},
     },
   });
   sandboxes.push(sb);
@@ -86,12 +91,12 @@ describe('THREAD_RULES doctor check (AC 4)', () => {
     }
   }
 
-  test('ok when every file matches (successor on: all four belong)', async () => {
+  test('ok when every file matches (successor and records on: all five belong)', async () => {
     const root = threadsRepo(true, true);
     writeRules(root);
     const line = await doctorLine(root);
     expect(line).toContain('✓ THREAD_RULES');
-    expect(line).toContain("4 thread-rules files match the SDK's copy");
+    expect(line).toContain("5 thread-rules files match the SDK's copy");
   });
 
   test('jm5kg.8: successor off, no handoff.md: ok, and handoff.md is not counted as missing', async () => {
@@ -144,7 +149,8 @@ describe('THREAD_RULES doctor check (AC 4)', () => {
   });
 
   test('jm5kg.8: successor off, an EDITED handoff.md: warn, and never say deleting it is free', async () => {
-    const root = threadsRepo(true, false);
+    // Records on (qx61b.2 R4), so records.md belongs and only handoff.md is stray.
+    const root = threadsRepo(true, false, true);
     writeRules(root);
     writeFileSync(installed(root, 'handoff.md'), '# my own handoff notes\n');
     const line = await doctorLine(root);
@@ -179,6 +185,47 @@ describe('THREAD_RULES doctor check (AC 4)', () => {
       `could not check: whether ${HANDOFF_PATH} belongs here (componentConfig.thread.handoff.successor could not be read: boom)`,
     );
     expect(result?.message).not.toContain('is here, but');
+  });
+
+  test('qx61b.2 R4: records.md present with componentConfig.thread.records off is warned, with git rm and no fixCommand', async () => {
+    const root = threadsRepo(true, true, false);
+    writeRules(root);
+    const [node] = makeThreadRulesChecks(root, ['base-setup']);
+    const result = await node?.check.fn?.();
+    expect(result?.pass).toBe(false);
+    expect(result?.message).toContain(
+      '.claude/rules/justin-sdk/records.md is here, but componentConfig.thread.records is off',
+    );
+    expect(result?.message).not.toContain(`${HANDOFF_PATH} is here`);
+    expect(result?.fix).toContain(
+      "It is byte-identical to the SDK's copy, so deleting it loses nothing: git rm .claude/rules/justin-sdk/records.md",
+    );
+    expect(result?.fixCommand).toBeUndefined();
+  });
+
+  test('qx61b.2 R4 CONTROL: the same files with records on are ok', async () => {
+    const root = threadsRepo(true, true, true);
+    writeRules(root);
+    const [node] = makeThreadRulesChecks(root, ['base-setup']);
+    const result = await node?.check.fn?.();
+    expect(result?.message).toBe("5 thread-rules files match the SDK's copy");
+    expect(result?.pass).toBe(true);
+  });
+
+  test('qx61b.2 R4: an unreadable records knob is "could not check", never ok', async () => {
+    const root = threadsRepo(true, true, true);
+    writeRules(root);
+    const [node] = makeThreadRulesChecks(
+      root,
+      ['base-setup'],
+      () => Promise.resolve({kind: 'on'}),
+      () => Promise.resolve({kind: 'unknown', reason: 'boom'}),
+    );
+    const result = await node?.check.fn?.();
+    expect(result?.pass).toBe(false);
+    expect(result?.message).toContain(
+      'could not check: whether .claude/rules/justin-sdk/records.md belongs here (componentConfig.thread.records could not be read: boom)',
+    );
   });
 
   test('warns when missing while threads are on, with the command', async () => {

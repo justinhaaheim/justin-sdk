@@ -34,7 +34,17 @@ import {
   captureRunRecord,
   runThreadCaptureHook,
 } from '../src/thread/capture';
-import {chainNamesPath} from '../src/thread/chain-names';
+import {chainNameLabel, chainNameText} from '../src/thread/chain-name';
+import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
+import {
+  chainNameForRoot,
+  chainNamesPath,
+  pickChainName,
+  readChainNames,
+  registryChainNamer,
+  reserveChainName,
+} from '../src/thread/chain-names';
+import {registryChainNames} from '../src/thread/chain-walk';
 import {realCmuxRunner} from '../src/thread/cmux';
 import {resolveThreadConfig} from '../src/thread/config';
 import {
@@ -43,8 +53,12 @@ import {
   fileRequest,
   renameSession,
 } from '../src/thread/request';
-import {cmuxLabelRefresh, ensureSessionBead} from '../src/thread/session-bead';
-import {sessionDisplayName} from '../src/thread/session-name';
+import {
+  CHAIN_NAME_RESERVATION_ENV,
+  cmuxLabelRefresh,
+  ensureSessionBead,
+} from '../src/thread/session-bead';
+import {sessionDisplayName, sessionMarksOf} from '../src/thread/session-name';
 import {markLine, TITLE_SUMMARY_EXAMPLE} from '../src/thread/session-report';
 import {whatToMark} from '../src/thread/session-status';
 import {
@@ -1534,6 +1548,92 @@ describe('j8q3e.5.3 F3: the capture child names the workspace', () => {
       ).toHaveLength(1);
     });
 
+    // home-base-9fp8c.2 AC2: the session `thread spawn` started carries the
+    // reservation id in its environment, and its capture claims that name.
+    test('a spawned session claims the name reserved for it, and every reader gives its bead that name', async () => {
+      needBr();
+      const w = await captureWorld();
+      const id = '20261128T210405Z-5ba3f00d';
+      const reserved = reserveChainName({env: w.env, id});
+      if (reserved.kind !== 'reserved') throw new Error(reserved.reason);
+      const text = chainNameText(reserved.name);
+      const spawned = {
+        env: {...w.env, [CHAIN_NAME_RESERVATION_ENV]: id},
+        repo: w.repo,
+      };
+      const cmux = fakeCmux([{id: WS_A, surfaces: [SURFACE], title: null}]);
+      const outcome = await name(spawned, cmux.run, {chainNames: true});
+      expect(outcome).toMatchObject({
+        chainName: {kind: 'named', name: text},
+        kind: 'ran',
+        workspaceName: {kind: 'renamed', to: `[NAMED][${text}] A real title`},
+      });
+      const beadId = sessionBead(w).beadId;
+      expect(chainLabels(w)).toEqual([chainNameLabel(reserved.name)]);
+      // The run record in capture.jsonl says it was the reservation's name.
+      const claimRecord = captureRunRecord(SESSION, outcome, 5, new Date());
+      expect(claimRecord.chainName).toMatchObject({kind: 'named'});
+      expect(JSON.stringify(claimRecord.chainName)).toContain(
+        `claimed reservation ${id}`,
+      );
+      // Every root -> name reader gives the bead that name.
+      expect(chainNameForRoot({env: w.env, root: beadId})).toEqual({
+        kind: 'found',
+        name: reserved.name,
+      });
+      expect(registryChainNamer(w.env).nameFor(beadId)).toEqual({
+        kind: 'found',
+        name: reserved.name,
+      });
+      expect(
+        registryChainNamer(w.env, {assign: false}).nameFor(beadId),
+      ).toEqual({kind: 'found', name: reserved.name});
+      expect(registryChainNames(w.env)(beadId)).toBe(text);
+      expect(
+        sessionMarksOf(sessionBead(w).labels, {chainNames: true}).chain,
+      ).toBe(text);
+      // And it is never handed out again, whatever the random source says.
+      const read = readChainNames(w.env);
+      if (read.kind !== 'read') throw new Error(read.reason);
+      for (let step = 0; step < 400; step += 1) {
+        const picked = pickChainName(
+          read.entries,
+          CHAIN_NAME_POOL,
+          () => step / 400,
+        );
+        expect(chainNameText(picked)).not.toBe(text);
+      }
+      // A later prompt finds it named: nothing is written again.
+      const again = await name(spawned, cmux.run, {chainNames: true});
+      expect(again).toMatchObject({chainName: {kind: 'current'}});
+    });
+
+    test('a reservation id the registry does not hold: an ordinary name, and the run record says why', async () => {
+      needBr();
+      const w = await captureWorld();
+      const spawned = {
+        env: {
+          ...w.env,
+          [CHAIN_NAME_RESERVATION_ENV]: '20261128T210405Z-00000000',
+        },
+        repo: w.repo,
+      };
+      const cmux = fakeCmux([{id: WS_A, surfaces: [SURFACE], title: null}]);
+      const outcome = await name(spawned, cmux.run, {chainNames: true});
+      expect(outcome).toMatchObject({chainName: {kind: 'named'}, kind: 'ran'});
+      const given =
+        outcome.kind === 'ran' && outcome.chainName?.kind === 'named'
+          ? outcome.chainName.name
+          : null;
+      expect(given).toMatch(/^[A-Z][a-z]+$/u);
+      expect(chainLabels(w)).toEqual([`chain:${given ?? ''}`]);
+      const runRecord = captureRunRecord(SESSION, outcome, 5, new Date());
+      expect(runRecord.chainName).toMatchObject({kind: 'named'});
+      expect(JSON.stringify(runRecord.chainName)).toContain(
+        'reservation 20261128T210405Z-00000000 not used, so an ordinary pick: the registry holds no reservation 20261128T210405Z-00000000',
+      );
+    });
+
     test('a registry that cannot be read never stops the capture: the session stays unnamed', async () => {
       needBr();
       const w = await captureWorld();
@@ -2064,7 +2164,9 @@ describe('home-base-ys9t7.9.1 item 2: a successor extends the chain’s summary'
       to: '[NAMED][#?] Build shortcut helper app; iterate on inspect utility',
     });
     expect(renames(cmux.calls)).toEqual([]);
-  });
+    // Many real br calls: it passed bun's 5 s default alone and timed out at
+    // 5.1 s in the 2026-11-28 release run, at a load average near 100.
+  }, 20_000);
 });
 
 describe('home-base-ys9t7.9.1 B1: every Claude Code pane glyph is a generated name', () => {

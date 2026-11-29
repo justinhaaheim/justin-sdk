@@ -22,7 +22,7 @@ import type {
 } from '../src/thread/session-status';
 import type {Sandbox} from './sandbox';
 
-import {afterEach, describe, expect, test} from 'bun:test';
+import {afterEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
 import {execFileSync} from 'child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
@@ -75,6 +75,11 @@ const SESSION = '5e551011-cccc-4ddd-8eee-0123456789ab';
 const NOW = new Date('2030-01-01T12:00:00.000Z');
 const ON = {enabled: true, sessionBeads: true};
 const TZ = 'UTC';
+
+// Fixtures here spawn br many times: br-heavy tests hit bun's 5 s default
+// with other suites running (home-base-5uu56.2, 2026-11-08) and at a load
+// average near 70 (2026-11-28).
+setDefaultTimeout(60_000);
 
 const sandboxes: Sandbox[] = [];
 afterEach(() => {

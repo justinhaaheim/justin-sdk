@@ -14,6 +14,22 @@
  *   the inbox and `thread open` use, cut to 80 characters, with the tag from the
  *   resolver the inbox uses (resolveRepoTag). With --continues the name also
  *   carries that session's marks plus one handoff (home-base-6n7my.2 D9).
+ * - Without --continues, the name carries the new chain's name from launch,
+ *   "[TAG][Agnes III] <title>" (home-base-9fp8c.2, D3 of home-base-9fp8c),
+ *   wherever the target repo's capture names chains (sessionBeads,
+ *   nameWorkspaces and chainNames all on there) and the SDK installed there
+ *   can claim the name (chain-name-claim.ts reads its source for the
+ *   variable; home-base-9fp8c.5). Where it cannot, or that cannot be read,
+ *   it opens unmarked and the Chain name line says why. Just before new-workspace,
+ *   after the gate, the ping and the kickoff file, it reserves the name in
+ *   the chain-name registry under `<stamp>-<random>` and types
+ *   JUSTIN_SDK_CHAIN_NAME_RESERVATION=<id> before `claude`; the session's
+ *   capture claims that name for its bead. A registry that cannot be read,
+ *   locked or appended to opens the session without a mark, and the output
+ *   says why. A spawn that fails after reserving leaves the name used. The
+ *   dry run reserves nothing: it shows `<chain name>` where the name goes,
+ *   and checks the typed-command limit with the longest name a reservation
+ *   could give.
  * - Every spawned session starts in auto mode: `claude --permission-mode auto`,
  *   whatever the repo's own settings say, with no knob (home-base-v8z8d.3,
  *   Justin 2026-11-11: "Yes, always in Auto.").
@@ -81,7 +97,9 @@ import {
 } from '../cli-style';
 import {xdgStateHome} from '../health-notices';
 import {oneLine} from './ask-format';
-import {chainNamesKnob} from './chain-names';
+import {chainNameText} from './chain-name';
+import {chainNameClaimVerdict} from './chain-name-claim';
+import {chainNamesKnob, chainNamesPath, reserveChainName} from './chain-names';
 import {
   cmuxArgv,
   readSoleSurfaceOfWorkspace,
@@ -105,12 +123,13 @@ import {
   zshWord,
 } from './respawn';
 import {
+  CHAIN_NAME_RESERVATION_ENV,
   CONTINUES_ENV,
   SPAWN_KICKOFF_ENV,
   SPAWNED_BY_SESSION_ENV,
 } from './session-bead';
 import {realHandoffNumberReaders} from './session-handoff';
-import {NO_MARKS, sessionName} from './session-name';
+import {NO_MARKS, SESSION_NAME_LIMIT, sessionName} from './session-name';
 import {sessionIdFrom} from './session-select';
 import {spawnGate, spawnUsageUnknownValue} from './spawn-gate';
 import {checkKickoffHolders, holdersRefusalLines} from './spawn-holders';
@@ -478,6 +497,14 @@ export function spawnMarks(input: {
   );
 }
 
+/** A spawn's UTC stamp, `20261103T210405Z`: the kickoff file's and the reservation's. */
+export function spawnStamp(now: Date): string {
+  return now
+    .toISOString()
+    .replace(/\.\d+Z$/u, 'Z')
+    .replaceAll(/[-:]/gu, '');
+}
+
 /**
  * home-base-8vywn: where a spawn's kickoff is written,
  * <XDG_STATE_HOME or ~/.local/state>/justin-sdk/spawn-kickoffs/<stamp>-<suffix>.md,
@@ -489,12 +516,43 @@ export function spawnKickoffPath(
   now: Date,
   suffix: string,
 ): string {
-  const stamp = now
-    .toISOString()
-    .replace(/\.\d+Z$/u, 'Z')
-    .replaceAll(/[-:]/gu, '');
-  const name = `${stamp}-${suffix}.md`;
+  const name = `${spawnStamp(now)}-${suffix}.md`;
   return join(xdgStateHome(env), 'justin-sdk', 'spawn-kickoffs', name);
+}
+
+/**
+ * What the dry run shows where a real run puts the reserved chain name
+ * (home-base-9fp8c.2): `[TAG][<chain name>] <title>`.
+ */
+export const CHAIN_NAME_PLACEHOLDER = '<chain name>';
+
+/** One spawn's names, typed command and cmux call, for one chain name. */
+export interface SpawnPlan {
+  command: string;
+  spawnArgs: string[];
+  workspaceName: string;
+}
+
+/**
+ * home-base-9fp8c.2 (E): the plan whose typed command is the longest over
+ * every chain name a reservation could give, and over none (a reservation
+ * that failed opens without a mark). A chain name is ASCII letters and
+ * spaces, one byte each however it is quoted, so its length alone decides the
+ * bytes; the name is cut at SESSION_NAME_LIMIT, so no name longer than that
+ * types more. A dry run and a real run both check this one, before anything
+ * is reserved, so a real run never types more than the dry run passed.
+ */
+export function longestSpawnPlan(
+  planFor: (chain: null | string) => SpawnPlan,
+): SpawnPlan {
+  let longest = planFor(null);
+  for (let length = 1; length <= SESSION_NAME_LIMIT; length += 1) {
+    const plan = planFor('X'.repeat(length));
+    if (typedCommandBytes(plan.command) > typedCommandBytes(longest.command)) {
+      longest = plan;
+    }
+  }
+  return longest;
 }
 
 /**
@@ -548,6 +606,11 @@ export const SPAWN_PERMISSION_MODE: HandoffPermissionMode = 'auto';
  * typed line stays short however long the kickoff is.
  */
 export function spawnCommand(input: {
+  /**
+   * home-base-9fp8c.2: the chain-name reservation the new session's capture
+   * claims, typed as CHAIN_NAME_RESERVATION_ENV; null when none was made.
+   */
+  chainNameReservation?: string | null;
   /** `--continues <bead>`: typed as JUSTIN_SDK_CONTINUES (home-base-npbse.1.2). */
   continues?: string | null;
   /** The file holding the first prompt; null: no kickoff. */
@@ -565,6 +628,11 @@ export function spawnCommand(input: {
   if (input.spawnedBySession != null) {
     assignments.push(
       `${SPAWNED_BY_SESSION_ENV}=${zshWord(input.spawnedBySession)}`,
+    );
+  }
+  if (input.chainNameReservation != null) {
+    assignments.push(
+      `${CHAIN_NAME_RESERVATION_ENV}=${zshWord(input.chainNameReservation)}`,
     );
   }
   if (input.kickoffFile != null) assignments.push(`${SPAWN_KICKOFF_ENV}=1`);
@@ -651,78 +719,115 @@ export async function spawnSession(
   }
 
   // ---- the plan: every argument, before cmux is touched ----
-  const workspaceName = spawnWorkspaceName(
+  const continues = options.continues ?? null;
+  const marks = spawnMarks({
+    continues,
+    cwd,
     dir,
-    name,
     env,
-    spawnMarks({
-      continues: options.continues ?? null,
-      cwd,
-      dir,
-      env,
-      ...(deps.numberReaders != null ? {readers: deps.numberReaders} : {}),
-    }),
-  );
+    ...(deps.numberReaders != null ? {readers: deps.numberReaders} : {}),
+  });
   const {remoteControl} = options;
   // D8: the session running this, so the child links to it (item 3).
   const parent = sessionIdFrom(null, env);
   const spawnedBySession = parent.ok ? parent.id : null;
+  const now = options.now ?? new Date();
+  // One random part names the kickoff file and the chain-name reservation,
+  // so the registry line and the kickoff can be traced to one spawn.
+  const suffix = randomBytes(4).toString('hex');
   // home-base-8vywn: the kickoff goes to a file, never into the typed line.
   const kickoffPlan =
     kickoff == null
       ? null
-      : {
-          path: spawnKickoffPath(
-            env,
-            options.now ?? new Date(),
-            randomBytes(4).toString('hex'),
-          ),
-          text: kickoff,
-        };
-  const command = spawnCommand({
-    continues: options.continues ?? null,
-    kickoffFile: kickoffPlan?.path ?? null,
-    model,
-    name: workspaceName,
-    remoteControl,
-    spawnedBySession,
-  });
+      : {path: spawnKickoffPath(env, now, suffix), text: kickoff};
+  // home-base-9fp8c.2 (D3 of home-base-9fp8c): a first session whose repo
+  // names chains in its capture gets its chain name reserved just before the
+  // workspace opens, so the launch name carries the mark from the first
+  // second. With --continues the marks are the predecessor's, as before.
+  // home-base-9fp8c.5, folded in: only where the SDK that will run the new
+  // session's capture can claim the name (chain-name-claim.ts), so a repo
+  // pinned to an older SDK never shows one name at launch and another in
+  // the inbox. Otherwise it opens unmarked, as before, and says why.
+  const claim = continues == null ? chainNameClaimVerdict(dir, env) : null;
+  const reservationId =
+    claim?.kind === 'can' ? `${spawnStamp(now)}-${suffix}` : null;
+  const cannotClaim = (lead: string): null | string =>
+    claim?.kind === 'cannot'
+      ? `${lead}, so the session opens without one: ${claim.reason}`
+      : null;
+  const window = spawnWindow(env);
+  const planFor = (chain: null | string): SpawnPlan => {
+    const workspaceName = spawnWorkspaceName(
+      dir,
+      name,
+      env,
+      chain == null ? marks : {...marks, chain},
+    );
+    const command = spawnCommand({
+      chainNameReservation: chain == null ? null : reservationId,
+      continues,
+      kickoffFile: kickoffPlan?.path ?? null,
+      model,
+      name: workspaceName,
+      remoteControl,
+      spawnedBySession,
+    });
+    const spawnArgs = ['new-workspace', '--name', workspaceName];
+    spawnArgs.push('--cwd', dir, '--command', command, '--focus', 'false');
+    spawnArgs.push(...window.args);
+    return {command, spawnArgs, workspaceName};
+  };
   // A command this long would arrive cut and never run, while cmux still
   // answers OK: refused here, before cmux and before any write, dry run too.
-  const tooLong = typedCommandTooLong(command);
+  // With a reservation to come, the longest any chain name can make (E).
+  const longest =
+    reservationId == null ? planFor(null) : longestSpawnPlan(planFor);
+  const tooLong = typedCommandTooLong(longest.command);
   if (tooLong != null) {
     return stop(
       2,
-      `${tooLong}. Shorten --model or --name, or XDG_STATE_HOME (the kickoff file's directory); the kickoff's own length does not count, because it is not typed. Nothing was written or opened.`,
+      `${tooLong}${reservationId == null ? '' : ' with the longest chain name it could reserve'}. Shorten --model or --name, or XDG_STATE_HOME (the kickoff file's directory); the kickoff's own length does not count, because it is not typed. Nothing was written or opened.`,
     );
   }
-  const window = spawnWindow(env);
-  const spawnArgs = ['new-workspace', '--name', workspaceName];
-  spawnArgs.push('--cwd', dir, '--command', command, '--focus', 'false');
-  spawnArgs.push(...window.args);
-  const fields: Field[] = [
-    {label: 'Workspace', value: workspaceName},
-    {label: 'Directory', value: dir},
-    {label: 'Command', value: command},
-    {
-      label: 'Command size',
-      value: `${typedCommandBytes(command)} bytes typed (${TYPED_COMMAND_BYTE_LIMIT} or more is refused)`,
-    },
-    {label: 'Window', value: window.text},
-  ];
-  if (kickoffPlan != null) {
-    fields.push({
-      label: 'Kickoff file',
-      value: options.dryRun
-        ? `${kickoffPlan.path} (not written: dry run)`
-        : kickoffPlan.path,
-    });
-    fields.push({label: 'Kickoff', value: kickoffPlan.text});
-  }
+  const sizeValue = (plan: SpawnPlan): string => {
+    const limit = `${TYPED_COMMAND_BYTE_LIMIT} or more is refused`;
+    const most = typedCommandBytes(longest.command);
+    if (reservationId == null) {
+      return `${typedCommandBytes(plan.command)} bytes typed (${limit})`;
+    }
+    return options.dryRun
+      ? `at most ${most} bytes typed, with the longest chain name a reservation can give (${limit})`
+      : `${typedCommandBytes(plan.command)} bytes typed; at most ${most} with any chain name (${limit})`;
+  };
+  const planFields = (plan: SpawnPlan, chain: null | string): Field[] => {
+    const list: Field[] = [
+      {label: 'Workspace', value: plan.workspaceName},
+      {label: 'Directory', value: dir},
+      {label: 'Command', value: plan.command},
+      {label: 'Command size', value: sizeValue(plan)},
+      {label: 'Window', value: window.text},
+    ];
+    if (chain != null) list.push({label: 'Chain name', value: chain});
+    if (kickoffPlan != null) {
+      list.push({
+        label: 'Kickoff file',
+        value: options.dryRun
+          ? `${kickoffPlan.path} (not written: dry run)`
+          : kickoffPlan.path,
+      });
+      list.push({label: 'Kickoff', value: kickoffPlan.text});
+    }
+    return list;
+  };
   const warning = trustWarning(checkFolderTrust(dir, env));
   const style = outputStyle();
   const indent = stepColumn(0);
-  const render = (title: string, emoji: string): string[] => {
+  const render = (
+    fields: readonly Field[],
+    workspaceName: string,
+    title: string,
+    emoji: string,
+  ): string[] => {
     const lines = [
       sectionHeader(title, {color: style.color, emoji}),
       '',
@@ -747,10 +852,20 @@ export async function spawnSession(
   const socket = liveSocketPath(env);
 
   if (options.dryRun) {
+    // E: a dry run writes nothing, so it reserves nothing; it shows where
+    // the name goes.
+    const shown =
+      reservationId == null ? planFor(null) : planFor(CHAIN_NAME_PLACEHOLDER);
+    const fields = planFields(
+      shown,
+      claim?.kind === 'can'
+        ? `the SDK at ${claim.sdk} can claim one, so a real run reserves one in ${chainNamesPath(env)} just before it opens the workspace, and puts it where ${CHAIN_NAME_PLACEHOLDER} stands; this dry run reserved nothing`
+        : cannotClaim('a real run reserves no chain name'),
+    );
     const found = 'path' in socket;
     const dryEnv = found ? {CMUX_SOCKET_PATH: socket.path} : {};
     const binary = resolveCmuxBinary(env).path;
-    const argv = [binary, ...cmuxArgv(dryEnv, spawnArgs)];
+    const argv = [binary, ...cmuxArgv(dryEnv, shown.spawnArgs)];
     fields.push({
       label: 'cmux socket',
       value: found
@@ -758,7 +873,15 @@ export async function spawnSession(
         : `not found (${socket.reason}), so a real run would refuse`,
     });
     fields.push({label: 'cmux argv', value: JSON.stringify(argv)});
-    return {exitCode: 0, lines: render('Dry run: nothing opened', '🔎')};
+    return {
+      exitCode: 0,
+      lines: render(
+        fields,
+        shown.workspaceName,
+        'Dry run: nothing opened',
+        '🔎',
+      ),
+    };
   }
 
   // ---- 1b. the handoff gate, knob on only (home-base-mbnjv.2, C4) ----
@@ -772,7 +895,6 @@ export async function spawnSession(
     gated.usageUnknown == null
       ? null
       : spawnUsageUnknownValue(gated.usageUnknown);
-  if (usageValue != null) fields.push({label: 'Usage', value: usageValue});
   const withUsage = (result: SpawnResult): SpawnResult =>
     usageValue == null
       ? result
@@ -811,6 +933,32 @@ export async function spawnSession(
       );
     }
   }
+
+  // ---- 2c. the chain name (home-base-9fp8c.2): reserved only now, after the
+  // gate, the ping and the kickoff file, so a refusal burns no name. A
+  // registry that cannot be read, locked or appended to opens the session
+  // without a mark, and says why (D). ----
+  let plan = planFor(null);
+  let chainValue = cannotClaim('no chain name was reserved');
+  if (reservationId != null) {
+    const reserved = reserveChainName({env, id: reservationId, now});
+    if (reserved.kind === 'reserved') {
+      const text = chainNameText(reserved.name);
+      plan = planFor(text);
+      chainValue = `${text}, reserved in ${chainNamesPath(env)} as ${reservationId}: the new session's capture gives it to its session bead`;
+    } else {
+      chainValue = `no chain name was reserved, so the session opens without one: ${reserved.reason}`;
+    }
+  }
+  const {spawnArgs, workspaceName} = plan;
+  // By construction no longer than `longest`; checked so a bug here can
+  // never type a command that is cut.
+  const cut = typedCommandTooLong(plan.command);
+  if (cut != null) {
+    return withUsage(stop(2, `${cut}. Nothing was opened.`));
+  }
+  const fields = planFields(plan, chainValue);
+  if (usageValue != null) fields.push({label: 'Usage', value: usageValue});
 
   // ---- 3. the workspace ----
   const made = await run(spawnArgs);
@@ -868,7 +1016,10 @@ export async function spawnSession(
     label: 'Claude',
     value: `running: its input box was seen in the new tab (${tab ?? 'unknown tab'})`,
   });
-  return {exitCode: 0, lines: render('Opened a new session', '🌱')};
+  return {
+    exitCode: 0,
+    lines: render(fields, workspaceName, 'Opened a new session', '🌱'),
+  };
 }
 
 export async function runThreadSpawn(options: SpawnOptions) {

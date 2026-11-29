@@ -4,7 +4,8 @@
  *
  * Writes `.claude/rules/justin-sdk/status-report-format.md` and `requests.md`,
  * and `handoff.md` only where componentConfig.thread.handoff.successor is on
- * (threadRulesFilesFor; home-base-jm5kg.8), from the SDK's `templates/rules/`,
+ * (threadRulesFilesFor; home-base-jm5kg.8), and `records.md` only where
+ * componentConfig.thread.records is on (home-base-qx61b.2 R4), from the SDK's `templates/rules/`,
  * beside the committed critical-rules.md. Claude Code autoloads them from there at CLAUDE.md priority, and because the
  * files are committed they reach web sessions, CI and fresh clones too.
  *
@@ -34,6 +35,10 @@ import {
   HANDOFF_RULE_FILE,
   type HandoffSuccessorKnob,
   handoffSuccessorKnob,
+  RECORDS_RULE_FILE,
+  recordsRuleKnob,
+  type RuleKnob,
+  type ThreadRulesFile,
   threadRulesFilesFor,
   type ThreadRulesFileState,
   threadRulesInstalledPath,
@@ -73,15 +78,37 @@ function warnAlways(msg: string): void {
 }
 
 /**
- * What install says about a handoff rule it does not install (knob off). It
+ * The knob that gates one gated rule file, and what the file teaches, for the
+ * lines that name it. handoff.md (home-base-jm5kg.8) and records.md
+ * (home-base-qx61b.2 R4) are the gated files.
+ */
+function gateOf(file: ThreadRulesFile): {knob: string; teaches: string} {
+  return file === RECORDS_RULE_FILE
+    ? {
+        knob: 'componentConfig.thread.records',
+        teaches: 'it teaches thread fyi and thread reply',
+      }
+    : {
+        knob: 'componentConfig.thread.handoff.successor',
+        teaches: 'it teaches thread handoff and spawn',
+      };
+}
+
+/**
+ * What install says about a gated rule it does not install (knob off). It
  * NEVER removes the file (the SDK's rule: install never removes), so it names
  * it, says whether deleting it would lose anything, and keeps it.
  */
-function strayHandoffRuleLine(state: ThreadRulesFileState): string | null {
+function strayGatedRuleLine(state: ThreadRulesFileState): string | null {
   const rel = threadRulesInstalledPath(state.file);
-  const why = `componentConfig.thread.handoff.successor is off here, so the SDK does not install it, and it teaches thread handoff and spawn to sessions in a repo where they are not on`;
+  const gate = gateOf(state.file);
+  const why =
+    state.file === RECORDS_RULE_FILE
+      ? `${gate.knob} is off here, so the SDK does not install it, and ${gate.teaches} to sessions in a repo where records are not on`
+      : `${gate.knob} is off here, so the SDK does not install it, and ${gate.teaches} to sessions in a repo where they are not on`;
   switch (state.kind) {
-    // `foreign`: only handoff.md reaches this function, and it never is one.
+    // `foreign`: only the gated rules reach this function, and they live in
+    // the SDK's own directory, so neither ever is one.
     case 'missing':
     case 'foreign':
       return null;
@@ -108,25 +135,34 @@ function strayHandoffRuleLine(state: ThreadRulesFileState): string | null {
  * not written either, and the run fails loudly (critical rule 7: an unreadable
  * knob is not "off", but teaching handoff where it may be off is the change
  * Justin did not want, so the cautious act is to write nothing and say so).
+ *
+ * `records` is componentConfig.thread.records (home-base-qx61b.2 R4), under
+ * the same three rules for records.md.
  */
 export function writeThreadRules(
   projectRoot: string,
   handoff: HandoffSuccessorKnob,
+  records: RuleKnob,
 ): boolean {
   let ok = true;
-  const wanted = threadRulesFilesFor(handoff.kind === 'on');
+  const wanted = threadRulesFilesFor(
+    handoff.kind === 'on',
+    records.kind === 'on',
+  );
   for (const state of threadRulesState(projectRoot)) {
     const rel = threadRulesInstalledPath(state.file);
     const target = join(projectRoot, rel);
     if (!wanted.includes(state.file)) {
-      if (handoff.kind === 'unknown') {
+      const knob = state.file === RECORDS_RULE_FILE ? records : handoff;
+      if (knob.kind === 'unknown') {
+        const gate = gateOf(state.file);
         fail(
-          `could not read componentConfig.thread.handoff.successor (${handoff.reason}) — NOT writing ${rel}, since it teaches thread handoff and spawn`,
+          `could not read ${gate.knob} (${knob.reason}) — NOT writing ${rel}, since ${gate.teaches}`,
         );
         ok = false;
         continue;
       }
-      const line = strayHandoffRuleLine(state);
+      const line = strayGatedRuleLine(state);
       if (line != null) warnAlways(line);
       continue;
     }
@@ -202,17 +238,24 @@ export async function runThreadRulesSetup(
   success('base-setup ready');
 
   const handoff = await handoffSuccessorKnob(projectRoot);
-  const wanted = threadRulesFilesFor(handoff.kind === 'on');
+  const records = await recordsRuleKnob(projectRoot);
+  const wanted = threadRulesFilesFor(
+    handoff.kind === 'on',
+    records.kind === 'on',
+  );
   stepHeader(
     `1. ${wanted.map((file) => threadRulesInstalledPath(file)).join(', ')}`,
   );
-  if (!writeThreadRules(projectRoot, handoff)) return 1;
+  if (!writeThreadRules(projectRoot, handoff, records)) return 1;
 
   if (!quiet) {
     const gated =
-      handoff.kind === 'on'
+      (handoff.kind === 'on'
         ? ''
-        : ` ${HANDOFF_RULE_FILE} is not installed here: componentConfig.thread.handoff.successor is off.`;
+        : ` ${HANDOFF_RULE_FILE} is not installed here: componentConfig.thread.handoff.successor is off.`) +
+      (records.kind === 'on'
+        ? ''
+        : ` ${RECORDS_RULE_FILE} is not installed here: componentConfig.thread.records is off.`);
     console.log(
       `\n\x1b[32m\x1b[1mthread-rules-setup ready\x1b[0m in ${basename(projectRoot)}. Commit the ${wanted.length} files; the next pin bump plus \`install\` updates them.${gated}\n`,
     );

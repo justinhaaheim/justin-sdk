@@ -14,7 +14,11 @@
  * NEGATIVE CONTROLS: recorded in home-base-j8q3e.1.2's notes.
  */
 
-import type {PaneLookup, UnplacedKind} from '../src/thread/pane-join';
+import type {
+  LiveSurface,
+  PaneLookup,
+  UnplacedKind,
+} from '../src/thread/pane-join';
 import type {UntrackedSession} from '../src/thread/session-untracked';
 import type {Sandbox} from './sandbox';
 
@@ -28,6 +32,7 @@ import {
   writeFileSync,
 } from 'fs';
 import {dirname, join} from 'path';
+import {stripVTControlCharacters} from 'util';
 
 import {runBr} from '../src/beads/br';
 import {PLAIN_STYLE} from '../src/cli-style';
@@ -1595,5 +1600,136 @@ describe('home-base-kwand.2: the before-restart fact on untracked sessions', () 
     const plain = await read();
     expect(plain.rows.every((r) => r.beforeRestart == null)).toBe(true);
     expect(plain.beforeRestart.ok).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-9fp8c.1 B: a live card names its pane as cmux shows it
+// ---------------------------------------------------------------------------
+
+describe('home-base-9fp8c.1 B: a live card names its cmux workspace and tab, verbatim', () => {
+  const tab = (
+    n: number,
+    workspaceTitle: string | null,
+    title: string | null,
+  ): LiveSurface => ({
+    id: `SF-${n}`,
+    paneRef: `pane:${n}`,
+    ref: `surface:${n}`,
+    title,
+    tty: `ttys0${n}`,
+    type: 'terminal',
+    workspaceId: `WS-${n}`,
+    workspaceRef: `workspace:${n}`,
+    workspaceTitle,
+  });
+  const BACKFILL = '[ALPHA][Rex III] thread backfill green';
+  const BACKFILL_TAB =
+    '[ALPHA] The hourly thread backfill job runs green again';
+  const IMPORTER = '[ALPHA] Importer "fast path"';
+  const withTree = (): Promise<PaneLookup> =>
+    Promise.resolve({
+      bySession: new Map([
+        [
+          sid(2),
+          {source: 'status-line', surfaceId: 'SF-2', workspaceId: 'WS-2'},
+        ],
+        [
+          sid(9),
+          {source: 'hook-store', surfaceId: 'SF-9', workspaceId: 'WS-9'},
+        ],
+      ]),
+      live: {
+        procs: [],
+        // WS-3 has WS-2's name: the card says two open workspaces have it.
+        surfaces: [
+          tab(9, BACKFILL, BACKFILL_TAB),
+          tab(2, IMPORTER, null),
+          tab(3, IMPORTER, 'an older tab'),
+        ],
+      },
+      ok: true,
+      statusLine: NO_UNPLACED,
+    });
+  const renderPlain = (r: InboxRead): string =>
+    renderInbox(r, {
+      all: false,
+      days: 30,
+      now: NOW,
+      order: 'recent',
+      style: PLAIN_STYLE,
+      timeZone: 'UTC',
+    });
+
+  test('a live card prints the workspace name and tab title under the Pane line, and --json carries them', async () => {
+    const r = await read(withTree);
+    const backfill = {
+      tab: BACKFILL_TAB,
+      workspace: BACKFILL,
+      workspacesWithName: 1,
+    };
+    // A tracked full card (session 9) and an untracked one (session 2).
+    expect(rowOf(r, 9)[0]?.card.paneNames).toEqual(backfill);
+    expect(rowOf(r, 2)[0]?.card.paneNames).toEqual({
+      tab: null,
+      workspace: IMPORTER,
+      workspacesWithName: 2,
+    });
+    const json = inboxJson(r);
+    expect(
+      json.sessions.find((entry) => entry.sessionId === sid(9))?.card.paneNames,
+    ).toEqual(backfill);
+    const text = renderPlain(r);
+    expect(text).toContain(
+      [
+        '- **Pane:** `cmux select-workspace --workspace WS-9` (surface SF-9)',
+        `  - **cmux workspace:** "${BACKFILL}"`,
+        `  - **cmux tab:** "${BACKFILL_TAB}"`,
+      ].join('\n'),
+    );
+    expect(text).toContain(
+      [
+        '- **Pane:** `cmux select-workspace --workspace WS-2` (surface SF-2)',
+        `  - **cmux workspace:** "${IMPORTER}" (2 open workspaces have this name)`,
+        '  - **cmux tab:** (cmux shows none)',
+      ].join('\n'),
+    );
+    // Only the two live full cards name a pane.
+    expect(text.split('**cmux workspace:**').length - 1).toBe(2);
+    const ansi = stripVTControlCharacters(
+      renderInbox(r, {
+        all: false,
+        days: 30,
+        now: NOW,
+        order: 'recent',
+        style: {color: true, width: 400},
+        timeZone: 'UTC',
+      }),
+    );
+    expect(ansi).toContain(`cmux workspace: "${BACKFILL}"`);
+    expect(ansi).toContain(`cmux tab: "${BACKFILL_TAB}"`);
+    expect(ansi).toContain(
+      `cmux workspace: "${IMPORTER}" (2 open workspaces have this name)`,
+    );
+  });
+
+  test('a card whose pane is not live, or not known, prints no names', async () => {
+    const r = await read(withTree);
+    // Session 4: the join found no pane.
+    expect(rowOf(r, 4)[0]?.card.paneFact).toEqual({kind: 'none'});
+    expect(rowOf(r, 4)[0]?.card.paneNames).toBeNull();
+    const failed = await read(() =>
+      Promise.resolve({ok: false, reason: 'cmux refused'}),
+    );
+    expect(failed.rows.every((row) => row.card.paneNames == null)).toBe(true);
+    expect(renderPlain(failed)).not.toContain('cmux workspace:');
+    // A lookup that carries no tree read names nothing either.
+    const noTree = await read(async () => {
+      const lookup = await withTree();
+      return lookup.ok ? {...lookup, live: undefined} : lookup;
+    });
+    expect(rowOf(noTree, 9)[0]?.card.paneFact.kind).toBe('live');
+    expect(rowOf(noTree, 9)[0]?.card.paneNames).toBeNull();
+    expect(renderPlain(noTree)).not.toContain('cmux workspace:');
   });
 });

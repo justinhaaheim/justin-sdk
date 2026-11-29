@@ -55,15 +55,21 @@ function errnoCode(error: unknown): string | null {
 
 type WriteAttempt = 'closed' | 'full' | number;
 
+const STDERR_FD = 2;
+
 /** One `write`: the bytes it took, or why it took none. Other failures throw. */
-function attemptWrite(bytes: Buffer, from: number): WriteAttempt {
+function attemptWrite(
+  bytes: Buffer,
+  from: number,
+  fd: number = STDOUT_FD,
+): WriteAttempt {
   try {
-    return fs.writeSync(STDOUT_FD, bytes, from, bytes.length - from);
+    return fs.writeSync(fd, bytes, from, bytes.length - from);
   } catch (error) {
     const code = errnoCode(error);
     if (code === 'EAGAIN') return 'full';
     if (code === 'EPIPE') {
-      quietStreamAfterReaderLeft();
+      if (fd === STDOUT_FD) quietStreamAfterReaderLeft();
       return 'closed';
     }
     throw error;
@@ -82,18 +88,31 @@ export async function writeStdout(text: string): Promise<void> {
   }
 }
 
+function writeAllSync(fd: number, text: string): void {
+  const bytes = Buffer.from(text, 'utf8');
+  let written = 0;
+  while (written < bytes.length) {
+    const attempt = attemptWrite(bytes, written, fd);
+    if (attempt === 'closed') return;
+    if (attempt === 'full') Bun.sleepSync(FULL_PIPE_WAIT_MS);
+    else written += attempt;
+  }
+}
+
 /**
  * The same print for code whose interface cannot wait, such as the check
  * runner's output sink. Blocks the event loop while the pipe is full, so prefer
  * `writeStdout` wherever the caller can await.
  */
 export function writeStdoutSync(text: string): void {
-  const bytes = Buffer.from(text, 'utf8');
-  let written = 0;
-  while (written < bytes.length) {
-    const attempt = attemptWrite(bytes, written);
-    if (attempt === 'closed') return;
-    if (attempt === 'full') Bun.sleepSync(FULL_PIPE_WAIT_MS);
-    else written += attempt;
-  }
+  writeAllSync(STDOUT_FD, text);
+}
+
+/**
+ * `writeStdoutSync` for stderr, for a command that prints a FAIL line and then calls
+ * `process.exit` (home-base-be4eh.9 F7). Not measured for stderr: assumed to drop a
+ * queued `process.stderr.write` at exit as stdout was measured to (above).
+ */
+export function writeStderrSync(text: string): void {
+  writeAllSync(STDERR_FD, text);
 }

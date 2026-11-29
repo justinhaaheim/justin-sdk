@@ -23,7 +23,7 @@
  * the link (a "not here" guess could label the wrong bead) — rule 7.
  */
 
-import type {ChainNamer} from './chain-names';
+import type {ChainNameForRoot, ChainNamer} from './chain-names';
 import type {StepBead, StepRead} from './chain-step';
 import type {ChainReaders} from './handoff-chain';
 import type {EnvLike} from './paths';
@@ -74,6 +74,7 @@ import {notFoundButUnresolved} from './session-answer';
 import {
   AUTO_TITLE_LABEL,
   CHAIN_NAME_LABEL_PREFIX,
+  CHAIN_NAME_RESERVATION_ENV,
   CONDUCTOR_ROLE_LABEL,
   CONTINUED_BY_LABEL_PREFIX,
   CONTINUES_LABEL_PREFIX,
@@ -390,6 +391,25 @@ export type ChainNameHeal =
   | {detail: string; kind: 'named'; labels: string[]; name: string};
 
 /**
+ * home-base-9fp8c.2: what became of a reservation the capture offered, for
+ * the run record in capture.jsonl. Empty when none was offered.
+ */
+function reservationNote(
+  reservation: null | string,
+  named: Exclude<ChainNameForRoot, {kind: 'failed'}>,
+): string {
+  if (reservation == null) return '';
+  if (named.kind === 'claimed') return `; claimed reservation ${reservation}`;
+  if (named.kind === 'found' && named.unclaimed == null) {
+    return `; reservation ${reservation} was claimed for this chain before`;
+  }
+  const why = named.unclaimed ?? 'the namer did not take it';
+  return named.kind === 'assigned'
+    ? `; reservation ${reservation} not used, so an ordinary pick: ${why}`
+    : `; reservation ${reservation} not used: ${why}`;
+}
+
+/**
  * D5 of home-base-l2ejg.3: the current session's bead gets its chain's name
  * when it has none. The name is the registry's for the chain's first session
  * (chainRootOf), handed out there when the chain has none yet, then written as
@@ -453,10 +473,19 @@ export function healChainName(input: {
     if (root.kind === 'unknown') {
       return {detail: root.reason, kind: 'unknown'};
     }
-    const named = (input.namer ?? registryChainNamer(env)).nameFor(root.root);
+    // home-base-9fp8c.2: a first session `thread spawn` started claims the
+    // name it reserved, so the bead's name is the one its launch name shows.
+    // A successor's name is its chain's, so it offers none.
+    const typed = env[CHAIN_NAME_RESERVATION_ENV]?.trim() ?? '';
+    const reservation = continues || typed === '' ? null : typed;
+    const named = (input.namer ?? registryChainNamer(env)).nameFor(
+      root.root,
+      reservation == null ? {} : {reservation},
+    );
     if (named.kind === 'failed') {
       return {detail: named.reason, kind: 'failed'};
     }
+    const claimNote = reservationNote(reservation, named);
     const label = chainNameLabel(named.name);
     const others = labels.filter(
       (other) => other.startsWith(CHAIN_NAME_LABEL_PREFIX) && other !== label,
@@ -473,7 +502,7 @@ export function healChainName(input: {
       };
     }
     return {
-      detail: `${beadId} labelled ${label} (chain root ${root.root}, ${named.kind} in the registry)${others.length > 0 ? `; removed ${others.join(', ')}` : ''}`,
+      detail: `${beadId} labelled ${label} (chain root ${root.root}, ${named.kind} in the registry)${claimNote}${others.length > 0 ? `; removed ${others.join(', ')}` : ''}`,
       kind: 'named',
       labels: [
         ...labels.filter((other) => !others.includes(other)),

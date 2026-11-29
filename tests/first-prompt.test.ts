@@ -69,6 +69,15 @@ interface World {
 }
 
 /**
+ * The one time zone of every CLI this file spawns, and of the day the tests
+ * expect (home-base-ofqr8). `bun test` runs its own process in UTC without
+ * setting `TZ`, so a child left to inherit the env ran in the Mac's zone: from
+ * 4pm to midnight Pacific the two sides named different days. A zone 14 hours
+ * from UTC keeps the tests checking that the hook records the LOCAL day.
+ */
+const FIXTURE_TIME_ZONE = 'Pacific/Kiritimati';
+
+/**
  * An enrolled repo with one branch of unmerged work, so the repo-state block
  * has something specific in it, plus the prompts and HOME fixtures.
  */
@@ -168,6 +177,7 @@ function world(
       HOME: home,
       JSDK_PRIME_PRETTIER: '0',
       JSDK_PROMPTS_DIR: prompts,
+      TZ: FIXTURE_TIME_ZONE,
       XDG_CONFIG_HOME: join(home, 'config'),
       XDG_STATE_HOME: stateHome,
     },
@@ -456,7 +466,8 @@ describe('repo-state without --hook', () => {
 
 describe('the broken-jobs section: every mayor session, once a day elsewhere (home-base-lv87w.2)', () => {
   const JOBS_HEADER = `${JOB_HEALTH_SESSION_HEADING}: 1 broken`;
-  const today = (): string => localDay(new Date().toISOString(), undefined);
+  const today = (): string =>
+    localDay(new Date().toISOString(), FIXTURE_TIME_ZONE);
   const recordPath = (w: World): string =>
     jobsNoticeRecordPath({XDG_STATE_HOME: w.stateHome});
   const recordedDay = (w: World): null | string =>

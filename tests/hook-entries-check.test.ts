@@ -74,8 +74,10 @@ describe('a repo exactly as install wrote it passes', () => {
   test('per-handler mode', () => {
     const root = project({hooks: {dispatch: false}});
     installHooks(root);
+    // 11: quiet mode's session hook (home-base-9uobg.2) adds one on
+    // UserPromptSubmit and one on PostToolBatch.
     expect(check(root)).toEqual({
-      message: 'per-handler: 9 SDK hook entries match what install writes',
+      message: 'per-handler: 11 SDK hook entries match what install writes',
       pass: true,
     });
   });
@@ -262,18 +264,18 @@ describe('what it reports', () => {
       hooks: {dispatch: true},
     });
     installHooks(root);
+    // Stop, not PostToolBatch: since quiet mode's session hook
+    // (home-base-9uobg.2) base-setup needs a PostToolBatch entry in every repo.
     edit(root, (s) => {
-      s.hooks.PostToolBatch = [
-        {hooks: [{command: dispatchCommand('PostToolBatch')}]},
-      ];
+      s.hooks.Stop = [{hooks: [{command: dispatchCommand('Stop')}]}];
     });
     const result = check(root);
     expect(result.severity).toBe('warn');
     expect(result.message).toContain('extra:\n');
     // installHooks runs every step, as `install` would not for unlisted
-    // components, so Stop and PostToolUse are extra here too.
+    // components, so PostToolUse is extra here too.
     expect(result.message).toContain(
-      `  PostToolBatch: \`${dispatchCommand('PostToolBatch')}\` runs no handler for this repo's components`,
+      `  Stop: \`${dispatchCommand('Stop')}\` runs no handler for this repo's components`,
     );
   });
 

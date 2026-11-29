@@ -13,14 +13,23 @@
  * the line that was broken, the assertion that went red, and the restore.
  */
 
+import type {BackfillSummary} from '../src/thread/backfill';
 import type {BackfillOwnership} from '../src/thread/backfill-ownership';
 import type {ThreadFacts} from '../src/thread/facts';
 
 import {afterEach, describe, expect, spyOn, test} from 'bun:test';
-import {mkdirSync, mkdtempSync, utimesSync, writeFileSync} from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import {tmpdir} from 'os';
-import {join} from 'path';
+import {dirname, join} from 'path';
 
+import {captureLockPath} from '../src/thread/archive';
 import {
   backfillThreads,
   describeBackfill,
@@ -1745,5 +1754,224 @@ describe('k0b8n.13: a claude -p session (entrypoint sdk-cli) is counted, never i
     expect(onlyThread(h)).toEqual(before);
     // ONE bd command: the up-front list. Nothing was written to the bead.
     expect(h.fake.read().log.length - logBefore).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-zati3.1: a create takes the session's capture lock and re-checks
+// (epic home-base-zati3, D2)
+// ---------------------------------------------------------------------------
+
+/** The thread bead a capture child files for a brand-new session, shaped like th-sa8a. */
+function captureCreated(id: string): FakeIssue {
+  return {
+    description: '',
+    id,
+    metadata: {sessionId: SESSION, source: 'start'},
+    notes: '',
+    parent: null,
+    status: 'in_progress',
+    title: '(untitled) pretend-repo session 7f3c1e20',
+    type: 'thread',
+  };
+}
+
+function sessionThreads(h: Harness): FakeIssue[] {
+  return threads(h).filter((issue) => metaOf(issue).sessionId === SESSION);
+}
+
+function lockPath(h: Harness): string {
+  return captureLockPath(SESSION, h.env);
+}
+
+/** The bd commands of a run that looked one session up by id: the re-check. */
+function lookups(h: Harness): string[] {
+  return h.fake
+    .read()
+    .log.filter((line) =>
+      line.includes(`--metadata-field sessionId=${SESSION}`),
+    );
+}
+
+const lockHolders: {kill: () => void}[] = [];
+afterEach(() => {
+  for (const holder of lockHolders.splice(0)) holder.kill();
+});
+
+/**
+ * Hold the session's capture lock the way a capture child does: the lock file
+ * holds the pid of a LIVE process. Not this test's own pid, which the lock reads
+ * as `self`; a `sleep`, killed after the test.
+ */
+function holdCaptureLock(h: Harness): number {
+  const holder = Bun.spawn(['sleep', '30'], {
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  lockHolders.push(holder);
+  mkdirSync(dirname(lockPath(h)), {recursive: true});
+  writeFileSync(lockPath(h), String(holder.pid));
+  return holder.pid;
+}
+
+describe('zati3.1: a create takes the capture lock and re-checks under it (D2)', () => {
+  test('THE RACE (D1, 2026-11-21): a thread filed after the listing is found by the re-check, so the session keeps ONE bead', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    // A capture child files its bead after backfill's one listing and before
+    // backfill's create, as th-sa8a did at 10:57:25Z.
+    h.fake.write({
+      ...h.fake.read(),
+      createAfterThreadList: captureCreated('jl-capture'),
+    });
+    const out = captureStdout();
+    captureStderr();
+
+    const code = await runThreadBackfill({
+      autoCommit: false,
+      days: 30,
+      env: h.env,
+      json: true,
+      now,
+    });
+
+    // Unfixed, backfill also created one from its stale listing (th-7o8y).
+    expect(sessionThreads(h).map((issue) => issue.id)).toEqual(['jl-capture']);
+    const summary = JSON.parse(out[0] ?? '') as BackfillSummary;
+    expect(summary.created).toBe(0);
+    expect(summary.createdMeanwhile).toHaveLength(1);
+    expect(summary.createdMeanwhile[0]).toContain(SESSION);
+    expect(summary.createdMeanwhile[0]).toContain('jl-capture');
+    expect(summary.deferred).toEqual([]);
+    expect(summary.failures).toEqual([]);
+    expect(code).toBe(0);
+    expect(describeBackfill(summary)).toContain(
+      '0 deferred (capture lock held), 1 skipped (thread created meanwhile)',
+    );
+    // The other writer's bead is left exactly as it filed it.
+    expect(sessionThreads(h)[0]).toEqual(captureCreated('jl-capture'));
+    expect(existsSync(lockPath(h))).toBe(false);
+  });
+
+  test('a capture lock held by a LIVE process defers the create: nothing written, named as deferred, exit 0', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    const pid = holdCaptureLock(h);
+    const out = captureStdout();
+    const err = captureStderr();
+
+    const code = await runThreadBackfill({
+      autoCommit: false,
+      days: 30,
+      env: h.env,
+      now,
+    });
+
+    expect(sessionThreads(h)).toHaveLength(0);
+    expect(code).toBe(0);
+    expect(out.join('\n')).toContain(
+      '0 created, 0 refreshed, 0 skipped (no user message), 0 skipped (claude -p, non-interactive), 0 skipped (private), 0 unchanged, 1 deferred (capture lock held), 0 skipped (thread created meanwhile)',
+    );
+    const notes = err.filter((line) => line.includes('note: deferred'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(`session ${SESSION}`);
+    expect(notes[0]).toContain(`running process ${pid}`);
+    // A lock backfill did not take is never removed or overwritten.
+    expect(readFileSync(lockPath(h), 'utf8')).toBe(String(pid));
+    // No re-check and no create: the lock was the whole answer.
+    expect(lookups(h)).toEqual([]);
+    expect(
+      h.fake.read().log.filter((line) => line.startsWith('create')),
+    ).toEqual([]);
+  });
+
+  test('a lock whose holder cannot be told is deferred too, and says why', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    mkdirSync(dirname(lockPath(h)), {recursive: true});
+    writeFileSync(lockPath(h), 'not-a-pid');
+
+    const summary = await backfillThreads({days: 30, env: h.env, now});
+
+    expect(sessionThreads(h)).toHaveLength(0);
+    expect(summary.created).toBe(0);
+    expect(summary.deferred).toHaveLength(1);
+    expect(summary.deferred[0]).toContain('does not hold a pid');
+    expect(summary.failures).toEqual([]);
+    expect(readFileSync(lockPath(h), 'utf8')).toBe('not-a-pid');
+  });
+
+  test('the lock is gone after a create, and the re-check ran before the create', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+
+    const summary = await backfillThreads({days: 30, env: h.env, now});
+
+    expect(summary.created).toBe(1);
+    expect(sessionThreads(h)).toHaveLength(1);
+    expect(existsSync(lockPath(h))).toBe(false);
+    const log = h.fake.read().log;
+    const recheck = log.findIndex((line) =>
+      line.includes(`--metadata-field sessionId=${SESSION}`),
+    );
+    const create = log.findIndex((line) => line.startsWith('create '));
+    expect(recheck).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(recheck);
+  });
+
+  test('the lock is gone after a create that FAILS, and the failure is NOT RECORDED loud', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    h.fake.write({...h.fake.read(), failThreadCreate: true});
+
+    const summary = await backfillThreads({days: 30, env: h.env, now});
+
+    expect(summary.created).toBe(0);
+    expect(threads(h)).toHaveLength(0);
+    expect(summary.failures.join('\n')).toContain(
+      `NOT RECORDED — session ${SESSION}`,
+    );
+    expect(existsSync(lockPath(h))).toBe(false);
+  });
+
+  test('a re-check that FAILS creates nothing, is a failure line, and releases the lock', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    h.fake.write({...h.fake.read(), failThreadLookupFor: SESSION});
+
+    const summary = await backfillThreads({days: 30, env: h.env, now});
+
+    expect(threads(h)).toHaveLength(0);
+    expect(summary.created).toBe(0);
+    expect(summary.failures).toHaveLength(1);
+    expect(summary.failures[0]).toContain(`NOT RECORDED — session ${SESSION}`);
+    expect(summary.failures[0]).toContain('re-check');
+    expect(existsSync(lockPath(h))).toBe(false);
+  });
+
+  test('--dry-run takes no lock and does no re-check: a held lock changes nothing', async () => {
+    const h = harness();
+    const now = new Date();
+    writeSession(h, 1, {now});
+    const pid = holdCaptureLock(h);
+
+    const summary = await backfillThreads({
+      days: 30,
+      dryRun: true,
+      env: h.env,
+      now,
+    });
+
+    expect(summary.created).toBe(1);
+    expect(summary.deferred).toEqual([]);
+    expect(summary.createdMeanwhile).toEqual([]);
+    expect(lookups(h)).toEqual([]);
+    expect(threads(h)).toHaveLength(0);
+    expect(readFileSync(lockPath(h), 'utf8')).toBe(String(pid));
   });
 });

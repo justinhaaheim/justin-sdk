@@ -15,11 +15,17 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import {basename, dirname, join} from 'path';
 
 import {DEFAULT_COMPONENT_CONFIG, renderConfigSchema} from '../src/sdk-config';
+import {chainNameText} from '../src/thread/chain-name';
+import {probeChainNameClaim} from '../src/thread/chain-name-claim';
+import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
+import {chainNamesPath} from '../src/thread/chain-names';
 import {resolveThreadConfig} from '../src/thread/config';
 import {SPAWN_DEFAULTS} from '../src/thread/defaults';
 import {
@@ -27,6 +33,7 @@ import {
   typedCommandBytes,
   typedCommandTooLong,
 } from '../src/thread/respawn';
+import {CHAIN_NAME_RESERVATION_ENV} from '../src/thread/session-bead';
 import {
   SPAWN_NOT_CONFIRMED_INSTRUCTIONS,
   SPAWN_PERMISSION_MODE,
@@ -1495,5 +1502,334 @@ describe('the already-held check (home-base-5uu56.2.4, knob holdersGate, default
     expect(prefixOfBeadId('home-base-5uu56.2')).toBe('home-base');
     expect(prefixOfBeadId('bac-fn0a')).toBe('bac');
     expect(prefixOfBeadId('nodash')).toBeNull();
+  });
+});
+
+// home-base-9fp8c.2 (D3 of home-base-9fp8c): the chain name from launch.
+describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
+  /**
+   * home-base-9fp8c.5: the SDK the new session's capture would run, as a
+   * symlink at node_modules/@justinhaaheim/justin-sdk, the way home-base
+   * links its workspace member. `current` is this very package; `old` is a
+   * copy of its defining file without the variable (only a comment names
+   * it); `unreadable` has a directory where that file should be.
+   */
+  function installSdk(
+    w: World,
+    sdk: 'current' | 'none' | 'old' | 'unreadable',
+  ): void {
+    if (sdk === 'none') return;
+    const scope = join(w.tagged, 'node_modules', '@justinhaaheim');
+    mkdirSync(scope, {recursive: true});
+    let target = join(import.meta.dir, '..');
+    if (sdk !== 'current') {
+      target = join(w.root, `${sdk}-sdk`);
+      const file = join(target, 'src', 'thread', 'session-bead.ts');
+      if (sdk === 'unreadable') {
+        mkdirSync(file, {recursive: true});
+      } else {
+        mkdirSync(dirname(file), {recursive: true});
+        const real = readFileSync(
+          join(import.meta.dir, '..', 'src', 'thread', 'session-bead.ts'),
+          'utf8',
+        );
+        const old = real
+          .split('\n')
+          .filter(
+            (line) => !line.includes("'JUSTIN_SDK_CHAIN_NAME_RESERVATION'"),
+          )
+          .join('\n');
+        writeFileSync(
+          file,
+          `${old}\n// JUSTIN_SDK_CHAIN_NAME_RESERVATION in a comment does not count\n`,
+        );
+      }
+    }
+    symlinkSync(target, join(scope, 'justin-sdk'));
+  }
+  /**
+   * The target repo's capture names chains: sessionBeads and nameWorkspaces
+   * on, chainNames as given (absent: its default, true), and an SDK installed
+   * (default: this one, which can claim).
+   */
+  function claimingRepo(
+    w: World,
+    chainNames?: boolean,
+    sdk: 'current' | 'none' | 'old' | 'unreadable' = 'current',
+  ): void {
+    const thread = {
+      nameWorkspaces: true,
+      sessionBeads: true,
+      ...(chainNames == null ? {} : {chainNames}),
+    };
+    writeFileSync(
+      join(w.tagged, 'justin-sdk.config.json'),
+      JSON.stringify({componentConfig: {thread}, projectTag: 'SPWN'}),
+    );
+    installSdk(w, sdk);
+  }
+  const registryLines = (w: World): Record<string, unknown>[] => {
+    const path = chainNamesPath(w.env);
+    if (!existsSync(path)) return [];
+    return readFileSync(path, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  };
+  const newWorkspace = (calls: string[][]) =>
+    calls.find((call) => call[0] === 'new-workspace');
+  const reservationOf = (command: string): null | string =>
+    new RegExp(`${CHAIN_NAME_RESERVATION_ENV}=(\\S+) `, 'u').exec(
+      command,
+    )?.[1] ?? null;
+  const flat = (lines: readonly string[]) =>
+    lines.join('\n').replaceAll(/\s+/gu, ' ');
+  const DEFAULT_NAME = '[SPWN] new session tagged-repo';
+
+  test('AC1: without --continues a name is reserved, and the workspace, --name and --remote-control all start "[TAG][<name>] "', async () => {
+    const w = world();
+    claimingRepo(w);
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {remoteControl: true}), cmux);
+    expect(result.exitCode).toBe(0);
+    const lines = registryLines(w);
+    expect(lines).toHaveLength(1);
+    const root = String(lines[0]?.root);
+    expect(root).toMatch(/^reservation:\d{8}T\d{6}Z-[0-9a-f]{8}$/u);
+    const name = String(lines[0]?.name);
+    const full = `[SPWN][${name}] new session tagged-repo`;
+    const made = newWorkspace(cmux.calls);
+    expect(argAfter(made, '--name')).toBe(full);
+    const command = argAfter(made, '--command') ?? '';
+    expect(zshWords(command)).toEqual([
+      '--permission-mode',
+      'auto',
+      '--remote-control',
+      full,
+      '--name',
+      full,
+    ]);
+    // The id typed before claude is the one the registry holds.
+    expect(reservationOf(command)).toBe(root.slice('reservation:'.length));
+    expect(flat(result.lines)).toContain(
+      `${name}, reserved in ${chainNamesPath(w.env)} as ${root.slice('reservation:'.length)}`,
+    );
+  });
+
+  test('AC1: with --continues nothing is reserved, and the name carries the predecessor`s marks as before', async () => {
+    const w = world();
+    claimingRepo(w);
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {continues: 't-prev'}), {
+      numberReaders: {
+        readLog: () => ({kind: 'missing', path: '/x'}),
+        showBead: () => ({kind: 'found', labels: ['handoff-number:2']}),
+      },
+      run: cmux.run,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(chainNamesPath(w.env))).toBe(false);
+    const made = newWorkspace(cmux.calls);
+    expect(argAfter(made, '--name')).toBe('[SPWN][#3] new session tagged-repo');
+    expect(reservationOf(argAfter(made, '--command') ?? '')).toBeNull();
+    expect(flat(result.lines)).not.toContain('Chain name');
+  });
+
+  test('AC1: chainNames off, or a repo whose capture does not name chains: nothing is reserved, and the names are as before', async () => {
+    for (const setUp of [
+      (w: World) => claimingRepo(w, false),
+      // world()'s own repo: sessionBeads and nameWorkspaces at their default, off.
+      () => undefined,
+    ]) {
+      const w = world();
+      setUp(w);
+      const cmux = fakeCmux();
+      const result = await spawnSession(
+        options(w, {remoteControl: true}),
+        cmux,
+      );
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(chainNamesPath(w.env))).toBe(false);
+      const made = newWorkspace(cmux.calls);
+      expect(argAfter(made, '--name')).toBe(DEFAULT_NAME);
+      const command = argAfter(made, '--command') ?? '';
+      expect(reservationOf(command)).toBeNull();
+      expect(zshWords(command)).toContain(DEFAULT_NAME);
+    }
+  });
+
+  test('AC4: a registry that cannot be read, or whose lock stays held: the session opens without a mark, and the output says why', async () => {
+    const unreadable = world();
+    claimingRepo(unreadable);
+    // A directory where the file should be: every read fails with EISDIR.
+    mkdirSync(chainNamesPath(unreadable.env), {recursive: true});
+    const held = world();
+    claimingRepo(held);
+    const dir = held.env.JUSTIN_THREADS_STATE_DIR ?? '';
+    mkdirSync(dir, {recursive: true});
+    // Held by this very process, which is alive, so it is never stolen.
+    writeFileSync(join(dir, 'chain-names.lock'), String(process.pid));
+    for (const [w, why] of [
+      [unreadable, 'could not be read'],
+      [held, 'stayed held'],
+    ] as const) {
+      const cmux = fakeCmux();
+      const result = await spawnSession(
+        options(w, {remoteControl: true}),
+        cmux,
+      );
+      expect(result.exitCode).toBe(0);
+      const made = newWorkspace(cmux.calls);
+      expect(argAfter(made, '--name')).toBe(DEFAULT_NAME);
+      expect(reservationOf(argAfter(made, '--command') ?? '')).toBeNull();
+      const text = flat(result.lines);
+      expect(text).toContain(
+        'no chain name was reserved, so the session opens without one:',
+      );
+      expect(text).toContain(why);
+    }
+  });
+
+  // home-base-9fp8c.5, folded in: the SDK that will run the capture must be
+  // able to claim, or nothing is reserved.
+  test('an SDK that predates the claim, no installed SDK, or one that cannot be read: nothing reserved, the names as before, and the reason printed', async () => {
+    for (const [sdk, why] of [
+      ['old', 'cannot claim a reserved name (it predates home-base-9fp8c.2)'],
+      ['none', 'no justin-sdk is installed at'],
+      ['unreadable', 'could not be read, so whether the SDK at'],
+    ] as const) {
+      const w = world();
+      claimingRepo(w, undefined, sdk);
+      const cmux = fakeCmux();
+      const result = await spawnSession(
+        options(w, {remoteControl: true}),
+        cmux,
+      );
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(chainNamesPath(w.env))).toBe(false);
+      const made = newWorkspace(cmux.calls);
+      expect(argAfter(made, '--name')).toBe(DEFAULT_NAME);
+      const command = argAfter(made, '--command') ?? '';
+      expect(reservationOf(command)).toBeNull();
+      expect(zshWords(command)).toContain(DEFAULT_NAME);
+      const text = flat(result.lines);
+      expect(text).toContain(
+        'Chain name: no chain name was reserved, so the session opens without one:',
+      );
+      expect(text).toContain(why);
+      // The dry run gives the same verdict.
+      const dry = await spawnSession(
+        options(w, {dryRun: true, remoteControl: true}),
+        fakeCmux(),
+      );
+      expect(flat(dry.lines)).toContain(
+        'a real run reserves no chain name, so the session opens without one:',
+      );
+      expect(flat(dry.lines)).toContain(why);
+      expect(flat(dry.lines)).toContain(`Workspace: ${DEFAULT_NAME}`);
+    }
+  });
+
+  test('an SDK that can claim: the probe follows the symlink to it, and the dry run names it', async () => {
+    const w = world();
+    claimingRepo(w);
+    expect(probeChainNameClaim(w.tagged)).toEqual({
+      kind: 'can',
+      sdk: realpathSync(join(import.meta.dir, '..')),
+    });
+    const dry = await spawnSession(
+      options(w, {dryRun: true, remoteControl: true}),
+      fakeCmux(),
+    );
+    expect(flat(dry.lines)).toContain(
+      `the SDK at ${realpathSync(join(import.meta.dir, '..'))} can claim one`,
+    );
+  });
+
+  test('AC5: --dry-run reserves nothing, and shows where the name goes', async () => {
+    const w = world();
+    claimingRepo(w);
+    const cmux = fakeCmux();
+    const result = await spawnSession(
+      options(w, {dryRun: true, remoteControl: true}),
+      cmux,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(cmux.calls).toEqual([]);
+    expect(existsSync(chainNamesPath(w.env))).toBe(false);
+    expect(
+      existsSync(
+        join(w.env.JUSTIN_THREADS_STATE_DIR ?? '', 'chain-names.lock'),
+      ),
+    ).toBe(false);
+    const text = flat(result.lines);
+    expect(text).toContain('[SPWN][<chain name>] new session tagged-repo');
+    expect(text).toContain('this dry run reserved nothing');
+  });
+
+  test('AC5: the dry run measures the typed command with the longest chain name, so a real run never types more', async () => {
+    const w = world();
+    claimingRepo(w);
+    const sizeOf = (lines: readonly string[]): number =>
+      Number(/at most (\d+) bytes typed/u.exec(flat(lines))?.[1] ?? Number.NaN);
+    const dry = (model: string) =>
+      spawnSession(
+        options(w, {dryRun: true, model, remoteControl: true}),
+        fakeCmux(),
+      );
+    const first = sizeOf((await dry('m')).lines);
+    expect(first).toBeGreaterThan(0);
+    // Each model letter is one byte, so this makes the longest command one
+    // byte under the limit, and one more letter reaches it.
+    const fits = 'm'.repeat(TYPED_COMMAND_BYTE_LIMIT - first);
+    expect(sizeOf((await dry(fits)).lines)).toBe(TYPED_COMMAND_BYTE_LIMIT - 1);
+    const over = await dry(`${fits}m`);
+    expect(over.exitCode).toBe(2);
+    expect(flat(over.lines)).toContain(
+      'with the longest chain name it could reserve',
+    );
+    expect(existsSync(chainNamesPath(w.env))).toBe(false);
+
+    // A real run with the model that fits, forced to reserve a long name: the
+    // longest pool name at generation 38 (XXXVIII), every other name of
+    // generations 1 to 38 already taken. It types no more than the dry run
+    // passed. A check with a shorter stand-in name would have passed a
+    // command this name pushes over the limit.
+    const longestBase = [...CHAIN_NAME_POOL].sort(
+      (a, b) => b.length - a.length,
+    )[0];
+    const taken: string[] = [];
+    for (let generation = 1; generation <= 38; generation += 1) {
+      for (const base of CHAIN_NAME_POOL) {
+        if (generation === 38 && base === longestBase) continue;
+        const text = chainNameText({base, generation});
+        taken.push(
+          JSON.stringify({
+            assignedAt: '',
+            name: text,
+            root: `t-${taken.length}`,
+          }),
+        );
+      }
+    }
+    mkdirSync(w.env.JUSTIN_THREADS_STATE_DIR ?? '', {recursive: true});
+    writeFileSync(chainNamesPath(w.env), `${taken.join('\n')}\n`);
+    const cmux = fakeCmux();
+    const real = await spawnSession(
+      options(w, {model: fits, remoteControl: true}),
+      cmux,
+    );
+    expect(flat(real.lines)).toContain(`${longestBase} XXXVIII, reserved in`);
+    expect(real.exitCode).toBe(0);
+    const command = argAfter(newWorkspace(cmux.calls), '--command') ?? '';
+    expect(reservationOf(command)).not.toBeNull();
+    expect(typedCommandBytes(command)).toBeLessThan(TYPED_COMMAND_BYTE_LIMIT);
+    // The one that does not fit is refused before anything is reserved.
+    const refused = await spawnSession(
+      options(w, {model: `${fits}m`, remoteControl: true}),
+      fakeCmux(),
+    );
+    expect(refused.exitCode).toBe(2);
+    expect(registryLines(w)).toHaveLength(taken.length + 1);
   });
 });

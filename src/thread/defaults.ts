@@ -164,6 +164,14 @@ export const THREAD_DEFAULT_COMPACT_QUESTIONS = true;
 export const THREAD_DEFAULT_WORKSPACE_DESCRIPTION = false;
 
 /**
+ * home-base-qx61b.2 R4 (2026-11-28): the `records.md` rule, which tells
+ * sessions to file `thread reply` and `thread fyi`, is installed only where
+ * this is on. Off by default (feature-knobs rule: it changes what every
+ * session is told); on in home-base.
+ */
+export const THREAD_DEFAULT_RECORDS = false;
+
+/**
  * home-base-1rxt0.14 (2026-11-13): a typed `/full-report` is answered by the
  * UserPromptSubmit hook `thread full-report`, which blocks the prompt with the
  * output of `thread status --full` as the reason shown to Justin, so no model
@@ -384,6 +392,19 @@ export const SPAWN_DEFAULTS = {
   allowed: false,
   /** home-base-5uu56.2.4: off until a real spawn has shown it working. */
   holdersGate: false,
+} as const;
+
+// ---------------------------------------------------------------------------
+// componentConfig.thread.runApproved (home-base-vy95a.17.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Off until Justin turns it on: `thread run-approved` refuses (exit 3) and
+ * runs nothing. It decides when a command counts as approved by him, so it
+ * lands off (feature-knobs rule: experimental, not yet seen working live).
+ */
+export const RUN_APPROVED_DEFAULTS = {
+  enabled: false,
 } as const;
 
 // ---------------------------------------------------------------------------

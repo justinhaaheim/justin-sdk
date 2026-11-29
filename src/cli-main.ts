@@ -28,6 +28,10 @@ import {runEasUpdate} from './eas-update';
 // and cli.ts answers `file-audit hook` before this tree loads
 // (home-base-n1qy7.15.1).
 import {fileAuditCommand} from './file-audit/command';
+// By reference, like file-audit: cli.ts answers `quiet hook` before this tree
+// loads (home-base-9uobg.2).
+import {quietCommand} from './quiet/command';
+import {simAudioCommand} from './sim-audio/command';
 import {runFix} from './fix';
 import {forensicsCommand} from './forensics/command';
 import {runInit} from './init';
@@ -1323,6 +1327,8 @@ void yargs(ARGV)
   .command(preCommitTsCheckCommand)
   .command(signingGuardCommand)
   .command(fileAuditCommand)
+  .command(quietCommand)
+  .command(simAudioCommand)
   .demandCommand(1, 'Please specify a command')
   .strict()
   // The CLI reports its OWN failures (uxwc.5 F1). Without this, yargs' default

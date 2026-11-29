@@ -19,8 +19,9 @@
  *
  * D1: it runs only when the index names no session bead AND the race window is
  * closed (the first prompt is older than SESSION_BEAD_RACE_WINDOW_MS).
- * D2: ONLY the entry points of `thread request`, `thread ask`, `thread stage`
- * and `thread status` call `repairMissingSessionBead`. Never `resolveSession`,
+ * D2: ONLY the entry points of `thread request`, `thread ask`, `thread stage`,
+ * `thread status`, and `thread fyi` and `thread reply` (home-base-qx61b.2,
+ * which copy `thread ask`'s flow) call `repairMissingSessionBead`. Never `resolveSession`,
  * and nothing a hook runs: a change merged to main runs in every open home-base
  * session on its next tool call, and this must reach only a session that is
  * already broken. Each caller checks componentConfig.thread.sessionBeads
@@ -98,9 +99,11 @@ export function raceStillOpen(
   };
 }
 
-/** The four commands that may repair (D2), named in the line they print. */
+/** The commands that may repair (D2), named in the line they print. */
 export type RepairingCommand =
   | 'thread ask'
+  | 'thread fyi'
+  | 'thread reply'
   | 'thread request'
   | 'thread stage'
   | 'thread status';

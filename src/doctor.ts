@@ -67,6 +67,9 @@ import {
   HANDOFF_RULE_FILE,
   type HandoffSuccessorKnob,
   handoffSuccessorKnob,
+  RECORDS_RULE_FILE,
+  recordsRuleKnob,
+  type RuleKnob,
   threadRulesFilesFor,
   threadRulesInstalledPath,
   threadRulesState,
@@ -2168,6 +2171,8 @@ function makeLegacyArtifactChecks(projectRoot: string): CheckNode[] {
  *   off (home-base-jm5kg.8)          copy; install never removes it, so this
  *                                    is where it is seen
  *   successor knob unreadable      → warn "could not check" for handoff.md
+ *   records.md present, records    → the same for componentConfig.thread.records
+ *   off, or that knob unreadable     (home-base-qx61b.2 R4)
  *
  * ADVICE ONLY: no `fixCommand` and no `fixFn`, in any state. Doctor warns and
  * never fixes on its own, and a `fixCommand` runs in `process.cwd()`, not in
@@ -2183,6 +2188,7 @@ export function makeThreadRulesChecks(
   readHandoffKnob: (
     root: string,
   ) => Promise<HandoffSuccessorKnob> = handoffSuccessorKnob,
+  readRecordsKnob: (root: string) => Promise<RuleKnob> = recordsRuleKnob,
 ): CheckNode[] {
   return [
     {
@@ -2205,22 +2211,36 @@ export function makeThreadRulesChecks(
           // knob is on. Unknown knob: the file is judged neither expected nor
           // stray, and the check says it could not tell (critical rule 7).
           const knob = await readHandoffKnob(projectRoot);
+          // home-base-qx61b.2 R4: records.md, gated the same way.
+          const recordsKnob = await readRecordsKnob(projectRoot);
           const handoffRel = threadRulesInstalledPath(HANDOFF_RULE_FILE);
-          const wanted = threadRulesFilesFor(knob.kind === 'on');
+          const recordsRel = threadRulesInstalledPath(RECORDS_RULE_FILE);
+          const wanted = threadRulesFilesFor(
+            knob.kind === 'on',
+            recordsKnob.kind === 'on',
+          );
           const states = all.filter((state) => wanted.includes(state.file));
-          const stray =
-            knob.kind === 'off'
+          const strayOf = (
+            gate: RuleKnob,
+            file: typeof HANDOFF_RULE_FILE | typeof RECORDS_RULE_FILE,
+          ) =>
+            gate.kind === 'off'
               ? (all.find(
-                  (state) =>
-                    state.file === HANDOFF_RULE_FILE &&
-                    state.kind !== 'missing',
+                  (state) => state.file === file && state.kind !== 'missing',
                 ) ?? null)
               : null;
+          const stray = strayOf(knob, HANDOFF_RULE_FILE);
+          const strayRecords = strayOf(recordsKnob, RECORDS_RULE_FILE);
 
           const unchecked = [
             ...(knob.kind === 'unknown'
               ? [
                   `whether ${handoffRel} belongs here (componentConfig.thread.handoff.successor could not be read: ${knob.reason})`,
+                ]
+              : []),
+            ...(recordsKnob.kind === 'unknown'
+              ? [
+                  `whether ${recordsRel} belongs here (componentConfig.thread.records could not be read: ${recordsKnob.reason})`,
                 ]
               : []),
             ...states.flatMap((state) =>
@@ -2279,6 +2299,18 @@ export function makeThreadRulesChecks(
                   : `It could not be compared with the SDK's copy: read it before you delete it with git rm ${handoffRel}`,
             );
           }
+          if (strayRecords != null) {
+            problems.push(
+              `${recordsRel} is here, but componentConfig.thread.records is off: it teaches thread fyi and thread reply to sessions in a repo where records are not on, and install never removes it`,
+            );
+            fixes.push(
+              strayRecords.kind === 'matches'
+                ? `It is byte-identical to the SDK's copy, so deleting it loses nothing: git rm ${recordsRel}`
+                : strayRecords.kind === 'drifted'
+                  ? `It differs from the SDK's copy: read it before you delete it with git rm ${recordsRel}`
+                  : `It could not be compared with the SDK's copy: read it before you delete it with git rm ${recordsRel}`,
+            );
+          }
           if (problems.length > 0) {
             return {
               fix: fixes.join(' '),
@@ -2313,7 +2345,7 @@ export function makeThreadRulesChecks(
             };
           }
           return {
-            message: `${states.length} thread-rules files match the SDK's copy${knob.kind === 'off' ? ` (${HANDOFF_RULE_FILE} is not expected here: componentConfig.thread.handoff.successor is off)` : ''}`,
+            message: `${states.length} thread-rules files match the SDK's copy${knob.kind === 'off' ? ` (${HANDOFF_RULE_FILE} is not expected here: componentConfig.thread.handoff.successor is off)` : ''}${recordsKnob.kind === 'off' ? ` (${RECORDS_RULE_FILE} is not expected here: componentConfig.thread.records is off)` : ''}`,
             pass: true,
           };
         },

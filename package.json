@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.78.0",
+  "version": "0.79.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -15,6 +15,7 @@
     "test:parallel:negative-control": "bun scripts/test-parallel-negative-control.ts",
     "test:parallel:symbolize": "bun scripts/symbolize-bun-sample.ts",
     "test:transcript-cache:golden": "bun scripts/transcript-cache-golden.ts",
+    "test:quiet-hook:controls": "bun scripts/quiet-hook-controls.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",
     "e2e:thread-answer-web": "bun scripts/e2e-thread-answer-web.ts",
     "live:handoff": "bun scripts/live-handoff.ts",
@@ -59,6 +60,8 @@
     "./job-health": "./src/job-health.ts",
     "./open-colors": "./src/thread/open-colors.ts",
     "./pane-join": "./src/thread/pane-join.ts",
+    "./quiet-state": "./src/quiet/state.ts",
+    "./quiet-watchdog": "./src/quiet/watchdog-alive.ts",
     "./review-ledger": "./src/review-ledger.ts",
     "./session-cost": "./src/session-cost.ts",
     "./session-glyphs": "./src/session-glyphs.ts",

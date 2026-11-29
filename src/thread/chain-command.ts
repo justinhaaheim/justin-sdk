@@ -34,7 +34,7 @@ import {
 import {formatLocalDate, formatLocalTime} from '../date';
 import {writeStdout} from '../write-stdout';
 import {chainNameText} from './chain-name';
-import {readChainNames} from './chain-names';
+import {chainEntryNamed, readChainNames} from './chain-names';
 import {
   realChainWalkReaders,
   registryChainNames,
@@ -365,10 +365,8 @@ export function chainTargetOf(value: string, env: EnvLike): ChainTarget {
       reason: `${trimmed} could be a chain name, but the chain-name registry could not be read: ${registry.reason}`,
     };
   }
-  const spelled = trimmed.replace(/[ _]+/gu, ' ').toLowerCase();
-  const entry = registry.entries.find(
-    (candidate) => chainNameText(candidate.name).toLowerCase() === spelled,
-  );
+  // home-base-9fp8c.2: never a reservation line, whose root is no bead.
+  const entry = chainEntryNamed(registry.entries, trimmed);
   return entry == null
     ? {kind: 'notAName'}
     : {kind: 'chain', name: chainNameText(entry.name), root: entry.root};

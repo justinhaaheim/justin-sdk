@@ -89,8 +89,8 @@ WHAT IT DOES, in order.
 
   0. Refuses (exit 2, nothing opened, --dry-run included) unless componentConfig.thread.spawn.allowed is true in the repo it runs in (default false; only home-base turns it on).
   1. Refuses (exit 2, nothing opened) when the directory does not exist or is not a directory. A leading ~ means your home directory; a relative path is read from the current directory.
-  2. Names the workspace "[TAG] new session <directory name>", or "[TAG] <name>" with --name, cut to 80 characters. TAG is the projectTag in that repo's justin-sdk.config.json, else the repo folder name in capitals, the same tag the inbox shows. With --continues the name also shows where the session sits in its chain: "[TAG][#2] <name>" when the session it continues is #1, "[TAG][#?] <name>" when that number cannot be established, and "[MAYOR]" in front when that session is a mayor session. The tool works these out from the beads; nothing takes them as an argument.
-  3. Refuses (exit 2, nothing written or opened, --dry-run included) when the command it would type is 1,000 bytes or more: a typed line is cut at 1,024 bytes (measured 2026-11-03), and a cut command never runs. The kickoff does not count toward that, because it is never typed.
+  2. Names the workspace "[TAG] new session <directory name>", or "[TAG] <name>" with --name, cut to 80 characters. TAG is the projectTag in that repo's justin-sdk.config.json, else the repo folder name in capitals, the same tag the inbox shows. With --continues the name also shows where the session sits in its chain: "[TAG][#2] <name>" when the session it continues is #1, "[TAG][#?] <name>" when that number cannot be established, and "[MAYOR]" in front when that session is a mayor session. The tool works these out from the beads; nothing takes them as an argument. Without --continues, where the target repo's capture names chains (componentConfig.thread.sessionBeads, nameWorkspaces and chainNames all on there) and the justin-sdk installed in that directory's node_modules can claim the name (its source defines JUSTIN_SDK_CHAIN_NAME_RESERVATION; otherwise, or when that cannot be read, it opens without the mark and a Chain name line says why, --dry-run included), the name carries the new chain's name from launch, "[TAG][Agnes III] <name>", in the workspace, the tab and the Claude app (home-base-9fp8c.2): just before step 6 it reserves the name in the chain-name registry and types JUSTIN_SDK_CHAIN_NAME_RESERVATION=<id> before claude, and the new session's capture gives that name to its session bead. A registry that cannot be read, locked or appended to opens the session without the mark, and the output says why. A spawn that fails after reserving leaves the name used. --dry-run reserves nothing: it shows <chain name> where the name goes.
+  3. Refuses (exit 2, nothing written or opened, --dry-run included) when the command it would type is 1,000 bytes or more: a typed line is cut at 1,024 bytes (measured 2026-11-03), and a cut command never runs. The kickoff does not count toward that, because it is never typed. With a chain name to reserve, the check uses the longest name a reservation could give, so a real run never types more than its dry run passed.
   4. Refuses (exit 2) when cmux cannot be reached, and prints the sandbox setting that allows it (see SANDBOX HINT).
   5. With --kickoff or --kickoff-file, writes the kickoff to a file, $XDG_STATE_HOME/justin-sdk/spawn-kickoffs/<stamp>-<random>.md (default ~/.local/state/…), after cmux answered. The file is kept as the record of what the session was asked.
   6. Opens a new cmux workspace in the directory, without switching to it, running \`claude --permission-mode auto [--model <m>] [--remote-control '<workspace name>'] --name '<workspace name>' ["$(command cat -- <kickoff file>)"]\`. With a kickoff the session starts on it, byte for byte, with no keystroke; without one it opens on an empty prompt. Every spawned session starts in auto mode, whatever the repo's own settings say, like a handoff's successor; nothing turns it off (home-base-v8z8d.3).
@@ -360,6 +360,19 @@ failure.
 Idempotent: run it as often as you like. A second run with no new transcript
 activity writes nothing. \`thread board\` hides what this creates; \`--all\`
 shows it.`;
+
+/**
+ * `thread merge-duplicates --help` (home-base-zati3.2, D3). Kept HERE for the
+ * same reason BACKFILL_NARRATIVE is: merge-duplicates.ts pulls in bd and git.
+ */
+const MERGE_DUPLICATES_NARRATIVE = `
+WHAT IT DOES: finds every thread bead whose metadata sessionId is the session given, closed ones included. With fewer than two there is nothing to merge. With two or more it picks the one to keep, and merges every other one away.
+
+WHICH ONE IT KEEPS, by proof and never by guess: a bead that thread backfill wrote and nobody reported onto (source=backfill, reportCount 0, reportedAt null, the backfill marker on its description) may be merged away; any other bead may not. When exactly one bead is not of that kind, it is kept. When every bead is of that kind, the earliest created is kept. It REFUSES when two or more beads are not of that kind, when the ownership of any bead cannot be proven, when a bead to merge away has a child bead in any status, and when the session is private.
+
+WHAT --yes WRITES, per bead merged away, in this order: (1) its full bd show record to <threads state dir>/merged-duplicates/<bead id>-<UTC stamp>.json, for every such bead before any bd write; a failed save writes nothing to bd; (2) bd close, with a reason naming the kept bead and the session, skipped when already closed; (3) metadata sessionId null, plus mergedInto, mergedSessionId and mergedAt, so exactly one bead carries the session in any status, which is what thread backfill counts. Then one commit of the threads repo, with the configured push, and a check that exactly one bead carries the session. Nothing is ever deleted. Running it again after a failure is safe; after a merge it says there is nothing to merge.
+
+Exit codes: 0 merged, nothing to merge, or the dry run was shown · 1 a bd read or write, the save, or the final check failed (the output says what was and was not written) · 2 no session id, or not a session id · 3 refused (no keeper can be proven, a child bead, or a private session), nothing written.`;
 
 /**
  * Kept HERE for the same reason BACKFILL_NARRATIVE is: search.ts pulls in bd,
@@ -741,12 +754,63 @@ without the answer, so it has NO --default; P1–P3 go on with the --default;
 P4 = FYI, no default needed. Options: none, or two or more. --do marks
 something Justin has to do; --approve a yes/no. --risky-default labels the question risky-default when its default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: no tool then restarts the session on that default.
 
+TIMER (home-base-nt6em.5.3): a P2 or P3 question with a --default, not --do and not --risky-default, gets a 24-hour timer, or the one set with --timeout <N>h or <N>d (1h to 90d), counted from when it is filed. It is written on the question as the label timeout:<N>h (3d is written timeout:72h). When it runs out with no answer, a restart of the session may act on the default; set it longer when Justin needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers. A P0, a P4, --do and --risky-default questions get none either.
+
+--run (EXPERIMENTAL AND OFF, home-base-vy95a.17.1): refused with exit 2 unless componentConfig.thread.runApproved.enabled is true in the user config. It is not an approval path and no allow rule exists for it (gaps: home-base-vy95a.17.3); do not use it to act on Justin's answers. With the switch on, the question records the command as a "Run: <command>" line and is labelled run-approval; see thread run-approved --help.
+
 REFUSED (exit 2, one line): no --priority; a P0 with --default; a P1–P3
 without one; exactly one --option; --recommend naming a missing option; a
 question over 200 characters (put the detail in --context); a --header over
-12 characters; --risky-default on a question with no default (a P0).
+12 characters; --risky-default on a question with no default (a P0); --run
+without --approve, given twice, empty, over 500 characters, or holding a
+newline, a single quote, a backslash, a backtick, a tab, a run of spaces, or a
+leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h).
 
 Prints the bead id and the question exactly as Justin will see it.`;
+
+const RUN_APPROVED_SUMMARY =
+  'EXPERIMENTAL AND OFF. No allow rule exists for it, and it is NOT an approval path: do not use it to act on Justin’s answers. An independent review found gaps that block any such use (home-base-vy95a.17.3). With componentConfig.thread.runApproved.enabled true in the USER config, it reads Claude Code’s transcripts for this session’s `thread ask --approve --run` call and a later typed `Q<n> yes`, and runs the command once with `/bin/sh -c`. Exit 0 ran and succeeded · 1 ran and failed · 2 usage · 3 refused, nothing ran.';
+
+const RUN_APPROVED_NARRATIVE = `
+STATUS: experimental, off by default, and gated by home-base-vy95a.17.3. No allow rule exists for it. Do not use it as an approval path, and do not ask Justin for approvals meant for it. Only the user config file (~/.config/justin-sdk/config.json) can turn it on; true in a project file is ignored.
+
+THE CHECKS, in order. Any failure refuses (exit 3), says why in one line on stderr, and runs nothing.
+
+  1. componentConfig.thread.runApproved.enabled is true in the user config (default false; a project file cannot turn it on). Not a subagent. The session id comes from CLAUDE_CODE_SESSION_ID only: there is no --session flag.
+
+  2. The question is one of this session's questions, open or closed (the mayor's relay closes it before you act), an approve question with a "Run:" line byte for byte equal to --run.
+
+  3. The ask proof, from this session's transcript under ~/.claude/projects (or a predecessor's in its handoff chain): a Bash call that starts with ${SDK_BIN_BY_PATH} thread ask or bun run justin-sdk thread ask, names --run '<command>' once outside other quotes, holds none of ; & | $ < > or a backtick or a newline outside single quotes, ran in this directory, and whose result's first line is "ask <bead id> · Q<n> · …" for this question.
+
+  4. The approval proof, from any main transcript under ~/.claude/projects modified since the ask (subagent files are not read): a prompt Justin typed (origin human, promptSource typed or queued, not meta, not a tool result), not the first human prompt of its file (a spawn or handoff kickoff looks the same), after the ask, whose text, with every pasted block removed, names the id in the strict form: the id (Q255 or BD255, any case), an optional : or , then spaces, then yes, approve, approved, go or go ahead, then the end, the end of a line, one of . , ; ! or another question id. The LATEST such message decides, and every mention of the id in it must be in that form, so "Q255 no", "Q255 yes but wait" or "not Q255 yes?" refuse. A bare number or another id never counts. A transcript that cannot be read or parsed refuses and names the file.
+
+  5. The question has no run-used label. Then it gets one and, if still open, is closed with "answer: yes (verified in session <sid>, <time>)". A failed write refuses.
+
+  6. /bin/sh -c '<command>' in this directory, with the terminal's stdin, stdout and stderr. The last stderr line is "thread run-approved: ran, exit <n>".
+
+--dry-run, bare, does checks 1 to 4, prints the transcript file and line of each proof, writes nothing and runs nothing (exit 0 verified, 3 refused). Any other spelling (--dry-run=…, --dry-run true or false, --no-dry-run) is refused with exit 2, because yargs would read some of them as "run it".
+
+KNOWN LIMITS (home-base-vy95a.17.1 D4; the review's findings F1 to F13 are in home-base-vy95a.17.3):
+
+  - The one-shot mark is a bead label a session can remove, so a session could run the same approved command twice.
+
+  - Text typed into a pane with cmux send is recorded exactly like Justin's typing. The handoff rule forbids it and the guard refuses it; the permission check has the same limit. Check 4's "after the ask" keeps older ones out.
+
+  - A message from the phone is recorded as promptSource queued with origin human (inferred from 57 records; no field proves it came from the phone), so queued counts.
+
+  - Scheduled and loop wake-up prompts are isMeta with no origin, so they never count.
+
+  - A command run with the sandbox off could write ~/.claude/projects. The permission check reviews such commands.
+
+  - It proves the command equals the one in this session's own thread ask --run call. The question text Justin reads is rendered from the bead, which a session could rewrite between asking and his reading; this still runs only the command from the original ask.
+
+  - A subagent's environment equals its parent's, and a command cannot tell them apart: the subagent refusal of check 1 holds only for a caller that passes the hook payload's agent_id, and the CLI has none.
+
+  - The session id, the question and the handoff chain are read from the environment and the beads, which a session can change; only checks 3 and 4 come from the transcripts. So a session in the same directory could run a command Justin approved for another session's question, once.
+
+  - thread run-approved is not in the sandbox exclusion list, so the command runs inside the Claude Code sandbox unless the session turns the sandbox off on that call, which the permission check sees.
+
+  - The program doing the verifying is a file in the repo, which a session can change, and question numbers can repeat (findings F3 and F2). That is why no allow rule exists for it.`;
 
 const STATUS_NARRATIVE = `
 Run it BEFORE YIELDING on a work turn (status report v4). It prints, in order:
@@ -877,6 +941,12 @@ answers the session's QUESTION beads instead, in this terminal:
       written, and it exits 1 saying why, when the id names no question or
       more than one, a database cannot be read, or the question is already
       closed. No session is needed: the mayor relays Justin's answers this way.
+      Add --dry-run to run every step of it, the fresh read included, and
+      write nothing: it prints that nothing was written, then the database,
+      the question and the close reason it would write; it needs --relay.
+      Add --json to print one JSON object instead of lines (written, refused,
+      reason, database, repo, sessionBead, questionBead, shownId, title,
+      closeReason; null where not known); it needs --relay too.
 Each answer is the question bead's close reason, "answer: <text>".`;
 
 /** A repeatable string flag as a list (never greedy: see the ask options). */
@@ -1776,6 +1846,89 @@ export const threadCommand: CommandModule = {
         },
       )
       .command(
+        'label <op> <question> <label>',
+        'Add or remove one of Justin’s labels on a QUESTION bead, at its source in any repo (home-base-qzftf.4). <question> is its Q id or bead id, found as `thread answer --relay` finds it. <label> is one emoji, stored as `mark:<code points>` like a session’s flags (📋 and 📋️ are one label, mark:1f4cb). A label already there, or already absent, writes nothing and says so. --dry-run does every read and writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, label, labels. Exit 0 written, nothing to change, or a clean dry run · 1 refused or not written · 2 usage.',
+        (yy) =>
+          yy
+            .positional('op', {
+              choices: ['add', 'remove'] as const,
+              demandOption: true,
+            })
+            .positional('question', {
+              demandOption: true,
+              type: 'string' as const,
+            })
+            .positional('label', {demandOption: true, type: 'string' as const})
+            .option('dry-run', {
+              default: false,
+              describe: 'Check everything, write nothing',
+              type: 'boolean' as const,
+            })
+            .option('json', {
+              default: false,
+              describe: 'Print one JSON object',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runThreadLabel} = await import('./question-label');
+          process.exit(
+            await runThreadLabel({
+              dryRun: argv.dryRun,
+              env: process.env,
+              json: argv.json,
+              label: argv.label,
+              op: argv.op,
+              question: argv.question,
+            }),
+          );
+        },
+      )
+      .command(
+        'item <op> <id>',
+        'Archive a question at its source, or unarchive it (home-base-qzftf.4). archive closes it with the close reason `archived: by <--by>; no answer was given` and adds the label `archived`: no answer is given, its session must not do what it asked, nothing restarts it, and no default is taken. A question already closed is refused, naming how. A P0, a P1 or a risky-default question needs --confirm-blocking. unarchive reopens a question closed as archived and removes the label; one closed any other way (an answered one) is refused and stays closed. <id> is its Q id or bead id. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, closeReason, labels. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.',
+        (yy) =>
+          yy
+            .positional('op', {
+              choices: ['archive', 'unarchive'] as const,
+              demandOption: true,
+            })
+            .positional('id', {demandOption: true, type: 'string' as const})
+            .option('by', {
+              default: 'Justin',
+              describe: 'Who archived, for the close reason',
+              type: 'string' as const,
+            })
+            .option('confirm-blocking', {
+              default: false,
+              describe: 'Archive a P0, P1 or risky-default question anyway',
+              type: 'boolean' as const,
+            })
+            .option('dry-run', {
+              default: false,
+              describe: 'Check everything, write nothing',
+              type: 'boolean' as const,
+            })
+            .option('json', {
+              default: false,
+              describe: 'Print one JSON object',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runThreadItem} = await import('./item-archive');
+          process.exit(
+            await runThreadItem({
+              by: argv.by,
+              confirmBlocking: argv.confirmBlocking,
+              dryRun: argv.dryRun,
+              env: process.env,
+              id: argv.id,
+              json: argv.json,
+              op: argv.op,
+            }),
+          );
+        },
+      )
+      .command(
         'workspace-name',
         'Name this session’s cmux workspace "[REPO] <session title>", keeping a name Justin set in parentheses (home-base-j8q3e.5). Every name it sets is written first to workspace-names.jsonl under the threads state dir. Needs componentConfig.thread.nameWorkspaces, except --dry-run. Exit 0 done or nothing to do · 1 not set (the reason is printed) · 2 usage.',
         (yy) =>
@@ -1892,6 +2045,16 @@ export const threadCommand: CommandModule = {
                 'The --default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: labels the question risky-default, so no tool restarts the session on that default. Refused on a P0, which has no default.',
               type: 'boolean' as const,
             })
+            .option('run', {
+              describe:
+                'EXPERIMENTAL AND OFF: refused (exit 2) unless componentConfig.thread.runApproved.enabled is true in the user config. Not an approval path. With --approve, the one command, recorded as a Run: line. One line, at most 500 characters, no single quote, backslash or backtick.',
+              type: 'string' as const,
+            })
+            .option('timeout', {
+              describe:
+                'How long a P2 or P3 question waits for Justin before a restart of this session may act on its --default: <N>h or <N>d, 1h to 90d. Without it the timer is 24 hours. A P1 has no timer: its session is not restarted until he answers. Refused on a P0, a P1, a P4, --do and --risky-default.',
+              type: 'string' as const,
+            })
             .option('session', {
               describe:
                 'Session id to file under (default: $CLAUDE_CODE_SESSION_ID)',
@@ -1899,6 +2062,8 @@ export const threadCommand: CommandModule = {
             }),
         async (argv) => {
           const {runThreadAsk} = await import('./ask');
+          const runFlag: unknown = argv.run;
+          const timeoutFlag: unknown = argv.timeout;
           process.exit(
             await runThreadAsk({
               approve: argv.approve === true,
@@ -1911,15 +2076,161 @@ export const threadCommand: CommandModule = {
               question: positionalWords(argv.question).join(' '),
               recommend: argv.recommend ?? null,
               riskyDefault: argv['risky-default'] === true,
+              run: typeof runFlag === 'string' ? runFlag : null,
+              runRepeated: Array.isArray(runFlag),
               sessionId: argv.session ?? null,
+              timeout: typeof timeoutFlag === 'string' ? timeoutFlag : null,
+              timeoutRepeated: Array.isArray(timeoutFlag),
+              to: argv.to ?? null,
+            }),
+          );
+        },
+      )
+      // home-base-qx61b.2 R1 to R3: light records for Justin's triage inbox.
+      .command(
+        // `[text..]`, not `<text..>`: a missing text reaches validateRecord and
+        // exits 2 with one line, where yargs would print the help and exit 1.
+        'fyi [text..]',
+        'File one thing Justin should know as a light record, as well as writing it in your message: a bead of type docs, labels fyi + sid:<id>, with NO parent, open until Justin archives it. It never blocks and has no default. --to links it to a request (default: the session’s only in-progress request). Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed or unknown --to · 2 no text.',
+        (yy) =>
+          yy
+            .positional('text', {
+              describe:
+                'What he should know, one line. Several words are one line.',
+              type: 'string' as const,
+            })
+            .option('context', {
+              describe:
+                'A line of detail, free text. Optional; repeat for more.',
+              type: 'string' as const,
+            })
+            .option('to', {
+              describe:
+                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s.',
+              type: 'string' as const,
+            })
+            .option('session', {
+              describe:
+                'Session id to file for (default: $CLAUDE_CODE_SESSION_ID)',
+              type: 'string' as const,
+            }),
+        async (argv) => {
+          const {runThreadRecord} = await import('./records');
+          process.exit(
+            await runThreadRecord({
+              answer: null,
+              context: repeated(argv.context),
+              kind: 'fyi',
+              sessionId: argv.session ?? null,
+              text: positionalWords(argv.text).join(' '),
               to: argv.to ?? null,
             }),
           );
         },
       )
       .command(
+        'reply [question..]',
+        'File your answer to a question Justin asked as a light record, as well as writing it in your message: a bead of type docs, labels reply + sid:<id>, with NO parent, titled with his question, the answer as free text. Open until Justin archives it; it never blocks. --to links it to a request (default: the session’s only in-progress request). Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed or unknown --to · 2 no question or no --answer.',
+        (yy) =>
+          yy
+            .positional('question', {
+              describe:
+                'His question, in his words, one line. Several words are one question.',
+              type: 'string' as const,
+            })
+            .option('answer', {
+              describe: 'REQUIRED. Your answer, free text, no required parts.',
+              type: 'string' as const,
+            })
+            .option('to', {
+              describe:
+                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s.',
+              type: 'string' as const,
+            })
+            .option('session', {
+              describe:
+                'Session id to file for (default: $CLAUDE_CODE_SESSION_ID)',
+              type: 'string' as const,
+            }),
+        async (argv) => {
+          const {runThreadRecord} = await import('./records');
+          process.exit(
+            await runThreadRecord({
+              answer: argv.answer ?? null,
+              context: [],
+              kind: 'reply',
+              sessionId: argv.session ?? null,
+              text: positionalWords(argv.question).join(' '),
+              to: argv.to ?? null,
+            }),
+          );
+        },
+      )
+      .command(
+        'run-approved',
+        RUN_APPROVED_SUMMARY,
+        (yy) =>
+          yy
+            .epilogue(RUN_APPROVED_NARRATIVE)
+            .option('ask', {
+              describe:
+                'The question Justin approved: its id (Q255) or its bead id',
+              type: 'string' as const,
+            })
+            .option('run', {
+              describe:
+                "The exact command, in single quotes, byte for byte the question's Run: line",
+              type: 'string' as const,
+            })
+            .option('dry-run', {
+              default: false,
+              describe:
+                'Do checks 1 to 4 and print each proof; write nothing, run nothing',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {dryRunFormProblem, runApproved, runApprovedUsage} =
+            await import('./run-approved');
+          const {approvalTranscriptsRoot} = await import(
+            './run-approved-proof'
+          );
+          // vy95a.17.3 F7: read the raw arguments, before trusting yargs.
+          const form = dryRunFormProblem(process.argv.slice(2));
+          if (form != null) {
+            console.error(`thread run-approved: ${form}. Nothing was run.`);
+            process.exit(2);
+          }
+          const usage = runApprovedUsage({
+            ask: argv.ask,
+            run: argv.run,
+            session: (argv as Record<string, unknown>).session,
+          });
+          if (usage != null) {
+            console.error(`thread run-approved: ${usage}`);
+            process.exit(2);
+          }
+          // D1: the proofs are read under the one real root, never one an
+          // env variable or a flag names.
+          const root = approvalTranscriptsRoot();
+          if (root.kind === 'unknown') {
+            console.error(
+              `thread run-approved: refused: the home directory could not be read from the password database: ${root.reason}. Nothing was run.`,
+            );
+            process.exit(3);
+          }
+          const result = runApproved({
+            ask: String(argv.ask),
+            dryRun: argv['dry-run'] === true,
+            root: root.root,
+            run: String(argv.run),
+          });
+          for (const line of result.stderr) console.error(line);
+          process.exit(result.exitCode);
+        },
+      )
+      .command(
         'answers',
-        'What Justin answered since you (Claude) last yielded, each question restated in full with his answer verbatim. "No new answers." means checked. Needs componentConfig.thread.sessionBeads (otherwise use thread inbox). Exit 0 read · 1 could not read.',
+        'What Justin answered since you (Claude) last yielded, each question restated in full with his answer verbatim. Only where the experimental componentConfig.thread.runApproved.enabled is on, an answered question with a Run: line also gets its thread run-approved command. "No new answers." means checked. Needs componentConfig.thread.sessionBeads (otherwise use thread inbox). Exit 0 read · 1 could not read.',
         (yy) =>
           yy
             .option('all', {
@@ -2340,6 +2651,18 @@ export const threadCommand: CommandModule = {
                 'The original readline walk in this terminal — the iOS remote-control path',
               type: 'boolean' as const,
             })
+            .option('dry-run', {
+              default: false,
+              describe:
+                'With --relay only: run every step of the relay, the fresh read at the source included, and write nothing; prints that nothing was written, then the database, the question and the exact close reason it would write',
+              type: 'boolean' as const,
+            })
+            .option('json', {
+              default: false,
+              describe:
+                'With --relay only (with or without --dry-run): stdout is one JSON object and nothing else, with the same exit code',
+              type: 'boolean' as const,
+            })
             .option('latest', {
               default: false,
               describe: 'The most recently reported thread, whatever session',
@@ -2363,11 +2686,37 @@ export const threadCommand: CommandModule = {
             }),
         async (argv) => {
           const target = positionalWords(argv.threadId);
-          if (argv.relay === true && argv.ask == null) {
-            console.error(
-              'thread answer --relay: needs --ask <Q n | question bead id> "<answer>"',
-            );
+          const dryRun = argv['dry-run'] === true;
+          const json = argv.json === true;
+          const relay = argv.relay === true;
+          // home-base-qx61b.1: --dry-run and --json exist only for --relay,
+          // so they are refused before anything routes (the walk writes).
+          if (dryRun || json) {
+            const {relayFlagsMisuse} = await import('./session-answer');
+            const misuse = relayFlagsMisuse({dryRun, json, relay});
+            if (misuse != null) {
+              console.error(`thread answer: ${misuse}`);
+              process.exit(2);
+            }
+          }
+          const text = argv.ask != null ? target.join(' ') : null;
+          // `<label>: <reason>` on stderr, exit 2; with --relay --json, the
+          // JSON object on stdout instead (its reason is the part after the
+          // label), so stdout is always one object there.
+          const refuse = async (label: string, reason: string) => {
+            if (relay && json) {
+              const {printRelayJson, relayRefusalJson} = await import(
+                './session-answer'
+              );
+              await printRelayJson(relayRefusalJson({reason, text}));
+            } else console.error(`${label}: ${reason}`);
             process.exit(2);
+          };
+          if (relay && argv.ask == null) {
+            await refuse(
+              'thread answer --relay',
+              'needs --ask <Q n | question bead id> "<answer>"',
+            );
           }
           // R8 (home-base-vzwbj.4.9): a legacy thread id v4 cannot resolve
           // goes to the legacy answer flow below, knob on or off.
@@ -2383,18 +2732,20 @@ export const threadCommand: CommandModule = {
             process.exit(
               await runSessionAnswer({
                 ask: argv.ask ?? null,
-                relay: argv.relay === true,
+                dryRun,
+                json,
+                relay,
                 selector: argv.ask != null ? null : (target[0] ?? null),
                 sessionId: argv.session ?? null,
-                text: argv.ask != null ? target.join(' ') : null,
+                text,
               }),
             );
           }
           if (argv.ask != null) {
-            console.error(
-              'thread answer --ask: needs componentConfig.thread.sessionBeads (status report v4); with it off, run thread answer without --ask',
+            await refuse(
+              'thread answer --ask',
+              'needs componentConfig.thread.sessionBeads (status report v4); with it off, run thread answer without --ask',
             );
-            process.exit(2);
           }
           const {runThreadAnswerUi} = await import('./answer-ui');
           process.exit(
@@ -2605,6 +2956,35 @@ export const threadCommand: CommandModule = {
               days: argv.days,
               dryRun: argv['dry-run'] === true,
               json: argv.json === true,
+            }),
+          );
+        },
+      )
+      .command(
+        // `[sessionId]`, not `<sessionId>`: a missing id must exit 2 (bad
+        // arguments, home-base-zati3.2), and yargs' own failure exits 1.
+        'merge-duplicates [sessionId]',
+        "Merges a session's duplicate thread beads into one, keeping the one that holds the session's real data. A DRY RUN unless --yes: it prints every thread bead carrying the session, which it keeps and why, what it would write, and the exact --yes command. The session id is required. Exit 0 merged, nothing to merge, or dry run shown · 1 a read, write, save or the final check failed (it says what was and was not written) · 2 no session id or not one · 3 refused, nothing written.",
+        (yy) =>
+          yy
+            .epilogue(MERGE_DUPLICATES_NARRATIVE)
+            .positional('sessionId', {
+              describe:
+                'The Claude Code session id whose thread beads to merge (required)',
+              type: 'string' as const,
+            })
+            .option('yes', {
+              default: false,
+              describe:
+                'Write: save, close and detach each bead merged away, then commit and push the threads repo. Without it nothing is written.',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runMergeDuplicates} = await import('./merge-duplicates');
+          process.exit(
+            await runMergeDuplicates({
+              sessionId: argv.sessionId ?? null,
+              yes: argv.yes === true,
             }),
           );
         },

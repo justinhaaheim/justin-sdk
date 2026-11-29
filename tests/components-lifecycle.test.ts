@@ -963,8 +963,9 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
         expect(hookCommands(sb.path)[event]).toContain(handler.command);
       }
     }
+    // 11: quiet mode's session hook (home-base-9uobg.2) adds two.
     expect(hookEntriesCheckResult(sb.path, {dryRun: DRY_OK})).toEqual({
-      message: 'per-handler: 9 SDK hook entries match what install writes',
+      message: 'per-handler: 11 SDK hook entries match what install writes',
       pass: true,
     });
 
@@ -1020,7 +1021,10 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
     expect(after.UserPromptSubmit).toEqual([
       dispatchCommand('UserPromptSubmit'),
     ]);
-    for (const event of ['PostToolUse', 'PostToolBatch', 'Stop']) {
+    // base-setup's quiet mode hook (home-base-9uobg.2) runs on PostToolBatch
+    // in every repo.
+    expect(after.PostToolBatch).toEqual([dispatchCommand('PostToolBatch')]);
+    for (const event of ['PostToolUse', 'Stop']) {
       expect({commands: after[event] ?? [], event}).toEqual({
         commands: [],
         event,

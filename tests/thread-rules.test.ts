@@ -123,13 +123,19 @@ async function captureOutput<T>(
 /**
  * An enrolled git repo with threads on or off in its own config, and the
  * handoff successor knob set explicitly (home-base-jm5kg.8): it decides
- * whether handoff.md is installed.
+ * whether handoff.md is installed. `records` (home-base-qx61b.2 R4) decides
+ * records.md the same way, and follows the successor knob unless given, so a
+ * test written before records.md still sees every file or the shared ones.
  */
-function threadsRepo(enabled: boolean, successor: boolean): string {
+function threadsRepo(
+  enabled: boolean,
+  successor: boolean,
+  records: boolean = successor,
+): string {
   const sb = track(
     createProjectSandbox({
       justinSdkConfig: {
-        componentConfig: {thread: {enabled, handoff: {successor}}},
+        componentConfig: {thread: {enabled, handoff: {successor}, records}},
       },
     }),
   );
@@ -160,7 +166,7 @@ async function addThreadRules(root: string): Promise<void> {
 }
 
 describe('the templates', () => {
-  test('all four ship with the SDK and are not empty', () => {
+  test('all five ship with the SDK and are not empty', () => {
     for (const file of THREAD_RULES_FILES) {
       // The /full-report command is a short instruction, not a rule.
       expect(template(file).length).toBeGreaterThan(
@@ -171,16 +177,18 @@ describe('the templates', () => {
       'status-report-format.md',
       'requests.md',
       'handoff.md',
+      'records.md',
       'full-report.md',
     ]);
   });
 
-  test('the manifest owns all four files, with the template as pristine content', () => {
+  test('the manifest owns all five files, with the template as pristine content', () => {
     const files = COMPONENT_MANIFESTS['thread-rules'].files;
     expect(files.map((f) => f.path)).toEqual([
       '.claude/rules/justin-sdk/status-report-format.md',
       '.claude/rules/justin-sdk/requests.md',
       '.claude/rules/justin-sdk/handoff.md',
+      '.claude/rules/justin-sdk/records.md',
       '.claude/commands/full-report.md',
     ]);
     for (const [index, file] of THREAD_RULES_FILES.entries()) {
@@ -193,6 +201,7 @@ describe('the templates', () => {
       '.claude/rules/justin-sdk/status-report-format.md',
       '.claude/rules/justin-sdk/requests.md',
       '.claude/rules/justin-sdk/handoff.md',
+      '.claude/rules/justin-sdk/records.md',
     ]);
   });
 
@@ -219,7 +228,7 @@ describe('the /full-report command file (home-base-1rxt0.14)', () => {
     const path = join(root, '.claude/commands/full-report.md');
     mkdirSync(join(root, '.claude/commands'), {recursive: true});
     writeFileSync(path, `old text\n<!-- ${SDK_COMMAND_MARKER} -->\n`);
-    expect(writeThreadRules(root, {kind: 'off'})).toBe(true);
+    expect(writeThreadRules(root, {kind: 'off'}, {kind: 'off'})).toBe(true);
     expect(readFileSync(path, 'utf-8')).toBe(
       template(FULL_REPORT_COMMAND_FILE),
     );
@@ -232,7 +241,7 @@ describe('the /full-report command file (home-base-1rxt0.14)', () => {
     const mine = 'My own full report command.\n';
     writeFileSync(path, mine);
     const {out, value} = await captureOutput(() =>
-      writeThreadRules(root, {kind: 'off'}),
+      writeThreadRules(root, {kind: 'off'}, {kind: 'off'}),
     );
     expect(value).toBe(true);
     expect(readFileSync(path, 'utf-8')).toBe(mine);
@@ -409,7 +418,7 @@ describe('the handoff rule follows componentConfig.thread.handoff.successor (jm5
   test('an unreadable knob writes no handoff.md, writes the rest, and fails loudly (rule 7)', async () => {
     const root = threadsRepo(true, true);
     const {out, value} = await captureOutput(() =>
-      writeThreadRules(root, {kind: 'unknown', reason: 'boom'}),
+      writeThreadRules(root, {kind: 'unknown', reason: 'boom'}, {kind: 'on'}),
     );
     expect(value).toBe(false);
     expect(existsSync(installed(root, 'handoff.md'))).toBe(false);
@@ -419,17 +428,29 @@ describe('the handoff rule follows componentConfig.thread.handoff.successor (jm5
     );
   });
 
-  test('threadRulesFilesFor: handoff.md only with the knob on', () => {
-    expect(threadRulesFilesFor(true)).toEqual(THREAD_RULES_FILES);
-    expect(threadRulesFilesFor(false)).toEqual([
+  test('threadRulesFilesFor: handoff.md only with the successor knob on, records.md only with the records knob on', () => {
+    expect(threadRulesFilesFor(true, true)).toEqual(THREAD_RULES_FILES);
+    expect(threadRulesFilesFor(false, false)).toEqual([
       'status-report-format.md',
       'requests.md',
+      'full-report.md',
+    ]);
+    expect(threadRulesFilesFor(true, false)).toEqual([
+      'status-report-format.md',
+      'requests.md',
+      'handoff.md',
+      'full-report.md',
+    ]);
+    expect(threadRulesFilesFor(false, true)).toEqual([
+      'status-report-format.md',
+      'requests.md',
+      'records.md',
       'full-report.md',
     ]);
   });
 
   test('the shared templates name no handoff or spawn command, and do not point at handoff.md', () => {
-    for (const file of threadRulesFilesFor(false)) {
+    for (const file of threadRulesFilesFor(false, true)) {
       const text = template(file);
       for (const banned of [
         'thread handoff',
@@ -461,6 +482,81 @@ describe('the handoff rule follows componentConfig.thread.handoff.successor (jm5
       kind: 'removed',
       what: HANDOFF_PATH,
     });
+  });
+});
+
+/**
+ * home-base-qx61b.2 R4: records.md is installed only where
+ * componentConfig.thread.records is on, under the same rules as handoff.md.
+ */
+describe('the records rule follows componentConfig.thread.records (qx61b.2 R4)', () => {
+  const RECORDS_PATH = '.claude/rules/justin-sdk/records.md';
+
+  test('records off: add writes the shared rules and NOT records.md, and says why', async () => {
+    const root = threadsRepo(true, true, false);
+    const {out} = await captureOutput(() => addThreadRules(root));
+    expect(existsSync(installed(root, 'records.md'))).toBe(false);
+    expect(existsSync(installed(root, 'handoff.md'))).toBe(true);
+    expect(out).toContain(
+      'records.md is not installed here: componentConfig.thread.records is off.',
+    );
+  });
+
+  test('CONTROL: records on, the same add writes records.md', async () => {
+    const root = threadsRepo(true, false, true);
+    await addThreadRules(root);
+    expect(readFileSync(installed(root, 'records.md'), 'utf-8')).toBe(
+      template('records.md'),
+    );
+    expect(existsSync(installed(root, 'handoff.md'))).toBe(false);
+  });
+
+  test('records off, the SDK copy already here: install keeps it, untouched, and names it', async () => {
+    const root = threadsRepo(true, false, true);
+    await addThreadRules(root);
+    const target = installed(root, 'records.md');
+    writeFileSync(
+      join(root, 'justin-sdk.config.json'),
+      JSON.stringify({
+        componentConfig: {thread: {enabled: true, records: false}},
+        components: ['base-setup', 'thread-rules-setup'],
+      }),
+    );
+    const {out, value} = await captureOutput(() =>
+      runInstall({projectRoot: root, sdkRepoUrl: sdkRemote()}),
+    );
+    expect(value).toBe(0);
+    expect(readFileSync(target, 'utf-8')).toBe(template('records.md'));
+    expect(out).toContain(
+      `left in place: ${RECORDS_PATH} — componentConfig.thread.records is off here`,
+    );
+  });
+
+  test('an unreadable records knob writes no records.md, writes the rest, and fails loudly (rule 7)', async () => {
+    const root = threadsRepo(true, true, true);
+    const {out, value} = await captureOutput(() =>
+      writeThreadRules(root, {kind: 'on'}, {kind: 'unknown', reason: 'boom'}),
+    );
+    expect(value).toBe(false);
+    expect(existsSync(installed(root, 'records.md'))).toBe(false);
+    expect(existsSync(installed(root, 'handoff.md'))).toBe(true);
+    expect(out).toContain(
+      `could not read componentConfig.thread.records (boom) — NOT writing ${RECORDS_PATH}`,
+    );
+  });
+
+  test('the records rule names the two commands and the answer-only addition, and is short', () => {
+    const text = template('records.md');
+    // Single quotes: inside double quotes the shell runs backticked text in
+    // an answer as a command (review of 2026-11-28, finding 1).
+    expect(text).toContain("thread reply '<his question, in his words>'");
+    expect(text).toContain("--answer '<the answer>'");
+    expect(text).toContain("thread fyi '<one line>'");
+    expect(text).not.toContain('--answer "');
+    expect(text).toContain('Wrap every value in single quotes');
+    expect(text).toContain('"needs nothing but the answer"');
+    expect(text).toContain('Subagents never run');
+    expect(text.trimEnd().split('\n').length).toBeLessThanOrEqual(30);
   });
 });
 
@@ -499,6 +595,7 @@ describe('remove deletes by identity (AC 1)', () => {
       },
       {kind: 'removed', what: '.claude/rules/justin-sdk/requests.md'},
       {kind: 'removed', what: '.claude/rules/justin-sdk/handoff.md'},
+      {kind: 'removed', what: '.claude/rules/justin-sdk/records.md'},
       // home-base-1rxt0.14: the SDK's own command, byte-identical, goes too.
       {kind: 'removed', what: '.claude/commands/full-report.md'},
     ]);

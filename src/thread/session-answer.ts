@@ -25,6 +25,8 @@
  *   thread answer --ask <Q n | bead id> --relay "<text>"
  *       answers a question of any session in any repo at its source
  *       (home-base-l2ejg.6, D8; question-relay.ts). No session is needed.
+ *       `--dry-run` runs every step and writes nothing; `--json` prints one
+ *       JSON object instead of lines (home-base-qx61b.1). Both need --relay.
  *
  * The answer is the question bead's CLOSE REASON, never a comment (critical
  * rule 3.2). The web answer page is not retargeted in this push (D5).
@@ -48,6 +50,7 @@ import {
   resolveRecordedBeadsDb,
 } from '../beads/br';
 import {outputStyle} from '../cli-style';
+import {writeStdout} from '../write-stdout';
 import {
   ANSWER_PREFIX,
   ASK_LABEL,
@@ -68,7 +71,12 @@ import {
   shortIdText,
 } from './question-ids';
 import {readShownQuestionIds} from './question-ids-read';
-import {relayAnswer, relayedLines, type RelayOutcome} from './question-relay';
+import {
+  relayAnswer,
+  relayedLines,
+  type RelayOutcome,
+  wouldRelayLines,
+} from './question-relay';
 import {readSessionIndex} from './session-index';
 import {
   selectSession,
@@ -87,7 +95,17 @@ export interface SessionAnswerOptions {
   /** `--ask <id>`: answer this one question with `text`, no prompt. */
   ask: string | null;
   cwd?: string;
+  /**
+   * `--dry-run` (home-base-qx61b.1), with `relay` only: run the whole relay,
+   * the fresh read included, and write nothing (question-relay.ts).
+   */
+  dryRun?: boolean;
   env?: EnvLike;
+  /**
+   * `--json` (home-base-qx61b.1), with `relay` only: stdout is one JSON
+   * object (`RelayJson`) and nothing else.
+   */
+  json?: boolean;
   /**
    * `--relay` (home-base-l2ejg.6, D8): answer the `--ask` question wherever it
    * lives, at its source (question-relay.ts). Off, an id this session does
@@ -107,6 +125,79 @@ export interface SessionAnswerOptions {
 /** The close reason an answer is stored as. */
 export function answerReason(text: string): string {
   return `${ANSWER_PREFIX}${text}`;
+}
+
+/**
+ * Why `--dry-run` or `--json` cannot be used as given, or null
+ * (home-base-qx61b.1): both exist only for `--relay`. The CLI checks this
+ * before it routes anywhere, so no other form of the command runs, and the
+ * walk (which writes) is never reached.
+ */
+export function relayFlagsMisuse(flags: {
+  dryRun: boolean;
+  json: boolean;
+  relay: boolean;
+}): null | string {
+  if (flags.relay) return null;
+  if (flags.dryRun) {
+    return '--dry-run needs --relay: only a relay has a dry run (thread answer --ask <id> --relay --dry-run "<answer>"). Nothing was written.';
+  }
+  if (flags.json) {
+    return '--json needs --relay: only a relay prints JSON (thread answer --ask <id> --relay --json "<answer>"). Nothing was written.';
+  }
+  return null;
+}
+
+/**
+ * What `thread answer --relay --json` prints: one object, the same keys every
+ * time (home-base-qx61b.1; the fields the triage app's conductor asked for on
+ * 2026-11-28). Null is "not established", never "none".
+ */
+export interface RelayJson {
+  /** The close reason, exactly as written or as a dry run would write it; null with no answer text. */
+  closeReason: null | string;
+  /** The source database's path. */
+  database: null | string;
+  /** The question bead's id. */
+  questionBead: null | string;
+  /** Why it was refused, the same text the line form prints after `thread answer: `; null when not refused. */
+  reason: null | string;
+  /** True when nothing was written because the relay stopped, or its write failed. */
+  refused: boolean;
+  repo: null | string;
+  /** The bead the question is filed under. */
+  sessionBead: null | string;
+  /** Its `Q<n>`, or null when it has none. */
+  shownId: null | string;
+  title: null | string;
+  /** True only when the close was written. */
+  written: boolean;
+}
+
+/** A refusal's object: what is known so far, the rest null. */
+export function relayRefusalJson(input: {
+  known?: Extract<RelayOutcome, {kind: 'failed' | 'refused'}>['known'];
+  reason: string;
+  text: null | string;
+}): RelayJson {
+  const text = input.text == null ? '' : oneLine(input.text);
+  return {
+    closeReason: text === '' ? null : answerReason(text),
+    database: input.known?.db ?? null,
+    questionBead: input.known?.id ?? null,
+    reason: input.reason,
+    refused: true,
+    repo: input.known?.repo ?? null,
+    sessionBead: input.known?.session ?? null,
+    shownId: input.known?.shortId ?? null,
+    title: input.known?.title ?? null,
+    written: false,
+  };
+}
+
+/** Print one JSON object, and nothing else, on stdout. */
+export async function printRelayJson(json: RelayJson): Promise<void> {
+  await writeStdout(`${JSON.stringify(json)}\n`);
 }
 
 /** The default's text, or why `d` cannot take it. */
@@ -318,6 +409,7 @@ export async function walkQuestions(
 
 export type SessionAnswerOutcome =
   | Extract<RelayOutcome, {kind: 'relayed'}>
+  | Extract<RelayOutcome, {kind: 'wouldRelay'}>
   | {
       id: string;
       kind: 'answeredOne';
@@ -472,10 +564,110 @@ function resolveShortId(input: {
   };
 }
 
+/** The one-shot's id and answer text, or the usage refusal. */
+function oneShotInput(
+  options: Pick<SessionAnswerOptions, 'ask' | 'text'>,
+):
+  | {id: string; kind: 'input'; text: string}
+  | {kind: 'usage'; message: string} {
+  const id = (options.ask ?? '').trim();
+  const text = options.text == null ? '' : oneLine(options.text);
+  if (id === '' || text === '') {
+    return {
+      kind: 'usage',
+      message:
+        'give the question id and the answer: thread answer --ask <id> "<answer>"',
+    };
+  }
+  return {id, kind: 'input', text};
+}
+
+/** `--relay`: the relay's own outcome, or why it did not run. */
+type RelayRun =
+  | {kind: 'disabled'; reason: string}
+  | {kind: 'ran'; outcome: RelayOutcome}
+  | {kind: 'usage'; message: string};
+
+/**
+ * The relay, in the order the one-shot always checked: the knob, then the id
+ * and text, then question-relay.ts. Shared by the line and `--json` forms so
+ * both run, refuse and exit alike.
+ */
+async function runRelay(options: SessionAnswerOptions): Promise<RelayRun> {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const knob = await sessionBeadsKnob(cwd, env);
+  if (!knob.ok) return {kind: 'disabled', reason: knob.reason};
+  const input = oneShotInput(options);
+  if (input.kind === 'usage') return input;
+  return {
+    kind: 'ran',
+    outcome: relayAnswer({
+      ask: input.id,
+      dryRun: options.dryRun === true,
+      env,
+      reason: answerReason(input.text),
+    }),
+  };
+}
+
+/** A relay run as the command's outcome: a refusal prints as before. */
+function sessionOutcomeOfRelay(run: RelayRun): SessionAnswerOutcome {
+  if (run.kind !== 'ran') return run;
+  const {outcome} = run;
+  return outcome.kind === 'relayed' || outcome.kind === 'wouldRelay'
+    ? outcome
+    : {kind: 'failed', reason: outcome.reason};
+}
+
+/** A relay run as the `--json` object. */
+function relayJsonOf(run: RelayRun, text: null | string): RelayJson {
+  if (run.kind === 'disabled') {
+    return relayRefusalJson({reason: run.reason, text});
+  }
+  if (run.kind === 'usage') {
+    return relayRefusalJson({reason: run.message, text});
+  }
+  const {outcome} = run;
+  if (outcome.kind === 'failed' || outcome.kind === 'refused') {
+    return relayRefusalJson({
+      known: outcome.known,
+      reason: outcome.reason,
+      text,
+    });
+  }
+  return {
+    closeReason: outcome.reason,
+    database: outcome.db,
+    questionBead: outcome.id,
+    reason: null,
+    refused: false,
+    repo: outcome.repo,
+    sessionBead: outcome.session?.id ?? null,
+    shownId: outcome.shortId,
+    title: outcome.title,
+    written: outcome.kind === 'relayed',
+  };
+}
+
 /** The whole command, minus printing the outcome. */
 export async function answerSessionQuestions(
   options: SessionAnswerOptions,
 ): Promise<SessionAnswerOutcome> {
+  const misuse = relayFlagsMisuse({
+    dryRun: options.dryRun === true,
+    json: options.json === true,
+    relay: options.relay === true,
+  });
+  if (misuse != null) return {kind: 'usage', message: misuse};
+  // A dry run goes to the relay even without --ask, where it is refused: it
+  // never reaches the walk below, which writes.
+  if (
+    options.relay === true &&
+    (options.ask != null || options.dryRun === true)
+  ) {
+    return sessionOutcomeOfRelay(await runRelay(options));
+  }
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const style = options.style ?? outputStyle(process.stdout);
@@ -484,21 +676,9 @@ export async function answerSessionQuestions(
 
   // ---- one-shot ----
   if (options.ask != null) {
-    const id = options.ask.trim();
-    const text = options.text == null ? '' : oneLine(options.text);
-    if (id === '' || text === '') {
-      return {
-        kind: 'usage',
-        message:
-          'give the question id and the answer: thread answer --ask <id> "<answer>"',
-      };
-    }
-    if (options.relay === true) {
-      const relayed = relayAnswer({ask: id, env, reason: answerReason(text)});
-      return relayed.kind === 'relayed'
-        ? relayed
-        : {kind: 'failed', reason: relayed.reason};
-    }
+    const input = oneShotInput(options);
+    if (input.kind === 'usage') return input;
+    const {id, text} = input;
     let target: {db: string; issue: BrIssue; shortId: null | string};
     const short = parseShortId(id);
     if (short?.kind === 'listPosition') {
@@ -651,6 +831,8 @@ export function describeSessionAnswerOutcome(outcome: SessionAnswerOutcome): {
       };
     case 'relayed':
       return {exitCode: 0, lines: relayedLines(outcome)};
+    case 'wouldRelay':
+      return {exitCode: 0, lines: wouldRelayLines(outcome)};
     case 'walked': {
       const {answered, failures, skipped} = outcome.result;
       const lines = [
@@ -673,10 +855,30 @@ export function describeSessionAnswerOutcome(outcome: SessionAnswerOutcome): {
   }
 }
 
+/**
+ * `thread answer --relay --json` (home-base-qx61b.1): the object, and the
+ * exit code the line form gives for the same outcome.
+ */
+export async function answerRelayJson(
+  options: SessionAnswerOptions,
+): Promise<{exitCode: 0 | 1 | 2; json: RelayJson}> {
+  const run = await runRelay(options);
+  return {
+    exitCode: describeSessionAnswerOutcome(sessionOutcomeOfRelay(run)).exitCode,
+    json: relayJsonOf(run, options.text),
+  };
+}
+
 /** `thread answer` (knob on): answer, print, return the exit code. */
 export async function runSessionAnswer(
   options: SessionAnswerOptions,
 ): Promise<number> {
+  if (options.json === true && options.relay === true) {
+    // home-base-qx61b.1: one JSON object on stdout, nothing else.
+    const {exitCode, json} = await answerRelayJson(options);
+    await printRelayJson(json);
+    return exitCode;
+  }
   const {exitCode, lines} = describeSessionAnswerOutcome(
     await answerSessionQuestions(options),
   );

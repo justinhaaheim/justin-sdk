@@ -364,8 +364,10 @@ function predecessorSessionId(
 /**
  * What the predecessor shows, from the query that decides it. Each entry of
  * `problems` is something that could not be read, so it may hide more.
+ * Exported for the records no-change test (home-base-qx61b.2 R1), which
+ * checks that a light record is in neither carry list.
  */
-function predecessorWork(input: {
+export function predecessorWork(input: {
   env: EnvLike;
   oldBeadId: string;
   oldDb: string;

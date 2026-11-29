@@ -54,7 +54,7 @@ Subagents (players, explorers, any agent dispatched by another session) never ru
 ## Asking
 
 ```
-bun run justin-sdk thread ask "<one-line question>" --priority <0-4> [--header "<≤12 chars>"] [--context "<text>"]… [--option "Label: why"]… [--recommend <a|b|…>] [--default "<what you do if he never answers>"] [--to <request or bead id>] [--approve | --do]
+bun run justin-sdk thread ask "<one-line question>" --priority <0-4> [--header "<≤12 chars>"] [--context "<text>"]… [--option "Label: why"]… [--recommend <a|b|…>] [--default "<what you do if he never answers>"] [--timeout <N>h|<N>d] [--to <request or bead id>] [--approve | --do]
 ```
 
 - **Before you ask him to start, build or decide work on a bead, run `bun run justin-sdk thread holders <bead id>`** (sandbox off when the bead is in another repo). It names every session that already holds the bead and how far each got. If another session holds it, tell him that instead of asking. Run it again before you restate an older question: on 2026-11-08 a question asked him to start a session for a fix that had been merged five days earlier.
@@ -62,6 +62,7 @@ bun run justin-sdk thread ask "<one-line question>" --priority <0-4> [--header "
 - `--approve` makes it a yes/no. `--do` marks something he has to do himself, such as testing on a device.
 - Add `--risky-default` when the default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: no tool then restarts the session on that default. A P0 refuses it, since a P0 has no default.
 - A P0 takes no `--default`. P1–P3 require one. A P4 needs none.
+- A P2 or P3 question with a default gets a 24-hour timer, or the one you set with `--timeout <N>h` or `--timeout <N>d` (1 hour to 90 days). When it runs out unanswered, a restart of the session may act on the default; set it longer when he needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers. `--do` and `--risky-default` questions get no timer either, and a P0, P1, P4, `--do` or `--risky-default` question refuses `--timeout`.
 - An incomplete ask is refused with exit 2 and a one-line reason. Fix it and run it again.
 - Put every command, path and flag in backticks. Give each step its own `--context`, starting `Step N:`, never `N.`: several numbered steps in one context run together when he reads them.
 

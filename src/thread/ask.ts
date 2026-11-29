@@ -6,7 +6,7 @@
  *   thread ask "<one-line question>" --priority <0-4> [--header "<≤12>"]
  *       [--context "<text>"]… [--option "<Label>: <why>"]… [--recommend <a|b|…>]
  *       [--default "<what I do if he never answers>"] [--to <bead id>]
- *       [--do | --approve]
+ *       [--do | --approve] [--timeout <N>h|<N>d]
  *
  * Creates ONE `question` bead (priority = the ask's, labels `ask` +
  * `sid:<session id>`) in the beads DB that holds the session bead, as a CHILD
@@ -46,6 +46,7 @@ import {outputStyle} from '../cli-style';
 import {
   ASK_LABEL,
   DEFAULT_JUDGED_LABEL,
+  DEFAULT_TIMEOUT_HOURS,
   HEADER_MAX,
   oneLine,
   optionIndex,
@@ -53,10 +54,18 @@ import {
   P0_NO_DEFAULT,
   P4_NO_DEFAULT,
   parseOptionFlag,
+  parseTimeoutFlag,
+  priorityHasTimer,
   QUESTION_BEAD_TYPE,
   QUESTION_MAX,
   renderAskDescription,
   RISKY_DEFAULT_LABEL,
+  RUN_APPROVAL_LABEL,
+  RUN_MAX,
+  runCommandProblem,
+  TIMEOUT_MAX_HOURS,
+  TIMEOUT_MIN_HOURS,
+  timeoutLabel,
 } from './ask-format';
 import {priorityBadge, renderAsk} from './ask-render';
 import {nextQuestionIdLabel} from './question-id-assign';
@@ -88,6 +97,22 @@ export interface AskInput {
    * Absent is false.
    */
   riskyDefault?: boolean;
+  /**
+   * home-base-vy95a.17.1 D2: `--run '<command>'`, the one exact command this
+   * approval is for, as typed (never trimmed or collapsed). Absent or null:
+   * no `--run`. Given more than once: `runRepeated`.
+   */
+  run?: null | string;
+  /** `--run` was given more than once: refused, nothing filed. */
+  runRepeated?: boolean;
+  /**
+   * home-base-nt6em.5.3 T2: `--timeout <N>h|<N>d` as typed. Absent or null:
+   * no flag, so a question that gets a timer gets `DEFAULT_TIMEOUT_HOURS`.
+   * Given more than once: `timeoutRepeated`.
+   */
+  timeout?: null | string;
+  /** `--timeout` was given more than once: refused, nothing filed. */
+  timeoutRepeated?: boolean;
 }
 
 export type AskValidation =
@@ -97,8 +122,94 @@ export type AskValidation =
       priority: number;
       question: string;
       riskyDefault: boolean;
+      /** True only when `timeoutHours` came from `--timeout`. */
+      timeoutFromFlag: boolean;
+      /**
+       * T2: the question's timer in hours, written as its `timeout:` label:
+       * `--timeout`'s hours, else `DEFAULT_TIMEOUT_HOURS`. Null when the
+       * question gets no timer (not a P2 or P3, no text default, `--do`, or
+       * `--risky-default`).
+       */
+      timeoutHours: number | null;
     }
   | {ok: false; reason: string};
+
+/**
+ * home-base-nt6em.5.3 T2 (with Justin's change of 2026-11-28: one 24-hour
+ * delay, and no timer on a P1): a question gets a timer when ALL hold: a P2
+ * or P3, a text default, not `--do`, not `--risky-default`. That is the set a
+ * restart may act on. `--timeout` anywhere else is refused, in one line that
+ * says what to change. Pure.
+ */
+function resolveTimer(input: {
+  askDefault: AskDefault;
+  form: AskForm;
+  priority: number;
+  riskyDefault: boolean;
+  timeout: null | string;
+  timeoutRepeated: boolean;
+}):
+  | {fromFlag: boolean; hours: number | null; ok: true}
+  | {ok: false; reason: string} {
+  const refuse = (reason: string) => ({ok: false as const, reason});
+  if (input.timeoutRepeated) {
+    return refuse('--timeout was given more than once; give one');
+  }
+  const {priority, timeout} = input;
+  let flagHours: null | number = null;
+  if (timeout != null) {
+    if (priority === 0) {
+      return refuse(
+        '--timeout is refused on a P0: a P0 has no default, so its session waits for Justin and no timer runs out. Drop --timeout',
+      );
+    }
+    if (priority === 1) {
+      return refuse(
+        '--timeout is refused on a P1: a P1 waits for Justin to answer, and no timer resumes its session. Drop --timeout, or use P2 or P3 if the session may go ahead on the default',
+      );
+    }
+    if (priority === 4) {
+      return refuse(
+        '--timeout is refused on a P4: a P4 is FYI, and no session waits on it. Drop --timeout, or use P2 or P3 if a session should act on its default',
+      );
+    }
+    if (input.form === 'do') {
+      return refuse(
+        '--timeout is refused with --do: a step Justin has to do has no default a session can take. Drop --timeout',
+      );
+    }
+    if (input.riskyDefault) {
+      return refuse(
+        '--timeout is refused with --risky-default: no tool restarts a session on a risky default, so its timer would never run out. Drop one of them',
+      );
+    }
+    const parsed = parseTimeoutFlag(timeout);
+    if (!parsed.ok) {
+      return refuse(
+        `--timeout is refused: ${parsed.reason}. Give <N>h or <N>d from ${TIMEOUT_MIN_HOURS}h to 90d (${TIMEOUT_MAX_HOURS}h), such as 48h or 3d`,
+      );
+    }
+    flagHours = parsed.hours;
+  }
+  const getsTimer =
+    priorityHasTimer(priority) &&
+    input.askDefault.kind === 'text' &&
+    input.form !== 'do' &&
+    !input.riskyDefault;
+  if (!getsTimer) {
+    // The refusals above leave no such case; if one appears, the flag is
+    // refused rather than dropped without a word.
+    if (flagHours != null) {
+      return refuse(
+        '--timeout is refused: this question gets no timer. Drop --timeout',
+      );
+    }
+    return {fromFlag: false, hours: null, ok: true};
+  }
+  return flagHours == null
+    ? {fromFlag: false, hours: DEFAULT_TIMEOUT_HOURS, ok: true}
+    : {fromFlag: true, hours: flagHours, ok: true};
+}
 
 /**
  * The ask, checked. Every refusal is ONE line saying what to change (design
@@ -177,6 +288,26 @@ export function validateAsk(input: AskInput): AskValidation {
     return refuse('--do and --approve are two different forms; give one');
   }
 
+  // home-base-vy95a.17.1 D2: one exact command, approve only, and a command
+  // that appears literally inside single quotes on a command line.
+  if (input.runRepeated === true) {
+    return refuse('--run was given more than once; give one command');
+  }
+  const run = input.run ?? null;
+  if (run != null) {
+    if (!input.approve) {
+      return refuse(
+        '--run needs --approve: it asks Justin to approve one exact command',
+      );
+    }
+    const problem = runCommandProblem(run);
+    if (problem != null) {
+      return refuse(
+        `--run is refused: ${problem}. The command must fit inside single quotes on one line, at most ${RUN_MAX} characters, with no newline, single quote, backslash or backtick`,
+      );
+    }
+  }
+
   const defaultText = input.default == null ? '' : oneLine(input.default);
   let askDefault: AskDefault;
   if (priority === 0) {
@@ -213,6 +344,16 @@ export function validateAsk(input: AskInput): AskValidation {
   else if (options.length > 0) form = 'pick';
   else form = 'answer';
 
+  const timer = resolveTimer({
+    askDefault,
+    form,
+    priority,
+    riskyDefault,
+    timeout: input.timeout ?? null,
+    timeoutRepeated: input.timeoutRepeated === true,
+  });
+  if (!timer.ok) return refuse(timer.reason);
+
   return {
     fields: {
       context: input.context.map(oneLine).filter((line) => line !== ''),
@@ -221,11 +362,14 @@ export function validateAsk(input: AskInput): AskValidation {
       header: headerText === '' ? null : headerText,
       options,
       recommended,
+      ...(run == null ? {} : {run}),
     },
     ok: true,
     priority,
     question,
     riskyDefault,
+    timeoutFromFlag: timer.fromFlag,
+    timeoutHours: timer.hours,
   };
 }
 
@@ -290,6 +434,13 @@ export type ThreadAskOutcome =
       shortId: null | string;
       /** What the report shows in its brackets (home-base-sg9q9.11 F4). */
       shownAs: AskShownAs;
+      /**
+       * home-base-nt6em.5.3 T2: the timer written as its `timeout:` label, or
+       * null when it got none. `fileAsk` always sets it; it is optional only
+       * so an outcome built by hand without it (a test fixture) still reads
+       * as "no timer".
+       */
+      timer?: {fromFlag: boolean; hours: number} | null;
       /** Why it is not linked to a request, in words; null when it is. */
       unlinkedWhy: string | null;
     }
@@ -345,6 +496,19 @@ export async function fileAsk(
   }
   const valid = validateAsk(options);
   if (!valid.ok) return {kind: 'invalid', reason: valid.reason};
+  // home-base-vy95a.17.3 criterion 3: an approval for one command is filed
+  // only where the experimental runner is switched on, so nothing invites
+  // its use while it is off.
+  if (valid.fields.run != null) {
+    const {resolveThreadConfig} = await import('./config');
+    if (!resolveThreadConfig({cwd, env}).runApproved.enabled) {
+      return {
+        kind: 'invalid',
+        reason:
+          '--run is refused: the experimental thread run-approved feature is off here (componentConfig.thread.runApproved.enabled is not true in the user config). Ask without --run',
+      };
+    }
+  }
 
   const session = sessionIdFrom(options.sessionId, env);
   if (!session.ok) return {kind: 'noSession', reason: session.reason};
@@ -457,6 +621,11 @@ export async function fileAsk(
   const labels = [ASK_LABEL, sidLabel(session.id)];
   if (valid.fields.default.kind === 'text') labels.push(DEFAULT_JUDGED_LABEL);
   if (valid.riskyDefault) labels.push(RISKY_DEFAULT_LABEL);
+  // home-base-nt6em.5.3 T1: the resolved timer, written whether or not
+  // --timeout was given, so a later change to the default never moves this
+  // question's deadline.
+  if (valid.timeoutHours != null) labels.push(timeoutLabel(valid.timeoutHours));
+  if (valid.fields.run != null) labels.push(RUN_APPROVAL_LABEL);
   if (request != null) {
     const link = toLabelFor(request.id);
     if (link.ok) {
@@ -519,8 +688,41 @@ export async function fileAsk(
             read: options.readShownIds ?? readShownQuestionIds,
             session: resolution,
           }),
+    timer:
+      valid.timeoutHours == null
+        ? null
+        : {fromFlag: valid.timeoutFromFlag, hours: valid.timeoutHours},
     unlinkedWhy,
   };
+}
+
+/**
+ * home-base-nt6em.5.3 T9: the timer, in the asking session's own output and
+ * nowhere in Part 1, worded with "may": nothing starts a session today. A P1
+ * gets a line that says it has no timer; any other question with no timer
+ * gets nothing.
+ */
+function askTimerLines(
+  outcome: Extract<ThreadAskOutcome, {kind: 'filed'}>,
+): string[] {
+  const {timer} = outcome;
+  // A P1 says so: P0 and P1 are blocking, so no timer resumes its session.
+  if (timer == null && outcome.priority === 1) {
+    return [
+      '',
+      '⏱️ No timer: this is a P1, so its session is not restarted until Justin answers.',
+    ];
+  }
+  if (timer == null) return [];
+  const how = timer.fromFlag
+    ? 'set with --timeout'
+    : `the default for a P${outcome.priority}`;
+  // A blank line first, so the line before "Justin will see:" stays the
+  // first line or its id warning, followed by a blank, as before.
+  return [
+    '',
+    `⏱️ Timer: ${timer.hours} hours, ${how}. If it runs out with no answer, a restart of this session may act on the default.`,
+  ];
 }
 
 /** The text in the brackets of the question's line, as the report shows it. */
@@ -584,6 +786,7 @@ export function describeAskOutcome(
         lines: [
           `ask ${outcome.id} · ${outcome.shownAs.kind === 'short' ? `${outcome.shownAs.text} · ` : ''}${priorityBadge(outcome.priority)} · filed under ${outcome.parent} (${askLinkWords(outcome)})`,
           ...askIdWarning(outcome),
+          ...askTimerLines(outcome),
           '',
           'Justin will see:',
           '',

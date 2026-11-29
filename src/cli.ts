@@ -31,7 +31,8 @@
  *
  * `thread brake` (the spend quota's PreToolUse brake, every tool) answers here
  * too: exactly `thread brake`, nothing after it. So does `file-audit hook`
- * (the file-access audit log, every tool, home-base-n1qy7.15.1).
+ * (the file-access audit log, every tool, home-base-n1qy7.15.1), and so does
+ * `quiet hook` (quiet mode's session notice, home-base-9uobg.2).
  *
  * Every other argv — `thread nudge --help` and `hook --help` included — goes to
  * cli-main.ts untouched, so help still prints help and does nothing else.
@@ -91,6 +92,12 @@ if (hookEvent != null) {
   // command tree. `file-audit hook --help` goes to cli-main.
   const {runFileAuditHook} = await import('./file-audit/hook');
   process.exit(runFileAuditHook());
+} else if (argv[0] === 'quiet' && argv[1] === 'hook' && argv.length === 2) {
+  // Quiet mode's session notice (home-base-9uobg D17) runs on every prompt
+  // and tool batch in every enrolled repo: exactly `quiet hook` loads only
+  // quiet/hook.ts and the state reader. `quiet hook --help` goes to cli-main.
+  const {runQuietHook} = await import('./quiet/hook');
+  process.exit(await runQuietHook());
 } else if (argv[0] === 'thread' && argv[1] === 'brake' && argv.length === 2) {
   // The quota brake runs on EVERY tool call where the quota is on (home-base-
   // ys9t7.5 D6): its cached path must not load the command tree.

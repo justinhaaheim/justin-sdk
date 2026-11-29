@@ -24,6 +24,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
 import {
+  QUIET_HOOK_COMMAND,
   REPO_STATE_HOOK_COMMAND,
   SESSION_START_HOOK_COMMAND,
   stepClaudeSettings,
@@ -171,9 +172,12 @@ describe('the UserPromptSubmit repo-state hook base-setup writes', () => {
       const settings = JSON.parse(readFileSync(path, 'utf-8')) as {
         hooks: Record<string, unknown[]>;
       };
+      // No config file means per-handler entries; quiet mode's session hook
+      // (home-base-9uobg.2) is base-setup's too.
       expect(commandsOf(settings.hooks.UserPromptSubmit ?? [])).toEqual([
         [TIME_CHECK],
         [REPO_STATE_HOOK_COMMAND],
+        [QUIET_HOOK_COMMAND],
       ]);
       expect(commandsOf(settings.hooks.SessionStart ?? [])).toEqual([
         [SESSION_START_HOOK_COMMAND],

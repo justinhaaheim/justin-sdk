@@ -164,6 +164,13 @@ export const SPAWNED_BY_SESSION_ENV = 'JUSTIN_SDK_SPAWNED_BY_SESSION';
  */
 export const CONTINUES_ENV = 'JUSTIN_SDK_CONTINUES';
 /**
+ * home-base-9fp8c.2: `thread spawn` reserves a first session's chain name in
+ * the registry before launch (chain-names.ts reserveChainName) and types
+ * JUSTIN_SDK_CHAIN_NAME_RESERVATION=<id> before `claude`, so the session's
+ * capture claims that name for its bead (healChainName in session-handoff.ts).
+ */
+export const CHAIN_NAME_RESERVATION_ENV = 'JUSTIN_SDK_CHAIN_NAME_RESERVATION';
+/**
  * Put on a session that handed off with componentConfig.thread.handoff.autoPickup
  * on. The inbox names a missing pickup only on these, so a session that handed
  * off before the knob existed is not reported as not picked up.

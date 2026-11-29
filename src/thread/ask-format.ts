@@ -23,6 +23,11 @@
  *
  * - `Form:` is always first: pick | approve | answer | do.
  * - `Header:` is optional (AskUserQuestion's short chip, ≤ 12 characters).
+ * - `Run: <command>` is optional and only follows `Form: approve`
+ *   (home-base-vy95a.17.1 D2): the one exact command the question asks him to
+ *   approve, for `thread run-approved`. It sits after `Header:` (or after
+ *   `Form:` when there is no header), and its command passes
+ *   `runCommandProblem`, so it is one line that `oneLine` leaves unchanged.
  * - `Context:` and `Options:` are optional blocks. Options are lettered from
  *   `a` in order, there are none or at least two, and at most one carries
  *   `(Recommended) `. An option is `<Label>` or `<Label>: <why>`, split on the
@@ -40,6 +45,16 @@
  * CONTRACT later dispatches rely on: `parseAsk(description)` →
  * `{ok: true, ask} | {ok: false, raw, reason}`, and the close-reason prefixes
  * below (`answer:`, `done: Justin`, `archived:`), and the label `archived`.
+ *
+ * Other labels on a question, each spelled only by a constant below and never
+ * in the description, so the grammar above stays fixed and an older SDK still
+ * parses every question: `default-judged`, `risky-default`, `run-approval`,
+ * `run-used`, and `timeout:<N>h`, the timer on an optional question
+ * (home-base-nt6em.5.3 T1): N whole hours, 1 to 2160, counted from the bead's
+ * created time. `thread ask` writes it on every question that gets a timer, so
+ * a later change to the defaults never moves an old question's deadline.
+ * `readTimeout` reads it back, and a malformed one is `invalid`, never the
+ * default (T3).
  */
 
 export const ASK_LABEL = 'ask';
@@ -63,12 +78,196 @@ export const RISKY_DEFAULT_LABEL = 'risky-default';
  */
 export const DEFAULT_JUDGED_LABEL = 'default-judged';
 
+/**
+ * home-base-vy95a.17.1 D2: `thread ask --approve --run '<command>'` labels
+ * the question this way. Its description holds the `Run:` line.
+ */
+export const RUN_APPROVAL_LABEL = 'run-approval';
+
+/**
+ * home-base-vy95a.17.1 D3 check 5: `thread run-approved` puts this label on
+ * the question before it runs the command, and refuses a question that
+ * carries it. A session can remove a label, so it is a one-shot mark against
+ * mistakes, not a boundary (D4).
+ */
+export const RUN_USED_LABEL = 'run-used';
+
+/** D2: the longest command `--run` takes. */
+export const RUN_MAX = 500;
+
+/**
+ * home-base-nt6em.5.3 T1: the timer on an optional question is the label
+ * `timeout:<N>h`. Only this module spells it: `thread ask` writes it, and
+ * home-base's `session-restart` reads it with `readTimeout`.
+ */
+export const TIMEOUT_LABEL_PREFIX = 'timeout:';
+/** T1: the shortest timer, in hours. */
+export const TIMEOUT_MIN_HOURS = 1;
+/** T1: the longest timer, in hours (90 days). */
+export const TIMEOUT_MAX_HOURS = 2160;
+/**
+ * T1, as Justin set it on 2026-11-28: the timer a P2 or P3 question gets when
+ * `--timeout` is not given, one delay for every priority that has one ("let's
+ * just use the same delay for every non-blocking question for right now: 24
+ * hours"). A P1 gets no timer: P0 and P1 are blocking, so a P1's session waits
+ * for his answer. A constant, not a config key (anti-decision for now).
+ */
+export const DEFAULT_TIMEOUT_HOURS = 24;
+
+/** T2: the priorities whose questions get a timer, P2 and P3. */
+export function priorityHasTimer(priority: number | null): boolean {
+  return priority === 2 || priority === 3;
+}
+
+const HOURS_PER_DAY = 24;
+const MS_PER_HOUR = 3_600_000;
+
+/** What `parseTimeoutFlag` makes of one `--timeout` value. */
+export type TimeoutFlag =
+  | {hours: number; ok: true}
+  | {ok: false; reason: string};
+
+/**
+ * T2: one `--timeout` value as typed: `<N>h` or `<N>d`, N a whole number, the
+ * result 1 to 2160 hours. Nothing is trimmed, so `48 h` is refused like `48`,
+ * `1.5d` and `2w`. The reason is one clause, for the caller to wrap. Pure.
+ */
+export function parseTimeoutFlag(raw: string): TimeoutFlag {
+  if (raw === '') return {ok: false, reason: 'the value is empty'};
+  const match = /^([0-9]+)([dh])$/.exec(raw);
+  if (match == null) {
+    return {
+      ok: false,
+      reason: `${JSON.stringify(raw)} is not <N>h or <N>d with N a whole number`,
+    };
+  }
+  const count = Number(match[1]);
+  const hours = match[2] === 'd' ? count * HOURS_PER_DAY : count;
+  if (hours < TIMEOUT_MIN_HOURS || hours > TIMEOUT_MAX_HOURS) {
+    return {
+      ok: false,
+      reason: `${raw} is ${hours} hours, and a timer is ${TIMEOUT_MIN_HOURS} to ${TIMEOUT_MAX_HOURS} hours (90 days)`,
+    };
+  }
+  return {hours, ok: true};
+}
+
+/**
+ * T1: the label for a timer of `hours`, always in hours (`3d` is written
+ * `timeout:72h`). Throws on hours that `parseTimeoutFlag` would not give:
+ * that is a bug in the caller, and a label nothing can read must never be
+ * written.
+ */
+export function timeoutLabel(hours: number): string {
+  if (
+    !Number.isInteger(hours) ||
+    hours < TIMEOUT_MIN_HOURS ||
+    hours > TIMEOUT_MAX_HOURS
+  ) {
+    throw new Error(
+      `timeoutLabel: ${hours} is not a whole number of hours from ${TIMEOUT_MIN_HOURS} to ${TIMEOUT_MAX_HOURS}`,
+    );
+  }
+  return `${TIMEOUT_LABEL_PREFIX}${hours}h`;
+}
+
+/**
+ * T3: a question's timer, read from its labels.
+ * - `label`: one well-formed `timeout:<N>h` label.
+ * - `priorityDefault`: no `timeout:` label and a P2 or P3, so the question
+ *   was filed before `thread ask` wrote the label; it gets
+ *   `DEFAULT_TIMEOUT_HOURS`.
+ * - `none`: no `timeout:` label and any other priority (P0, P1, P4, unknown).
+ * - `invalid`: two or more `timeout:` labels, or one that is not exactly
+ *   `timeout:<N>h` with N in range. Never the default (critical rule 7): a
+ *   reader keeps the session out and prints the reason.
+ *
+ * A `timeout:` label is read and checked at any priority, P1 included: what a
+ * timer on a P1 means is the reader's decision, not this module's.
+ */
+export type QuestionTimeout =
+  | {hours: number; kind: 'label'}
+  | {hours: number; kind: 'priorityDefault'}
+  | {kind: 'invalid'; reason: string}
+  | {kind: 'none'};
+
+/** T3: read the timer from a question's labels and priority. Pure. */
+export function readTimeout(
+  labels: readonly string[],
+  priority: number | null,
+): QuestionTimeout {
+  const timers = labels.filter((label) =>
+    label.startsWith(TIMEOUT_LABEL_PREFIX),
+  );
+  if (timers.length > 1) {
+    return {
+      kind: 'invalid',
+      reason: `the question carries ${timers.length} timeout labels (${timers.join(', ')}); it may carry one`,
+    };
+  }
+  const [label] = timers;
+  if (label == null) {
+    return priorityHasTimer(priority)
+      ? {hours: DEFAULT_TIMEOUT_HOURS, kind: 'priorityDefault'}
+      : {kind: 'none'};
+  }
+  const match = /^([0-9]+)h$/.exec(label.slice(TIMEOUT_LABEL_PREFIX.length));
+  const hours = match == null ? null : Number(match[1]);
+  // The exact spelling `timeoutLabel` writes, so `timeout:048h` is refused.
+  if (
+    hours == null ||
+    hours < TIMEOUT_MIN_HOURS ||
+    hours > TIMEOUT_MAX_HOURS ||
+    label !== timeoutLabel(hours)
+  ) {
+    return {
+      kind: 'invalid',
+      reason: `the label ${label} is not ${TIMEOUT_LABEL_PREFIX}<N>h with N a whole number of hours from ${TIMEOUT_MIN_HOURS} to ${TIMEOUT_MAX_HOURS}`,
+    };
+  }
+  return {hours, kind: 'label'};
+}
+
+/**
+ * T1: when a timer of `hours` runs out: the question's created time plus
+ * `hours`. Null when the created time is null or is not an ISO 8601 date and
+ * time with a zone (`2026-11-28T13:24:43.293939Z`, as br writes it): a time
+ * that `Date.parse` would read in the local zone, or guess at, is not a
+ * deadline. Fractions are cut to milliseconds first, as `parseInstant` in
+ * answer-store.ts does (that module imports this one, so it cannot be used
+ * here). Pure.
+ */
+export function timeoutDeadline(
+  createdAt: string | null,
+  hours: number,
+): Date | null {
+  if (createdAt == null) return null;
+  const iso =
+    /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+  if (!iso.test(createdAt)) return null;
+  const ms = Date.parse(createdAt.replace(/(\.[0-9]{3})[0-9]+/, '$1'));
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms + hours * MS_PER_HOUR);
+}
+
 /** Close reasons — the v4 answer store is the bead's close reason, never a comment (critical rule 3.2). */
 export const ANSWER_PREFIX = 'answer: ';
 export const DEFAULT_TAKEN_PREFIX = 'default taken — ';
 export const DONE_PREFIX = 'done: Justin';
 export const ARCHIVED_PREFIX = 'archived: ';
 export const ARCHIVED_LABEL = 'archived';
+
+/**
+ * home-base-qx61b.2 R1: the light records `thread fyi` and `thread reply` file,
+ * one label each beside the session's `sid:` label. Spelled only here, so the
+ * triage app imports them and nothing else spells them. A record is a bead of
+ * RECORD_BEAD_TYPE with NO parent: session-tree.ts reads every child of the
+ * session bead that is not a question as a request.
+ */
+export const FYI_LABEL = 'fyi';
+export const REPLY_LABEL = 'reply';
+/** R1: a record is information, not work. */
+export const RECORD_BEAD_TYPE = 'docs';
 
 /** The question is the bead title; detail goes in `--context` (design item 1). */
 export const QUESTION_MAX = 200;
@@ -107,6 +306,12 @@ export interface AskFields {
   options: AskOption[];
   /** Index into `options` of the recommended one, or null. */
   recommended: number | null;
+  /**
+   * home-base-vy95a.17.1 D2: the `Run:` line, the one exact command to
+   * approve. Absent (not null) when the question has none, so every older
+   * question's fields read exactly as before.
+   */
+  run?: string;
 }
 
 export type ParsedAsk =
@@ -116,6 +321,28 @@ export type ParsedAsk =
 /** Whitespace collapsed: every grammar value is one line. */
 export function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * home-base-vy95a.17.1 D2: why `command` cannot be a `--run` command, or null
+ * when it can. It must appear literally inside single quotes on a command
+ * line, so it holds no newline, single quote, backslash or backtick, and it
+ * must survive the description grammar unchanged, so `oneLine` must leave it
+ * as it is (no leading or trailing space, no run of spaces, no tab). Pure.
+ */
+export function runCommandProblem(command: string): null | string {
+  if (command === '') return 'the command is empty';
+  if (command.length > RUN_MAX) {
+    return `the command is ${command.length} characters; the limit is ${RUN_MAX}`;
+  }
+  if (/[\n\r]/.test(command)) return 'the command holds a newline';
+  if (command.includes("'")) return 'the command holds a single quote';
+  if (command.includes('\\')) return 'the command holds a backslash';
+  if (command.includes('`')) return 'the command holds a backtick';
+  if (oneLine(command) !== command) {
+    return 'the command holds a tab, a run of spaces, or a leading or trailing space';
+  }
+  return null;
 }
 
 /** The letter of option `index`: a, b, c, … */
@@ -160,6 +387,7 @@ export function renderAskDescription(ask: AskFields): string {
   const blocks: string[] = [];
   const head = [`Form: ${ask.form}`];
   if (ask.header != null) head.push(`Header: ${ask.header}`);
+  if (ask.run != null) head.push(`Run: ${ask.run}`);
   blocks.push(head.join('\n'));
   if (ask.context.length > 0) {
     blocks.push(
@@ -229,6 +457,20 @@ export function parseAsk(description: string | null): ParsedAsk {
     cursor += 1;
   }
 
+  // home-base-vy95a.17.1 D2: the optional `Run:` line, approve only, and a
+  // command that `--run` would have taken (strict, like every other key).
+  let run: null | string = null;
+  const runText = valueOf(next() ?? '', 'Run');
+  if (runText != null) {
+    if (formText !== 'approve') {
+      return fail(`a "Run:" line needs "Form: approve", not ${formText}`);
+    }
+    const problem = runCommandProblem(runText);
+    if (problem != null) return fail(`the "Run:" line is refused: ${problem}`);
+    run = runText;
+    cursor += 1;
+  }
+
   const context: string[] = [];
   if (next() === 'Context:') {
     cursor += 1;
@@ -295,6 +537,7 @@ export function parseAsk(description: string | null): ParsedAsk {
       header,
       options,
       recommended,
+      ...(run == null ? {} : {run}),
     },
     ok: true,
   };
