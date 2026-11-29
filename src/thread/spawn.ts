@@ -973,7 +973,9 @@ export async function spawnSession(
   }
   fields.splice(1, 0, {label: 'Workspace id', value: ref});
   // home-base-ys9t7.9.1 B3: the name is the tool's, so the new session's
-  // first naming sync replaces it instead of keeping it as Justin's.
+  // first naming sync replaces it instead of keeping it as Justin's. It waits
+  // up to 5 s for cmux to list the new ref (home-base-9fp8c.7), on the same
+  // injected sleep as the screen check.
   const recorded = await recordNewWorkspace({
     beadId: null,
     env,
@@ -983,6 +985,7 @@ export async function spawnSession(
     run,
     sessionId: null,
     setBy: 'spawn',
+    sleep: deps.sleep,
   });
   fields.push({
     label: 'Name record',

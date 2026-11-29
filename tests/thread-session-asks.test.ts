@@ -1957,6 +1957,48 @@ describe('the CLI', () => {
     });
   }
 
+  // home-base-qx61b.2.3 F8: a one-value flag given twice reached .trim() as
+  // an array and threw. Now: exit 2, one line, nothing filed.
+  const repeatedRefusals: [string, string[], string][] = [
+    [
+      '--priority',
+      ['Go on?', '-p', '2', '-p', '3', '--default', 'I go on'],
+      'thread ask: refused — --priority was given more than once; give it once',
+    ],
+    [
+      '--to',
+      ['Go on?', '-p', '4', '--to', 't-1', '--to', 't-2'],
+      'thread ask: refused — --to was given more than once; give it once',
+    ],
+    [
+      '--default and --header',
+      [
+        'Go on?',
+        '-p',
+        '2',
+        '--default',
+        'a',
+        '--default',
+        'b',
+        '--header',
+        'x',
+        '--header',
+        'y',
+      ],
+      'thread ask: refused — --header, --default were each given more than once; give each once',
+    ],
+  ];
+  for (const [name, args, line] of repeatedRefusals) {
+    test(`[F8] the CLI refuses ${name} given twice: exit 2, one line, nothing filed`, () => {
+      const w = world();
+      const run = cli(w, ['ask', ...args]);
+      expect(run.code).toBe(2);
+      expect(run.err.trim()).toBe(line);
+      expect(run.out).toBe('');
+      expect(questions(w)).toHaveLength(0);
+    });
+  }
+
   test('[timer] the CLI files a P2 with --timeout 3d as timeout:72h', () => {
     const w = world();
     const run = cli(w, [

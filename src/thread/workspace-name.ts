@@ -1075,10 +1075,22 @@ export type NewWorkspaceRecordOutcome =
   | {kind: 'recorded'; workspaceId: string};
 
 /**
+ * home-base-9fp8c.7: the words a failed record adds about the waits, or ''
+ * when the tree was read once (the threads TUI, which does not wait).
+ */
+function waitedWords(waitedMs: number): string {
+  return waitedMs > 0
+    ? ` (still not listed after waiting ${waitedMs / 1000} s)`
+    : '';
+}
+
+/**
  * After a successful `new-workspace --name`: the new workspace's uuid (from
  * the payload, else from `tree`, the tree read after it, which the caller
  * reads only when the payload is not a uuid) and the record line. A failure
  * is returned to be said, never thrown: the workspace exists either way.
+ * `waitedMs` is how long recordNewWorkspace waited for the tree to list the
+ * ref (home-base-9fp8c.7); a failure names it.
  */
 export function recordNewWorkspaceFrom(
   input: SdkNamedWorkspace & {
@@ -1088,12 +1100,14 @@ export function recordNewWorkspaceFrom(
     payload: string;
     replacedName?: string | null;
     tree: CmuxTreeRead | null;
+    waitedMs?: number;
   },
 ): NewWorkspaceRecordOutcome {
+  const waited = waitedWords(input.waitedMs ?? 0);
   if (input.tree?.kind === 'unreadable') {
     return {
       kind: 'failed',
-      reason: `the new workspace ${input.payload} could not be found: ${input.tree.reason}`,
+      reason: `the new workspace ${input.payload} could not be found${waited}: ${input.tree.reason}`,
     };
   }
   const workspaceId = newWorkspaceUuid(
@@ -1103,7 +1117,7 @@ export function recordNewWorkspaceFrom(
   if (workspaceId == null) {
     return {
       kind: 'failed',
-      reason: `cmux reported the new workspace as ${input.payload}, which no open workspace has as its ref`,
+      reason: `cmux reported the new workspace as ${input.payload}, which no open workspace has as its ref${waited}`,
     };
   }
   const appended = recordSdkWorkspaceName({...input, workspaceId});
@@ -1117,7 +1131,17 @@ export function payloadIsUuid(payload: string): boolean {
   return UUID_SHAPE.test(payload);
 }
 
-/** recordNewWorkspaceFrom, reading the tree through `run` when needed. */
+/**
+ * recordNewWorkspaceFrom, reading the tree through `run` when needed.
+ *
+ * home-base-9fp8c.7: on 2026-11-28 a spawn got `OK workspace:1000000113`, its
+ * tree read listed no such ref, and about five minutes later the tree listed
+ * it. Inferred, not verified: cmux lists a new workspace a moment after
+ * `new-workspace` answers. So a tree that READ but lacks the ref is read
+ * again after each of READBACK_DELAYS_MS (5 s in all), as the rename readback
+ * does. An unreadable tree is not retried: cmux already gave up on that call,
+ * and each wait could add its 15 s limit.
+ */
 export async function recordNewWorkspace(
   input: SdkNamedWorkspace & {
     env: EnvLike;
@@ -1126,12 +1150,24 @@ export async function recordNewWorkspace(
     payload: string;
     replacedName?: string | null;
     run: CmuxRunner;
+    /** Injected so tests do not wait; realSleep otherwise. */
+    sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<NewWorkspaceRecordOutcome> {
-  const tree = payloadIsUuid(input.payload)
-    ? null
-    : await readCmuxTree(input.run);
-  return recordNewWorkspaceFrom({...input, tree});
+  if (payloadIsUuid(input.payload)) {
+    return recordNewWorkspaceFrom({...input, tree: null});
+  }
+  const sleep = input.sleep ?? realSleep;
+  let tree = await readCmuxTree(input.run);
+  let waitedMs = 0;
+  for (const delayMs of READBACK_DELAYS_MS) {
+    if (tree.kind !== 'read') break;
+    if (newWorkspaceUuid(input.payload, tree.tree) != null) break;
+    await sleep(delayMs);
+    waitedMs += delayMs;
+    tree = await readCmuxTree(input.run);
+  }
+  return recordNewWorkspaceFrom({...input, tree, waitedMs});
 }
 
 /**

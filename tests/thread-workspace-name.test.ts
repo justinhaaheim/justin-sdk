@@ -23,6 +23,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'fs';
 import {join} from 'path';
@@ -35,10 +36,13 @@ import {
   runThreadCaptureHook,
 } from '../src/thread/capture';
 import {chainNameLabel, chainNameText} from '../src/thread/chain-name';
+import {chainNameBirth} from '../src/thread/chain-name-birth';
 import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
 import {
+  chainEntryNamed,
   chainNameForRoot,
   chainNamesPath,
+  holdChainNameReservation,
   pickChainName,
   readChainNames,
   registryChainNamer,
@@ -47,6 +51,10 @@ import {
 import {registryChainNames} from '../src/thread/chain-walk';
 import {realCmuxRunner} from '../src/thread/cmux';
 import {resolveThreadConfig} from '../src/thread/config';
+import {
+  inboxChainReaders,
+  walkedSessionMarks,
+} from '../src/thread/handoff-marks';
 import {
   describeRequestOutcome,
   describeTitleOutcome,
@@ -58,6 +66,7 @@ import {
   cmuxLabelRefresh,
   ensureSessionBead,
 } from '../src/thread/session-bead';
+import {healChainName} from '../src/thread/session-handoff';
 import {sessionDisplayName, sessionMarksOf} from '../src/thread/session-name';
 import {markLine, TITLE_SUMMARY_EXAMPLE} from '../src/thread/session-report';
 import {whatToMark} from '../src/thread/session-status';
@@ -65,6 +74,7 @@ import {
   appendWorkspaceName,
   CLAUDE_PANE_GLYPHS,
   decideWorkspaceName,
+  describeNewWorkspaceRecord,
   describeWorkspaceSync,
   readWorkspaceNames,
   recordNewWorkspace,
@@ -1089,6 +1099,63 @@ function world(nameWorkspaces = true, successor = false, titleSummary = false) {
   return {env, repo};
 }
 
+/**
+ * home-base-9fp8c.6: the same repo and knobs, with NO session bead yet, so
+ * the capture files it (as for a session `thread spawn` just started), and
+ * the ~/Dev/threads side routed to a fake bd. `sessions` each get one prompt
+ * in their message log.
+ */
+function unfiledWorld(sessions: readonly string[]) {
+  const sb = sandbox();
+  const xdg = join(sb.path, 'xdg');
+  mkdirSync(join(xdg, 'justin-sdk'), {recursive: true});
+  writeFileSync(
+    join(xdg, 'justin-sdk', 'config.json'),
+    JSON.stringify({
+      componentConfig: {
+        thread: {enabled: true, nameWorkspaces: true, sessionBeads: true},
+      },
+    }),
+  );
+  const fake = createFakeBd();
+  const env = {
+    ...fake.env,
+    // fake.env carries the runner's own environment. A session started by
+    // `thread spawn` or `thread handoff` has these set, and the capture reads
+    // them as this test's session's launch (home-base-9fp8c.6): blank them,
+    // so the tests pass in any session. Empty reads as unset.
+    [CHAIN_NAME_RESERVATION_ENV]: '',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CMUX_SURFACE_ID: SURFACE,
+    CMUX_WORKSPACE_ID: WS_A,
+    JUSTIN_SDK_CONTINUES: '',
+    JUSTIN_SDK_HEALTH_NOTICES: 'off',
+    JUSTIN_SDK_SPAWNED_BY_SESSION: '',
+    JUSTIN_THREADS_REPO_DIR: fake.dir,
+    JUSTIN_THREADS_STATE_DIR: join(sb.path, 'state'),
+    JUSTIN_THREADS_TRANSCRIPTS_ROOT: join(sb.path, 'no-transcripts'),
+    XDG_CONFIG_HOME: xdg,
+  };
+  const repo = initRepo(sb, 'named', {'README.md': '# named\n'});
+  const init = runBr(repo, ['init', '--prefix', 't', '-q']);
+  if (!init.ok) throw new Error(`br init failed: ${init.reason ?? '?'}`);
+  for (const sessionId of sessions) {
+    runThreadCaptureHook({
+      env: {...env, CLAUDE_CODE_SESSION_ID: sessionId},
+      now: new Date('2026-10-16T09:01:00.000Z'),
+      spawnApply: (): SpawnOutcome => ({kind: 'spawned', pid: null}),
+      stdin: JSON.stringify({
+        cwd: repo,
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'Build the thing',
+        session_id: sessionId,
+        transcript_path: join(repo, 'no-transcript.jsonl'),
+      }),
+    });
+  }
+  return {env, repo};
+}
+
 describe('D4 b: thread request / thread title with cmux unreadable', () => {
   const unreadable = fakeCmux([], () => ({
     kind: 'failed',
@@ -1632,6 +1699,274 @@ describe('j8q3e.5.3 F3: the capture child names the workspace', () => {
       expect(JSON.stringify(runRecord.chainName)).toContain(
         'reservation 20261128T210405Z-00000000 not used, so an ordinary pick: the registry holds no reservation 20261128T210405Z-00000000',
       );
+    });
+
+    // home-base-9fp8c.6: the capture files a spawned session's bead with the
+    // reserved name on it, so a reader in the window before the chain-name
+    // step never names the bead's root otherwise.
+    describe('the reserved name at birth', () => {
+      const S2 = '5e551011-aaaa-4bbb-8ccc-0123456789cd';
+      const capture = (
+        w: {env: Record<string, string | undefined>; repo: string},
+        sessionId: string,
+        extra: {
+          lookupSession?: Parameters<typeof applyCapture>[0]['lookupSession'];
+        } = {},
+      ) =>
+        applyCapture({
+          autoCommit: false,
+          chainNames: true,
+          cmux: fakeCmux([{id: WS_A, surfaces: [SURFACE], title: null}]).run,
+          cwd: w.repo,
+          env: {...w.env, CLAUDE_CODE_SESSION_ID: sessionId},
+          nameWorkspaces: true,
+          sessionBeads: true,
+          sessionId,
+          ...extra,
+        });
+      const beadOf = (
+        w: {env: Record<string, string | undefined>; repo: string},
+        sessionId: string,
+      ) => {
+        const found = lookupWorkspaceSession({
+          cwd: w.repo,
+          env: w.env,
+          session: sessionId,
+        });
+        if (found.kind !== 'found') throw new Error(found.reason);
+        return {db: found.db ?? null, ...found.session};
+      };
+      const chainLabelsOf = (
+        w: {env: Record<string, string | undefined>; repo: string},
+        sessionId: string,
+      ) =>
+        beadOf(w, sessionId).labels.filter((label) =>
+          label.startsWith('chain:'),
+        );
+      const entries = (env: Record<string, string | undefined>) => {
+        const read = readChainNames(env);
+        if (read.kind !== 'read') throw new Error(read.reason);
+        return read.entries;
+      };
+      /** A world whose registry holds one reservation, and its env. */
+      const spawnedWorld = (id: string, sessions: readonly string[]) => {
+        const w = unfiledWorld(sessions);
+        const reserved = reserveChainName({env: w.env, id});
+        if (reserved.kind !== 'reserved') throw new Error(reserved.reason);
+        return {
+          reservedName: reserved.name,
+          text: chainNameText(reserved.name),
+          w: {env: {...w.env, [CHAIN_NAME_RESERVATION_ENV]: id}, repo: w.repo},
+        };
+      };
+
+      test('a reader that hands out names between the bead`s creation and the naming step: the bead still ends with the reserved name', async () => {
+        needBr();
+        const id = '20261128T210405Z-b1a7b1a7';
+        const {reservedName, text, w} = spawnedWorld(id, [SESSION]);
+        // The inbox's and the dashboard's reader, run in the window: the
+        // session lookup comes after the create and before healChainName. It
+        // asks the registry, which hands out a name, for a bead with no
+        // chain: label (withRegistryName in handoff-marks.ts).
+        const seen: (null | string | undefined)[] = [];
+        const outcome = await capture(w, SESSION, {
+          lookupSession: (input) => {
+            const found = lookupWorkspaceSession(input);
+            if (found.kind === 'found') {
+              const bead = {
+                id: found.session.beadId,
+                labels: found.session.labels,
+              };
+              const readers = inboxChainReaders({
+                beads: new Map([
+                  [bead.id, {labels: bead.labels, title: found.session.title}],
+                ]),
+                env: w.env,
+                exportIndexes: new Map(),
+                logs: new Map(),
+              });
+              seen.push(
+                walkedSessionMarks(bead, readers, {
+                  chainNames: true,
+                  namer: registryChainNamer(w.env),
+                }).chain,
+              );
+            }
+            return found;
+          },
+        });
+        expect(outcome).toMatchObject({
+          kind: 'ran',
+          sessionBead: {kind: 'created'},
+        });
+        // The end state: the bead carries the reserved name, and only it.
+        expect(chainLabelsOf(w, SESSION)).toEqual([
+          chainNameLabel(reservedName),
+        ]);
+        const beadId = beadOf(w, SESSION).beadId;
+        expect(chainNameForRoot({env: w.env, root: beadId})).toEqual({
+          kind: 'found',
+          name: reservedName,
+        });
+        // The reader in the window saw the name, so it handed out none.
+        expect(seen).toEqual([text]);
+        expect(
+          entries(w.env).filter((entry) => entry.root === beadId),
+        ).toMatchObject([{claims: id, name: reservedName}]);
+        // Every root -> name reader, and the name -> root lookup.
+        expect(registryChainNames(w.env)(beadId)).toBe(text);
+        expect(
+          registryChainNamer(w.env, {assign: false}).nameFor(beadId),
+        ).toEqual({kind: 'found', name: reservedName});
+        expect(chainEntryNamed(entries(w.env), text)).toMatchObject({
+          root: beadId,
+        });
+        // Nothing was left for the chain-name step to do.
+        expect(outcome).toMatchObject({chainName: {kind: 'current'}});
+        // The run record says where the name came from.
+        const runRecord = captureRunRecord(SESSION, outcome, 5, new Date());
+        expect(JSON.stringify(runRecord.sessionBead)).toContain(
+          `chain name ${text} labelled at birth: claimed reservation ${id}`,
+        );
+        expect(runRecord.chainName).toBeUndefined();
+      });
+
+      test('a /clear at birth: the second session gets an ordinary name and why, and the first keeps its own', async () => {
+        needBr();
+        const id = '20261128T210405Z-c1ea7c1e';
+        const {reservedName, text, w} = spawnedWorld(id, [SESSION, S2]);
+        await capture(w, SESSION);
+        expect(chainLabelsOf(w, SESSION)).toEqual([
+          chainNameLabel(reservedName),
+        ]);
+        const first = beadOf(w, SESSION).beadId;
+        const second = await capture(w, S2);
+        const labels = chainLabelsOf(w, S2);
+        expect(labels).toHaveLength(1);
+        expect(labels[0]).not.toBe(chainNameLabel(reservedName));
+        const runRecord = JSON.stringify(
+          captureRunRecord(S2, second, 5, new Date()),
+        );
+        expect(runRecord).toContain(
+          `reservation ${id} not claimed at birth, so the bead is filed without a chain name and the capture's chain-name step decides: reservation ${id} (${text}) was already claimed by ${first}`,
+        );
+        expect(runRecord).toContain(
+          `reservation ${id} not used, so an ordinary pick: reservation ${id} (${text}) was already claimed by ${first}`,
+        );
+        expect(chainLabelsOf(w, SESSION)).toEqual([
+          chainNameLabel(reservedName),
+        ]);
+        expect(chainEntryNamed(entries(w.env), text)).toMatchObject({
+          root: first,
+        });
+      });
+
+      test('a claim line that cannot be appended after the label: the bead keeps the name, the claim stays exclusive, and the chain-name step appends it', () => {
+        needBr();
+        const id = '20261128T210405Z-a99e2d00';
+        const {reservedName, text, w} = spawnedWorld(id, [SESSION]);
+        const lock = join(
+          w.env.JUSTIN_THREADS_STATE_DIR ?? '',
+          'chain-names.lock',
+        );
+        const filed = ensureSessionBead({
+          birth: () =>
+            chainNameBirth({
+              // Held by this live process: takeLock waits about 1 s, then fails.
+              beforeClaim: () => writeFileSync(lock, String(process.pid)),
+              env: w.env,
+              sessionId: SESSION,
+            }),
+          cwd: w.repo,
+          env: w.env,
+          firstPrompt: {at: '2026-10-16T09:00:00.000Z', text: 'Build it'},
+          now: new Date('2026-10-16T09:00:01.000Z'),
+          sessionId: SESSION,
+        });
+        expect(filed.kind).toBe('created');
+        expect(filed.detail).toContain(
+          `chain name ${text} labelled at birth from reservation ${id}, but its claim line was NOT appended:`,
+        );
+        expect(filed.detail).toContain('stayed held');
+        rmSync(lock, {force: true});
+        const bead = beadOf(w, SESSION);
+        // The state it leaves: the label, the hold, no line for the bead.
+        expect(chainLabelsOf(w, SESSION)).toEqual([
+          chainNameLabel(reservedName),
+        ]);
+        expect(
+          entries(w.env).filter((entry) => entry.root === bead.beadId),
+        ).toEqual([]);
+        expect(chainEntryNamed(entries(w.env), text)).toBeNull();
+        expect(
+          holdChainNameReservation({
+            env: w.env,
+            reservation: id,
+            sessionId: S2,
+          }),
+        ).toMatchObject({kind: 'not'});
+        // The chain-name step of the same capture run appends the claim line.
+        const healed = healChainName({
+          beadId: bead.beadId,
+          db: bead.db,
+          enabled: true,
+          env: w.env,
+          labels: bead.labels,
+          sessionId: SESSION,
+        });
+        expect(healed).toMatchObject({kind: 'named', name: text});
+        expect(healed.kind === 'named' ? healed.detail : '').toContain(
+          `already labelled ${chainNameLabel(reservedName)}; the registry line for it was appended now`,
+        );
+        expect(chainEntryNamed(entries(w.env), text)).toMatchObject({
+          root: bead.beadId,
+        });
+        expect(chainNameForRoot({env: w.env, root: bead.beadId})).toEqual({
+          kind: 'found',
+          name: reservedName,
+        });
+        expect(chainLabelsOf(w, SESSION)).toEqual([
+          chainNameLabel(reservedName),
+        ]);
+      });
+
+      test('a registry that cannot be read at birth: the bead is filed without a name, and the record says why', async () => {
+        needBr();
+        const id = '20261128T210405Z-0dd0dd00';
+        const {w} = spawnedWorld(id, [SESSION]);
+        rmSync(chainNamesPath(w.env), {force: true});
+        mkdirSync(chainNamesPath(w.env), {recursive: true});
+        const outcome = await capture(w, SESSION);
+        expect(outcome).toMatchObject({
+          chainName: {kind: 'failed'},
+          kind: 'ran',
+          sessionBead: {kind: 'created'},
+        });
+        expect(chainLabelsOf(w, SESSION)).toEqual([]);
+        expect(JSON.stringify(outcome)).toContain(
+          `reservation ${id} not claimed at birth, so the bead is filed without a chain name`,
+        );
+      });
+
+      test('a successor claims nothing at birth: its name is its chain`s', () => {
+        const birth = chainNameBirth({
+          env: {
+            [CHAIN_NAME_RESERVATION_ENV]: '20261128T210405Z-5ucce550',
+            JUSTIN_SDK_CONTINUES: 't-old',
+            JUSTIN_THREADS_STATE_DIR: '/nonexistent/never-read',
+          },
+          sessionId: SESSION,
+        });
+        expect(birth.labels).toEqual([]);
+        expect(birth.note).toContain('JUSTIN_SDK_CONTINUES marks a successor');
+        // No reservation: nothing added, nothing said.
+        expect(
+          chainNameBirth({
+            env: {JUSTIN_THREADS_STATE_DIR: '/nonexistent/never-read'},
+            sessionId: SESSION,
+          }),
+        ).toMatchObject({labels: [], note: null, unfiledNote: null});
+      });
     });
 
     test('a registry that cannot be read never stops the capture: the session stays unnamed', async () => {
@@ -2264,6 +2599,149 @@ describe('home-base-ys9t7.9.1 B3: names the SDK sets are recorded as the tool’
     });
     const read = readWorkspaceNames(env);
     expect(read).toMatchObject({kind: 'read', records: [{beadId: null}]});
+  });
+
+  describe('home-base-9fp8c.7: a ref cmux lists late', () => {
+    /** The tree with the new workspace from read number `listedFrom` on (1-based). */
+    function lateTree(listedFrom: number): {
+      reads: () => number;
+      run: CmuxRunner;
+    } {
+      let reads = 0;
+      const run: CmuxRunner = (args) => {
+        if (!args.includes('tree')) {
+          return Promise.resolve({
+            kind: 'failed',
+            reason: `unexpected: ${args.join(' ')}`,
+            timedOut: false,
+          });
+        }
+        reads += 1;
+        const workspaces =
+          reads >= listedFrom
+            ? [{id: NEW_WS, panes: [], ref: 'workspace:9', title: null}]
+            : [];
+        return Promise.resolve(
+          ok(
+            JSON.stringify({
+              windows: [{id: 'W-1', ref: 'window:1', workspaces}],
+            }),
+          ),
+        );
+      };
+      return {reads: () => reads, run};
+    }
+
+    function record9(
+      env: Record<string, string | undefined>,
+      run: CmuxRunner,
+      sleeps: number[],
+    ) {
+      return recordNewWorkspace({
+        beadId: null,
+        env,
+        name: '[SPWN] new session x',
+        payload: 'workspace:9',
+        repo: 'spwn',
+        run,
+        sessionId: null,
+        setBy: 'spawn',
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      });
+    }
+
+    test('listed only on the third tree read: the name is recorded after two short waits', async () => {
+      const env = stateEnv();
+      const tree = lateTree(3);
+      const sleeps: number[] = [];
+      const outcome = await record9(env, tree.run, sleeps);
+      expect(outcome).toEqual({kind: 'recorded', workspaceId: NEW_WS});
+      expect(tree.reads()).toBe(3);
+      expect(sleeps).toEqual([100, 200]);
+      const lines = recordLines(env);
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({
+        nameSet: '[SPWN] new session x',
+        setBy: 'spawn',
+        workspaceId: NEW_WS,
+      });
+    });
+
+    test('listed on the first read: no wait at all', async () => {
+      const env = stateEnv();
+      const tree = lateTree(1);
+      const sleeps: number[] = [];
+      const outcome = await record9(env, tree.run, sleeps);
+      expect(outcome).toEqual({kind: 'recorded', workspaceId: NEW_WS});
+      expect(tree.reads()).toBe(1);
+      expect(sleeps).toEqual([]);
+    });
+
+    test('never listed: today’s warning, naming the 5 s it waited, and nothing recorded', async () => {
+      const env = stateEnv();
+      const tree = lateTree(Number.POSITIVE_INFINITY);
+      const sleeps: number[] = [];
+      const outcome = await record9(env, tree.run, sleeps);
+      expect(outcome).toEqual({
+        kind: 'failed',
+        reason:
+          'cmux reported the new workspace as workspace:9, which no open workspace has as its ref (still not listed after waiting 5 s)',
+      });
+      expect(sleeps).toEqual([100, 200, 400, 800, 1000, 1000, 1500]);
+      expect(tree.reads()).toBe(8);
+      expect(recordLines(env)).toEqual([]);
+      expect(describeNewWorkspaceRecord(outcome)).toBe(
+        `⚠️ its name was NOT recorded as the tool's, so a later sync may keep it as if Justin had typed it: cmux reported the new workspace as workspace:9, which no open workspace has as its ref (still not listed after waiting 5 s)`,
+      );
+    });
+
+    test('an unreadable tree is not retried: one read, no wait, the reason said', async () => {
+      const env = stateEnv();
+      let reads = 0;
+      const run: CmuxRunner = () => {
+        reads += 1;
+        return Promise.resolve({
+          kind: 'failed',
+          reason: 'Error: Command timed out',
+          timedOut: true,
+        });
+      };
+      const sleeps: number[] = [];
+      const outcome = await record9(env, run, sleeps);
+      expect(outcome).toEqual({
+        kind: 'failed',
+        reason:
+          'the new workspace workspace:9 could not be found: Error: Command timed out',
+      });
+      expect(reads).toBe(1);
+      expect(sleeps).toEqual([]);
+    });
+
+    test('a uuid payload reads no tree and waits for nothing', async () => {
+      const env = stateEnv();
+      const tree = lateTree(Number.POSITIVE_INFINITY);
+      const sleeps: number[] = [];
+      const outcome = await recordNewWorkspace({
+        beadId: null,
+        env,
+        name: '[SPWN] new session x',
+        payload: NEW_WS,
+        repo: 'spwn',
+        run: tree.run,
+        sessionId: null,
+        setBy: 'spawn',
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      });
+      expect(outcome).toEqual({kind: 'recorded', workspaceId: NEW_WS});
+      expect(tree.reads()).toBe(0);
+      expect(sleeps).toEqual([]);
+    });
   });
 
   test('the new session renames a spawn name instead of keeping it as his (rule 2, not rule 4)', () => {

@@ -55,6 +55,7 @@ import {
   THREAD_DEFAULT_CHAIN_NAMES,
   THREAD_DEFAULT_COMPACT_QUESTIONS,
   THREAD_DEFAULT_DASHBOARD_UI,
+  THREAD_DEFAULT_DONE_CLOSES_CARRIED,
   THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
   THREAD_DEFAULT_EMOJI_HEADER,
   THREAD_DEFAULT_ENABLED,
@@ -392,6 +393,12 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'Which dashboard `thread dashboard` opens (home-base-yukaf.11 D-WEB, built 2026-10-18). DEFAULT "tui": the full-screen terminal dashboard (`bun run threads` in home-base). "web" is the EXPERIMENT: a page on 127.0.0.1 (ephemeral port, a per-run token in the URL) listing the inbox sections as cards with Open in cmux / Archive / Done / Mark read or unread buttons. Each button names the session by id and session bead id plus the card’s version; the server re-reads the inbox and refuses (409, reason shown on the page) when the session is gone, its bead id differs or the card changed since the page showed it, and only then runs the same command the TUI key runs. Every action is logged to ~/.local/state/justin-threads/dashboard-web.jsonl. Overridden per run by `thread dashboard --web` / `--tui`.',
+          ),
+        doneClosesCarried: z
+          .boolean()
+          .optional()
+          .describe(
+            'DONE CLOSES CARRIED WORK (home-base-qx61b.5, built 2026-11-28). DEFAULT FALSE. On: `thread done` and `thread archive` on the newest session of a handoff chain treat the sessions before it as its own, so each carried question, and each carried request an earlier session filed, that no session outside the chain holds is closed, and each request the chain adopted is released with the earlier sessions’ `sid:` labels removed; `thread unmark` puts them back. A chain that cannot be read whole keeps the old rule and says so. Off: a bead that any earlier session also holds is left with it, as before.',
           ),
         draftsScanHook: z
           .boolean()
@@ -1083,6 +1090,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     chainNames: THREAD_DEFAULT_CHAIN_NAMES,
     compactQuestions: THREAD_DEFAULT_COMPACT_QUESTIONS,
     dashboardUi: THREAD_DEFAULT_DASHBOARD_UI,
+    doneClosesCarried: THREAD_DEFAULT_DONE_CLOSES_CARRIED,
     draftsScanHook: THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
     enabled: THREAD_DEFAULT_ENABLED,
     enforce: THREAD_DEFAULT_ENFORCE,

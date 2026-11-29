@@ -17,7 +17,7 @@ import {afterEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
 import {mkdirSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
-import {brChildren, brCreate, brShow, runBr} from '../src/beads/br';
+import {brChildren, brClose, brCreate, brShow, runBr} from '../src/beads/br';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {fileAsk} from '../src/thread/ask';
 import {
@@ -25,16 +25,27 @@ import {
   RECORD_BEAD_TYPE,
   REPLY_LABEL,
 } from '../src/thread/ask-format';
+import {
+  flagText,
+  repeatedFlags,
+  repeatedFlagsReason,
+} from '../src/thread/flag-values';
 import {predecessorWork} from '../src/thread/handoff-pickup';
 import {
   describeRecordOutcome,
   fileRecord,
   type RecordKind,
+  recordToFlag,
   validateRecord,
 } from '../src/thread/records';
-import {fileRequest} from '../src/thread/request';
+import {describeRequestOutcome, fileRequest} from '../src/thread/request';
 import {ensureSessionBead, toLabel} from '../src/thread/session-bead';
-import {closeSession, unmarkSession} from '../src/thread/session-marks';
+import {
+  closeSession,
+  describeCloseOutcome,
+  describeUnmarkOutcome,
+  unmarkSession,
+} from '../src/thread/session-marks';
 import {
   loadSessionReport,
   renderThreadStatus,
@@ -126,7 +137,10 @@ async function record(
   overrides: {
     agentId?: string;
     answer?: null | string;
+    answerFile?: null | string;
     context?: string[];
+    contextFile?: null | string;
+    noTo?: boolean;
     text?: null | string;
     to?: null | string;
   } = {},
@@ -159,6 +173,51 @@ async function request(w: World, title: string) {
   });
   if (filed.kind !== 'filed') throw new Error(`request: ${filed.kind}`);
   return filed;
+}
+
+async function filedRecord(
+  w: World,
+  kind: RecordKind,
+  text: string,
+): Promise<string> {
+  const outcome = await record(w, kind, {text});
+  if (outcome.kind !== 'filed') throw new Error(`record: ${outcome.kind}`);
+  return outcome.id;
+}
+
+/** Every fyi or reply bead in the world's DB, open or closed. */
+function recordsIn(w: World): {id: string; labels: string[]}[] {
+  const listed = runBr(w.repo, ['list', '--all', '--json', '--limit', '0']);
+  if (!listed.ok) throw new Error(`br list: ${listed.reason ?? '?'}`);
+  const parsed = JSON.parse(listed.stdout) as {
+    issues: {id: string; labels?: string[]}[];
+  };
+  return parsed.issues
+    .map((issue) => ({id: issue.id, labels: issue.labels ?? []}))
+    .filter(
+      (issue) =>
+        issue.labels.includes(FYI_LABEL) || issue.labels.includes(REPLY_LABEL),
+    );
+}
+
+/** `thread …` through the real CLI, in the world (temp state, temp beads). */
+function cli(w: World, args: string[]) {
+  const cliEntry = join(import.meta.dirname, '..', 'src', 'cli.ts');
+  const env = Object.fromEntries(
+    Object.entries({...process.env, ...w.env}).filter(
+      (entry): entry is [string, string] => entry[1] != null,
+    ),
+  );
+  const run = Bun.spawnSync([process.execPath, cliEntry, 'thread', ...args], {
+    cwd: w.repo,
+    env,
+    stdin: 'ignore',
+  });
+  return {
+    code: run.exitCode,
+    err: run.stderr.toString(),
+    out: run.stdout.toString(),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -335,11 +394,243 @@ describe('thread fyi and thread reply (real br)', () => {
     });
     expect(outcome.kind).toBe('disabled');
     expect(describeRecordOutcome('thread fyi', outcome).exitCode).toBe(1);
+    // F4 (home-base-qx61b.2.3): and nothing was filed.
+    expect(recordsIn(w)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-qx61b.2.3: the review's fix round.
+
+describe('F8: one-value flags as yargs hands them back', () => {
+  test('repeatedFlags names the arrays; flagText passes strings and numbers, nulls the rest', () => {
+    const argv = {answer: ['a', 'b'], session: 's', to: ['x', false]};
+    expect(repeatedFlags(argv, ['answer', 'session', 'to', 'nope'])).toEqual([
+      'answer',
+      'to',
+    ]);
+    expect(repeatedFlagsReason([])).toBeNull();
+    expect(repeatedFlagsReason(['answer'])).toBe(
+      '--answer was given more than once; give it once',
+    );
+    expect(repeatedFlagsReason(['answer', 'to'])).toBe(
+      '--answer, --to were each given more than once; give each once',
+    );
+    expect([
+      flagText('t'),
+      flagText(7),
+      flagText(false),
+      flagText(['a']),
+      flagText(undefined),
+    ]).toEqual(['t', '7', null, null, null]);
+  });
+
+  test('recordToFlag reads --to, --no-to, both, and --to twice', () => {
+    expect(recordToFlag(undefined)).toEqual({
+      noTo: false,
+      repeated: false,
+      to: null,
+    });
+    expect(recordToFlag('t-1')).toEqual({
+      noTo: false,
+      repeated: false,
+      to: 't-1',
+    });
+    expect(recordToFlag(false)).toEqual({
+      noTo: true,
+      repeated: false,
+      to: null,
+    });
+    expect(recordToFlag(['t-1', false])).toEqual({
+      noTo: true,
+      repeated: false,
+      to: 't-1',
+    });
+    expect(recordToFlag(['t-1', 't-2'])).toEqual({
+      noTo: false,
+      repeated: true,
+      to: 't-1',
+    });
+  });
+
+  test('the CLI refuses a flag given twice with exit 2 and one line, and files nothing', () => {
+    const w = world();
+    const runs = [
+      cli(w, ['reply', 'Why?', '--answer', 'a', '--answer', 'b']),
+      cli(w, ['fyi', 'Note', '--to', 't-1', '--to', 't-2']),
+      cli(w, ['fyi', 'Note', '--session', SESSION, '--session', SESSION]),
+    ];
+    const reasons = [
+      'thread reply: refused — --answer was given more than once; give it once',
+      'thread fyi: refused — --to was given more than once; give it once',
+      'thread fyi: refused — --session was given more than once; give it once',
+    ];
+    for (const [index, run] of runs.entries()) {
+      expect(run.code).toBe(2);
+      expect(run.err.trim()).toBe(reasons[index] ?? '');
+      expect(run.out).toBe('');
+    }
+    expect(recordsIn(w)).toEqual([]);
+  });
+});
+
+describe('F3: --no-to files a record with no to: label', () => {
+  test('with one request in progress, --no-to links none; --to with --no-to is refused (exit 2), nothing filed', async () => {
+    const w = world();
+    await request(w, 'Build the export');
+    const side = await record(w, 'reply', {noTo: true});
+    expect(side.kind).toBe('filed');
+    if (side.kind !== 'filed') return;
+    expect(side.request).toBeNull();
+    expect(show(w, side.id).labels.sort()).toEqual(
+      [REPLY_LABEL, `sid:${SESSION}`].sort(),
+    );
+    expect(describeRecordOutcome('thread reply', side).lines[0]).toContain(
+      '(not linked to a request: --no-to)',
+    );
+
+    const both = await record(w, 'fyi', {noTo: true, to: side.id});
+    expect(both.kind).toBe('invalid');
+    expect(describeRecordOutcome('thread fyi', both)).toEqual({
+      exitCode: 2,
+      lines: [
+        'thread fyi: refused — --to and --no-to together: give --to <id> to link a request, or --no-to to link none',
+      ],
+    });
+    expect(recordsIn(w).map((item) => item.id)).toEqual([side.id]);
+  });
+
+  test('the CLI reads --no-to (yargs gives to: false) and refuses --to with --no-to', () => {
+    const w = world();
+    const filed = cli(w, ['fyi', 'A side note', '--no-to']);
+    expect(filed.err).toBe('');
+    expect(filed.code).toBe(0);
+    expect(filed.out).toContain('(not linked to a request: --no-to)');
+    const id = /^fyi (\S+) · /.exec(filed.out)?.[1] ?? '';
+    expect(show(w, id).labels.some((label) => label.startsWith('to:'))).toBe(
+      false,
+    );
+    const both = cli(w, ['fyi', 'Another', '--to', id, '--no-to']);
+    expect(both.code).toBe(2);
+    expect(both.err).toContain('--to and --no-to together');
+    expect(recordsIn(w).map((item) => item.id)).toEqual([id]);
+  });
+});
+
+describe('F1b: --answer-file and --context-file', () => {
+  test('a multi-line answer from a file is kept as written', async () => {
+    const w = world();
+    const path = join(w.sb.path, 'answer.md');
+    writeFileSync(path, 'Yes.\n\n- it runs\n- it is backed up\n');
+    const outcome = await record(w, 'reply', {answer: null, answerFile: path});
+    expect(outcome.kind).toBe('filed');
+    if (outcome.kind !== 'filed') return;
+    expect(show(w, outcome.id).description).toBe(
+      'Yes.\n\n- it runs\n- it is backed up',
+    );
+  });
+
+  test('a detail file is the fyi’s description, kept as written', async () => {
+    const w = world();
+    const path = join(w.sb.path, 'detail.md');
+    writeFileSync(path, '  Line one.\nLine two.\n');
+    const outcome = await record(w, 'fyi', {contextFile: path});
+    expect(outcome.kind).toBe('filed');
+    if (outcome.kind !== 'filed') return;
+    expect(show(w, outcome.id).description).toBe('Line one.\nLine two.');
+  });
+
+  test('refused, nothing filed: an unreadable file (exit 1), an empty one (exit 2), and each file flag with its inline flag (exit 2)', async () => {
+    const w = world();
+    const empty = join(w.sb.path, 'empty.md');
+    writeFileSync(empty, '  \n');
+    const missing = join(w.sb.path, 'no-such-file.md');
+    const cases: [Awaited<ReturnType<typeof record>>, 1 | 2, string][] = [
+      [
+        await record(w, 'reply', {answer: null, answerFile: missing}),
+        1,
+        `--answer-file ${missing} could not be read, so nothing was filed`,
+      ],
+      [
+        await record(w, 'fyi', {contextFile: missing}),
+        1,
+        `--context-file ${missing} could not be read, so nothing was filed`,
+      ],
+      [
+        await record(w, 'reply', {answer: null, answerFile: empty}),
+        2,
+        `--answer-file ${empty} is empty: put the answer in it`,
+      ],
+      [
+        await record(w, 'fyi', {contextFile: empty}),
+        2,
+        `--context-file ${empty} is empty`,
+      ],
+      [
+        await record(w, 'reply', {answer: 'Inline', answerFile: empty}),
+        2,
+        '--answer and --answer-file together',
+      ],
+      [
+        await record(w, 'fyi', {context: ['Inline'], contextFile: empty}),
+        2,
+        '--context and --context-file together',
+      ],
+    ];
+    for (const [outcome, exitCode, reason] of cases) {
+      const printed = describeRecordOutcome('thread reply', outcome);
+      expect(printed.exitCode).toBe(exitCode);
+      expect(printed.lines).toHaveLength(1);
+      expect(printed.lines[0]).toContain(reason);
+    }
+    expect(recordsIn(w)).toEqual([]);
+  });
+
+  test('the CLI passes --answer-file through', () => {
+    const w = world();
+    const path = join(w.sb.path, 'cli-answer.md');
+    writeFileSync(path, 'First line.\nSecond line.\n');
+    const run = cli(w, ['reply', 'What changed?', '--answer-file', path]);
+    expect(run.err).toBe('');
+    expect(run.code).toBe(0);
+    const id = /^reply (\S+) · /.exec(run.out)?.[1] ?? '';
+    expect(show(w, id).description).toBe('First line.\nSecond line.');
+  });
+});
+
+describe('F13: thread request --bead refuses a record', () => {
+  test('adopting an fyi record is refused (exit 2) and its labels are unchanged', async () => {
+    const w = world();
+    const fyi = await filedRecord(w, 'fyi', 'The export is faster.');
+    const before = show(w, fyi).labels.sort();
+    const outcome = await fileRequest({
+      bead: fyi,
+      cwd: w.repo,
+      doneWhen: null,
+      env: w.env,
+      here: false,
+      sessionId: null,
+      title: null,
+    });
+    expect(outcome.kind).toBe('usage');
+    const printed = describeRequestOutcome(outcome);
+    expect(printed.exitCode).toBe(2);
+    expect(printed.lines[0]).toContain(
+      `${fyi} is a light record (label fyi) for Justin's triage inbox, not work`,
+    );
+    expect(show(w, fyi).labels.sort()).toEqual(before);
+    expect(show(w, fyi).status).toBe('open');
   });
 });
 
 // ---------------------------------------------------------------------------
 // R1's no-change test.
+
+/** The tree without its `records` list: every part a record must not change. */
+function withoutRecords(tree: SessionTree): Omit<SessionTree, 'records'> {
+  const {problems, questions, requests, session, sessionMissing} = tree;
+  return {problems, questions, requests, session, sessionMissing};
+}
 
 /** Everything a record must not change, captured in one go. */
 async function readersOf(w: World): Promise<{
@@ -419,9 +710,22 @@ describe('R1: a record changes nothing a session reader shows', () => {
     expect([fyi.kind, reply.kind]).toEqual(['filed', 'filed']);
 
     const after = await readersOf(w);
-    expect(after.tree).toEqual(before.tree);
+    // home-base-qx61b.2.2: the tree's `records` list is the one part that
+    // changes (the inbox JSON's record list reads it); everything else,
+    // requests and questions first, is the same.
+    expect(before.tree.records).toEqual([]);
+    expect(before.model.records).toEqual([]);
+    if (fyi.kind === 'filed' && reply.kind === 'filed') {
+      expect(after.tree.records.map((issue) => issue.id).sort()).toEqual(
+        [fyi.id, reply.id].sort(),
+      );
+      expect(after.model.records.map((issue) => issue.id).sort()).toEqual(
+        [fyi.id, reply.id].sort(),
+      );
+    }
+    expect(withoutRecords(after.tree)).toEqual(withoutRecords(before.tree));
     expect(after.carry).toEqual(before.carry);
-    expect(after.model).toEqual(before.model);
+    expect(withoutRecords(after.model)).toEqual(withoutRecords(before.model));
     expect(after.partOne).toBe(before.partOne);
   });
 
@@ -458,6 +762,7 @@ describe('R1: adoptCandidates never offers a record for adoption', () => {
   const empty: SessionTree = {
     problems: [],
     questions: [],
+    records: [],
     requests: [],
     session: null,
     sessionMissing: null,
@@ -506,16 +811,6 @@ function othersRecord(w: World): string {
   );
   if (filed.kind !== 'ok') throw new Error('not filed');
   return filed.id;
-}
-
-async function filedRecord(
-  w: World,
-  kind: RecordKind,
-  text: string,
-): Promise<string> {
-  const outcome = await record(w, kind, {text});
-  if (outcome.kind !== 'filed') throw new Error(`record: ${outcome.kind}`);
-  return outcome.id;
 }
 
 describe('R2: thread done and thread archive close the session’s open records', () => {
@@ -616,5 +911,340 @@ describe('R2: thread done and thread archive close the session’s open records'
     expect(show(w, fyi).status).toBe('open');
     expect(show(w, work.id).status).toBe('in_progress');
     expect(show(w, w.sessionBead).status).toBe('in_progress');
+  });
+});
+
+/** Add labels to a bead with plain br. */
+function addLabels(w: World, id: string, labels: string[]): void {
+  const added = runBr(w.repo, [
+    'update',
+    id,
+    ...labels.flatMap((label) => ['--add-label', label]),
+  ]);
+  if (!added.ok) throw new Error(`br update ${id}: ${added.reason ?? '?'}`);
+}
+
+describe('F4: the gaps the review named in R2', () => {
+  for (const mode of ['done', 'archive'] as const) {
+    test(`${mode}: a record that carries this session’s sid: and another session’s loses only this session’s label, stays open, and thread unmark gives it back`, async () => {
+      const w = world();
+      const shared = await filedRecord(w, 'fyi', 'Both sessions saw this.');
+      addLabels(w, shared, [`sid:${OTHER_SESSION}`]);
+      const outcome = await closeSession(mode, {
+        cwd: w.repo,
+        env: w.env,
+        reason: 'wrapped up',
+        selector: null,
+        sessionId: null,
+      });
+      expect(outcome.kind).toBe('closed');
+      if (outcome.kind !== 'closed') return;
+      expect(outcome.failures).toEqual([]);
+      expect(outcome.closed.map((bead) => bead.id)).not.toContain(shared);
+      expect(outcome.leftWithOthers.map((bead) => bead.id)).toEqual([shared]);
+      const after = show(w, shared);
+      expect(after.status).toBe('open');
+      expect(after.labels.sort()).toEqual(
+        [FYI_LABEL, `sid:${OTHER_SESSION}`].sort(),
+      );
+      expect(after.labels).not.toContain('archived');
+
+      const undone = await unmarkSession({
+        cwd: w.repo,
+        env: w.env,
+        mark: outcome.undoId,
+        session: null,
+      });
+      expect(undone.kind).toBe('unmarked');
+      expect(show(w, shared).labels.sort()).toEqual(
+        [FYI_LABEL, `sid:${OTHER_SESSION}`, `sid:${SESSION}`].sort(),
+      );
+    });
+  }
+
+  test('archive: a record whose label is written and whose close then fails is reported as NOT closed (exit 1), never as closed', async () => {
+    const w = world();
+    const fyi = await filedRecord(w, 'fyi', 'The export is faster.');
+    const reply = await filedRecord(w, 'reply', 'Is it faster?');
+    const failingClose: typeof brClose = (target, id, reason, options) =>
+      id === fyi
+        ? {
+            command: `br close ${id}`,
+            detail: [],
+            kind: 'failed',
+            reason: 'the close failed (test)',
+          }
+        : brClose(target, id, reason, options);
+    const outcome = await closeSession('archive', {
+      closeBead: failingClose,
+      cwd: w.repo,
+      env: w.env,
+      reason: 'parked',
+      selector: null,
+      sessionId: null,
+    });
+    expect(outcome.kind).toBe('closed');
+    if (outcome.kind !== 'closed') return;
+    expect(outcome.closed.map((bead) => bead.id)).toEqual([reply]);
+    expect(outcome.failures).toHaveLength(1);
+    expect(outcome.failures[0]).toContain(
+      `${fyi} (The export is faster.) was NOT closed, though it now carries the label "archived"`,
+    );
+    expect(outcome.failures[0]).toContain('the close failed (test)');
+    const printed = describeCloseOutcome('thread archive', outcome);
+    expect(printed.exitCode).toBe(1);
+    expect(printed.lines).toContain('⚠️ Not closed:');
+    // What the report says is what is there: open, carrying the label.
+    expect(show(w, fyi).status).toBe('open');
+    expect(show(w, fyi).labels).toContain('archived');
+    expect(show(w, reply).status).toBe('closed');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// F2: thread done and thread archive close the records of every session
+// before the marked one in its handoff chain.
+
+const FIRST_SESSION = '5e551011-aaaa-4bbb-8ccc-0123456789ab';
+const PREVIOUS_SESSION = '5e551011-bbbb-4ccc-8ddd-0123456789ab';
+const NEXT_SESSION = '5e551011-cccc-4ddd-8eee-0123456789ab';
+
+/** Another session's bead in the same DB and index. */
+function sessionBeadFor(w: World, sessionId: string): string {
+  const filed = ensureSessionBead({
+    cwd: w.repo,
+    env: {...w.env, CLAUDE_CODE_SESSION_ID: sessionId},
+    firstPrompt: {at: '2030-01-01T09:00:00.000Z', text: 'Carry on'},
+    now: new Date('2030-01-01T09:00:01.000Z'),
+    sessionId,
+  });
+  if (filed.kind !== 'created') {
+    throw new Error(`session bead not filed: ${filed.detail}`);
+  }
+  return filed.beadId;
+}
+
+/** `newer` continues `older`: the two labels a handoff writes. */
+function link(w: World, older: string, newer: string): void {
+  addLabels(w, newer, [`continues:${older}`]);
+  addLabels(w, older, [`continued-by:${newer}`]);
+}
+
+/** A record of another session, filed by the command as that session. */
+async function recordAs(
+  w: World,
+  sessionId: string,
+  kind: RecordKind,
+  text: string,
+): Promise<string> {
+  const outcome = await fileRecord({
+    answer: kind === 'reply' ? 'An answer.' : null,
+    context: [],
+    cwd: w.repo,
+    env: {...w.env, CLAUDE_CODE_SESSION_ID: sessionId},
+    kind,
+    sessionId: null,
+    text,
+    to: null,
+  });
+  if (outcome.kind !== 'filed') throw new Error(`record: ${outcome.kind}`);
+  return outcome.id;
+}
+
+interface Chain {
+  first: {bead: string; fyi: string};
+  next: {bead: string; fyi: string};
+  previous: {
+    bead: string;
+    closedFyi: string;
+    fyi: string;
+    reply: string;
+    sharedOutside: string;
+  };
+  sharedWithPrevious: string;
+  w: World;
+}
+
+/** first → previous → this session (SESSION) → next, each with records. */
+async function chainWorld(): Promise<Chain> {
+  const w = world();
+  const first = sessionBeadFor(w, FIRST_SESSION);
+  const previous = sessionBeadFor(w, PREVIOUS_SESSION);
+  const next = sessionBeadFor(w, NEXT_SESSION);
+  link(w, first, previous);
+  link(w, previous, w.sessionBead);
+  link(w, w.sessionBead, next);
+  const chain: Chain = {
+    first: {
+      bead: first,
+      fyi: await recordAs(w, FIRST_SESSION, 'fyi', 'First session note.'),
+    },
+    next: {
+      bead: next,
+      fyi: await recordAs(w, NEXT_SESSION, 'fyi', 'Next session note.'),
+    },
+    previous: {
+      bead: previous,
+      closedFyi: await recordAs(w, PREVIOUS_SESSION, 'fyi', 'Already read.'),
+      fyi: await recordAs(w, PREVIOUS_SESSION, 'fyi', 'Previous note.'),
+      reply: await recordAs(w, PREVIOUS_SESSION, 'reply', 'Previous answer?'),
+      sharedOutside: await recordAs(
+        w,
+        PREVIOUS_SESSION,
+        'fyi',
+        'Also held by a session outside the chain.',
+      ),
+    },
+    sharedWithPrevious: await filedRecord(w, 'fyi', 'Held by this one too.'),
+    w,
+  };
+  const closedOut = runBr(w.repo, [
+    'close',
+    chain.previous.closedFyi,
+    '--reason=archived: read it',
+  ]);
+  if (!closedOut.ok) throw new Error('close failed');
+  addLabels(w, chain.previous.sharedOutside, [`sid:${OTHER_SESSION}`]);
+  addLabels(w, chain.sharedWithPrevious, [`sid:${PREVIOUS_SESSION}`]);
+  return chain;
+}
+
+describe('F2: the records of the earlier sessions in the chain', () => {
+  test('done closes the open records of every session before this one, and its own; leaves a successor’s, a closed one and one held outside the chain; thread unmark reopens them', async () => {
+    const chain = await chainWorld();
+    const {w} = chain;
+    const own = await filedRecord(w, 'reply', 'Is it done?');
+    const outcome = await closeSession('done', {
+      cwd: w.repo,
+      env: w.env,
+      reason: 'wrapped up',
+      selector: null,
+      sessionId: null,
+    });
+    expect(outcome.kind).toBe('closed');
+    if (outcome.kind !== 'closed') return;
+    expect(outcome.failures).toEqual([]);
+    expect(outcome.chainProblems).toEqual([]);
+    const closedNow = [
+      own,
+      chain.sharedWithPrevious,
+      chain.previous.fyi,
+      chain.previous.reply,
+      chain.first.fyi,
+    ];
+    expect(outcome.closed.map((bead) => bead.id).sort()).toEqual(
+      [...closedNow].sort(),
+    );
+    for (const id of closedNow) {
+      expect(show(w, id).status).toBe('closed');
+      expect(show(w, id).closeReason).toBe('done: Justin — wrapped up');
+    }
+    expect(show(w, chain.next.fyi).status).toBe('open');
+    expect(show(w, chain.previous.closedFyi).closeReason).toBe(
+      'archived: read it',
+    );
+    expect(show(w, chain.previous.sharedOutside).status).toBe('open');
+    expect(show(w, chain.previous.sharedOutside).labels.sort()).toEqual(
+      [FYI_LABEL, `sid:${OTHER_SESSION}`, `sid:${PREVIOUS_SESSION}`].sort(),
+    );
+    expect(outcome.chainLeft.map((bead) => bead.id)).toEqual([
+      chain.previous.sharedOutside,
+    ]);
+    // The earlier sessions' own beads are not this mark's to close.
+    expect(show(w, chain.previous.bead).status).toBe('in_progress');
+    expect(show(w, chain.first.bead).status).toBe('in_progress');
+    const printed = describeCloseOutcome('thread done', outcome);
+    expect(printed.exitCode).toBe(0);
+    expect(printed.lines.join('\n')).toContain(
+      'Records of earlier sessions in this chain left open (a session outside the chain also holds them, so nothing was changed on them): 1',
+    );
+
+    const undone = await unmarkSession({
+      cwd: w.repo,
+      env: w.env,
+      mark: outcome.undoId,
+      session: null,
+    });
+    expect(undone.kind).toBe('unmarked');
+    if (undone.kind !== 'unmarked') return;
+    expect(undone.failures).toEqual([]);
+    for (const id of closedNow) expect(show(w, id).status).toBe('open');
+  });
+
+  test('archive labels the earlier sessions’ records archived; thread unmark reopens them and removes the label, and says so', async () => {
+    const chain = await chainWorld();
+    const {w} = chain;
+    const outcome = await closeSession('archive', {
+      cwd: w.repo,
+      env: w.env,
+      reason: 'parked',
+      selector: null,
+      sessionId: null,
+    });
+    expect(outcome.kind).toBe('closed');
+    if (outcome.kind !== 'closed') return;
+    expect(outcome.failures).toEqual([]);
+    const earlier = [
+      chain.previous.fyi,
+      chain.previous.reply,
+      chain.first.fyi,
+      chain.sharedWithPrevious,
+    ];
+    for (const id of earlier) {
+      expect(show(w, id).status).toBe('closed');
+      expect(show(w, id).closeReason).toBe('archived: parked');
+      expect(show(w, id).labels).toContain('archived');
+    }
+    expect(show(w, chain.next.fyi).labels).not.toContain('archived');
+    expect(show(w, chain.previous.sharedOutside).labels).not.toContain(
+      'archived',
+    );
+
+    const undone = await unmarkSession({
+      cwd: w.repo,
+      env: w.env,
+      mark: outcome.undoId,
+      session: null,
+    });
+    expect(undone.kind).toBe('unmarked');
+    if (undone.kind !== 'unmarked') return;
+    expect(undone.failures).toEqual([]);
+    for (const id of earlier) {
+      expect(show(w, id).status).toBe('open');
+      expect(show(w, id).labels).not.toContain('archived');
+    }
+    // F12: undoing an archive REMOVES the label, and the line says so.
+    const lines = describeUnmarkOutcome(undone).lines.join('\n');
+    expect(lines).toContain('Label changes undone (archived removed): ');
+    expect(lines).not.toContain('Labels put back');
+  });
+
+  test('a chain that cannot be read whole: this session’s records are still closed, and one line names what could not be read (exit 1)', async () => {
+    const w = world();
+    const own = await filedRecord(w, 'fyi', 'The export is faster.');
+    addLabels(w, w.sessionBead, ['continues:t-gone']);
+    const outcome = await closeSession('done', {
+      cwd: w.repo,
+      env: w.env,
+      reason: null,
+      selector: null,
+      sessionId: null,
+    });
+    expect(outcome.kind).toBe('closed');
+    if (outcome.kind !== 'closed') return;
+    expect(outcome.closed.map((bead) => bead.id)).toEqual([own]);
+    expect(show(w, own).status).toBe('closed');
+    expect(outcome.chainProblems).toHaveLength(1);
+    expect(outcome.chainProblems[0]).toContain(
+      `${w.sessionBead} names continues:t-gone, but t-gone could not be read`,
+    );
+    const printed = describeCloseOutcome('thread done', outcome);
+    expect(printed.exitCode).toBe(1);
+    const warned = printed.lines.filter((line) =>
+      line.startsWith(
+        '⚠️ The records of the earlier sessions in this chain could not all be found, so some may still be open: ',
+      ),
+    );
+    expect(warned).toHaveLength(1);
   });
 });

@@ -108,6 +108,7 @@ function fixture(over: {
     beads: {
       problems: [],
       questions: over.questions ?? [],
+      records: [],
       requests: over.requests ?? [],
       session: issue('t-1', {
         issueType: 'session',

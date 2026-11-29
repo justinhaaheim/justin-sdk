@@ -35,6 +35,13 @@ export type OlderShownReason =
    */
   | 'indexUndated'
   /**
+   * home-base-qx61b.2.4: the session has an open fyi or reply record (the
+   * triage app's items, open until Justin archives them), read with no
+   * problems, and no other reason kept it. Without this the record would leave
+   * `thread inbox --json --all`, the only thing the triage app reads.
+   */
+  | 'openRecords'
+  /**
    * An untracked session is in the window when its transcript FILE was
    * written inside it; its last conversation record can be older.
    */
@@ -75,6 +82,12 @@ export const OLDER_SHOWN_GROUPS: readonly {
     emoji: '📄',
     reason: 'transcriptWritten',
     words: 'not tracked, its transcript file was written inside the window',
+  },
+  // home-base-qx61b.2.4: last, so the groups he knows keep their order.
+  {
+    emoji: '📬',
+    reason: 'openRecords',
+    words: 'with an FYI or answer you have not archived',
   },
 ];
 

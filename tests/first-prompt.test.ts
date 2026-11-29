@@ -72,8 +72,10 @@ interface World {
  * The one time zone of every CLI this file spawns, and of the day the tests
  * expect (home-base-ofqr8). `bun test` runs its own process in UTC without
  * setting `TZ`, so a child left to inherit the env ran in the Mac's zone: from
- * 4pm to midnight Pacific the two sides named different days. A zone 14 hours
- * from UTC keeps the tests checking that the hook records the LOCAL day.
+ * 4pm to midnight Pacific the two sides named different days. Kiritimati is
+ * UTC+14, so its date differs from UTC's from 10:00 to 24:00 UTC: only in
+ * those hours do the tests also catch a hook that records the UTC day instead
+ * of the local one.
  */
 const FIXTURE_TIME_ZONE = 'Pacific/Kiritimati';
 

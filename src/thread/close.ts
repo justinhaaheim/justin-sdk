@@ -74,7 +74,7 @@ import type {
 import type {CmuxRunner, CmuxTree} from './cmux';
 import type {RestoredTtys, SessionFileRead} from './cmux-session-file';
 import type {InputDraftWrite, WriteInputDraftInput} from './input-drafts';
-import type {LiveSessions} from './live-sessions';
+import type {LiveSessions, UnplacedLive} from './live-sessions';
 import type {
   GateOptions,
   GateSuggestion,
@@ -84,6 +84,7 @@ import type {
 } from './open-undo';
 import type {HookStore, Proc, ProcessRunner, SourceRead} from './pane-join';
 import type {EnvLike} from './paths';
+import type {ExportIndexRead} from './session-tree';
 import type {
   CmuxCloseRefusal,
   PidCommand,
@@ -95,7 +96,6 @@ import {appendFileSync, mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 
-import {brList, describeBrFailed} from '../beads/br';
 import {
   BODY_COLUMN,
   DETAIL_COLUMN,
@@ -172,9 +172,14 @@ import {liveSocketPath, socketSettingsJson} from './respawn';
 import {
   CONTINUED_BY_LABEL_PREFIX,
   HANDED_OFF_LABEL,
-  SESSION_LABEL,
   SID_LABEL_PREFIX,
 } from './session-bead';
+import {
+  corruptSightingsNote,
+  readSessionSightings,
+  sessionBeadSighting,
+} from './session-index';
+import {readExportIndex, readSessionTree} from './session-tree';
 import {staleKeepOf, staleRefsOnTty, staleSharersWords} from './stale-tty';
 import {recordTabs, tabRecordDir} from './tab-record';
 import {extractTranscriptMessages} from './transcript-messages';
@@ -261,10 +266,67 @@ export interface HandedOffSelection {
   skipped: {beadId: string; reason: string; title: string}[];
 }
 
-/** The handed-off session beads (`session` + `handed-off` labels), or why they could not be read. */
+/**
+ * `--handed-off` (home-base-v8z8d.2.2 D2): one live session's OWN session
+ * bead, read through the sessions index from the exports its sightings name.
+ */
+export interface HandedOffCandidate {
+  /** The `.beads/` directory whose export held it. */
+  beadsDir: string;
+  id: string;
+  labels: string[];
+  /** The repo the index records for its session bead, else its checkout's name. */
+  repo: string;
+  /** The live session it was read for (lowercased, as readLiveSessions keys it). */
+  sessionId: string;
+  title: string;
+}
+
+/** D2: a live session whose session bead could not be read; it is kept, with why. */
+export interface HandedOffUnread {
+  beadId: string | null;
+  reason: string;
+  repo: string | null;
+  sessionId: string;
+  title: string | null;
+}
+
+/**
+ * D2: every live session's own session bead, or why it could not be read.
+ * `failed` only when the sessions index itself cannot be read: it is one file,
+ * so its failure is every session's, and the run is refused.
+ */
 export type HandedOffRead =
-  | {beads: {id: string; labels: string[]; title: string}[]; kind: 'read'}
+  | {candidates: HandedOffCandidate[]; kind: 'read'; unread: HandedOffUnread[]}
   | {kind: 'failed'; reason: string};
+
+/** D4: why a live session was not selected. */
+export type HandedOffNotSelectedKind = 'not-handed-off' | 'skipped' | 'unread';
+
+/** D4 and D6: one live session --handed-off did not select, and why. */
+export interface HandedOffNotSelected {
+  beadId: string | null;
+  kind: HandedOffNotSelectedKind;
+  reason: string;
+  repo: string | null;
+  sessionId: string;
+  /** Its tab, when the live read placed it; else null. */
+  surfaceId: string | null;
+  title: string | null;
+  workspaceId: string | null;
+}
+
+/**
+ * D4 to D6: what `--handed-off` selected, and every live session it did not,
+ * each exactly once. `skipped` is selectHandedOff's own list, kept as it was.
+ */
+export interface HandedOffRunSelection {
+  notSelected: HandedOffNotSelected[];
+  selected: (HandedOffPick & {repo: string})[];
+  skipped: HandedOffSelection['skipped'];
+  /** Claude processes no source could name a session for (live.unplaced): kept. */
+  unplaced: UnplacedLive[];
+}
 
 /** Where a session resumes from, read from its transcript, or why not. */
 export type ResumeLookup =
@@ -361,8 +423,8 @@ export interface CloseState {
   notFound: CloseNotFound[];
   /** What passed the first pass of the gates, in order. */
   planned: CloseEntry[];
-  /** `--handed-off` only (D5): what it selected. */
-  selection?: HandedOffSelection;
+  /** `--handed-off` only (D5; home-base-v8z8d.2.2 D4 to D6): what it selected, and what not. */
+  selection?: HandedOffRunSelection;
   startedAt: string;
   /** `--tab` only: the run closes tabs, not workspaces. */
   tabMode?: true;
@@ -420,8 +482,11 @@ export interface CloseDeps {
   kill: (pid: number) => string | null;
   nowMs: () => number;
   ps: ProcessRunner;
-  /** `--handed-off` only: the handed-off session beads of this repo. */
-  readHandedOff: () => HandedOffRead;
+  /**
+   * `--handed-off` only (home-base-v8z8d.2.2 D7): the own session bead of each
+   * live session, in every repo, through the sessions index.
+   */
+  readHandedOff: (liveSessionIds: readonly string[]) => HandedOffRead;
   readHookStore: () => SourceRead<HookStore>;
   /** The live sessions (readLiveSessions), read only when --session is given. */
   readLive: () => Promise<LiveSessions>;
@@ -533,26 +598,131 @@ function realAppendLog(path: string): (line: CloseLogLine) => string | null {
 }
 
 /**
- * D5: the session beads of the repo this runs in that carry `handed-off`,
- * closed ones included (a closed bead's Claude may still run). A failed read
- * is a failure, never "none" (critical rule 7).
+ * home-base-v8z8d.2.2 D1, D2, D8: the own session bead of each LIVE session,
+ * in whichever repo holds it, read the way the inbox reads it (loadSession):
+ * the session's `created` sighting in the sessions index names the bead and
+ * its `.beads/` directory, and readSessionTree reads it from the EXPORTS of
+ * that directory and every other one the session's sightings name. No br call
+ * (D8: no SDK writer removes `handed-off` or `continued-by:`, so a lagging
+ * export can only miss a handoff, which keeps the tab). Anything that cannot
+ * be read keeps its session, with why; never "not handed off" (rule 7).
  */
-function realReadHandedOff(cwd: string, env: EnvLike): HandedOffRead {
-  const listed = brList(
-    {cwd, env},
-    {all: true, labels: [SESSION_LABEL, HANDED_OFF_LABEL]},
-  );
-  if (listed.kind === 'failed') {
-    return {kind: 'failed', reason: describeBrFailed(listed)};
-  }
-  return {
-    beads: listed.issues.map((issue) => ({
-      id: issue.id,
-      labels: issue.labels,
-      title: issue.title,
-    })),
-    kind: 'read',
+function realReadHandedOff(
+  liveSessionIds: readonly string[],
+  env: EnvLike,
+): HandedOffRead {
+  // One read of each export per run, shared by every session (loadSession's
+  // LoadCache does the same).
+  const indexes = new Map<string, ExportIndexRead>();
+  const readIndex = (dir: string): ExportIndexRead => {
+    const known = indexes.get(dir);
+    if (known != null) return known;
+    const indexed = readExportIndex(dir);
+    indexes.set(dir, indexed);
+    return indexed;
   };
+  const candidates: HandedOffCandidate[] = [];
+  const unread: HandedOffUnread[] = [];
+  for (const sessionId of liveSessionIds) {
+    const read = readSessionSightings(sessionId, env);
+    if (read.kind === 'failed') {
+      return {
+        kind: 'failed',
+        reason: `the sessions index ${tildeText(read.path)} could not be read: ${read.error}`,
+      };
+    }
+    const keep = (
+      reason: string,
+      known: {beadId: string; repo: string} | null = null,
+      title: string | null = null,
+    ): void => {
+      unread.push({
+        beadId: known?.beadId ?? null,
+        reason,
+        repo: known?.repo ?? null,
+        sessionId,
+        title,
+      });
+    };
+    if (read.kind === 'missing') {
+      keep(
+        `the sessions index ${tildeText(read.path)} does not exist, so no session bead can be found for it`,
+      );
+      continue;
+    }
+    const created = sessionBeadSighting(read.sightings);
+    const known =
+      created == null
+        ? null
+        : {
+            beadId: created.beadId,
+            repo: created.repo ?? basename(created.checkoutPath),
+          };
+    const corrupt = corruptSightingsNote(read);
+    if (corrupt != null) {
+      keep(`the ${corrupt}`, known);
+      continue;
+    }
+    if (created == null || known == null) {
+      keep(
+        `no session bead is recorded for it in the sessions index ${tildeText(read.path)}`,
+      );
+      continue;
+    }
+    // The session bead's own directory first, then every other one the index
+    // names for it. A copy anywhere else is never read (AC 5).
+    const tree = readSessionTree({
+      beadsDirs: [
+        created.beadsDir,
+        ...read.sightings.map((sighting) => sighting.beadsDir),
+      ],
+      readIndex,
+      sessionBeadId: created.beadId,
+      sessionId,
+    });
+    // D2: a bead counts only when every export its sightings name was read,
+    // even when it was found in one that could be.
+    if (tree.problems.length > 0) {
+      keep(
+        `not every beads export its sessions index sightings name could be read: ${tree.problems.join('; ')}`,
+        known,
+        tree.session?.title ?? null,
+      );
+      continue;
+    }
+    if (tree.session == null) {
+      keep(
+        `${tree.sessionMissing ?? `${created.beadId} was not found`}; its export may be behind its database`,
+        known,
+      );
+      continue;
+    }
+    // Not in the design (deviation, recorded on the bead): a bead the index
+    // names for this session whose one sid: label names ANOTHER session would
+    // select that other session's tab. Whose bead it is cannot be told, so
+    // this session is kept, and the bead selects nothing.
+    const sids = tree.session.labels
+      .filter((label) => label.startsWith(SID_LABEL_PREFIX))
+      .map((label) => label.slice(SID_LABEL_PREFIX.length).toLowerCase());
+    const [onlySid] = sids;
+    if (sids.length === 1 && onlySid != null && onlySid !== sessionId) {
+      keep(
+        `its session bead ${tree.session.id} names session ${onlySid} in its sid: label, not this one, so whose bead it is cannot be told`,
+        known,
+        tree.session.title,
+      );
+      continue;
+    }
+    candidates.push({
+      beadsDir: tree.session.beadsDir,
+      id: tree.session.id,
+      labels: tree.session.labels,
+      repo: known.repo,
+      sessionId,
+      title: tree.session.title,
+    });
+  }
+  return {candidates, kind: 'read', unread};
 }
 
 /**
@@ -599,6 +769,93 @@ export function selectHandedOff(
     });
   }
   return {selected, skipped};
+}
+
+const NOT_SELECTED_ORDER: readonly HandedOffNotSelectedKind[] = [
+  'unread',
+  'skipped',
+  'not-handed-off',
+];
+
+/**
+ * home-base-v8z8d.2.2 D3 and D4: selectHandedOff (unchanged) over the live
+ * sessions' own session beads, then every live session accounted for exactly
+ * once: selected, or not selected with one reason. A pick counts only for the
+ * live session whose bead made it, so a bead never selects another session.
+ */
+export function handedOffSelection(
+  read: Extract<HandedOffRead, {kind: 'read'}>,
+  live: Extract<LiveSessions, {kind: 'read'}>,
+): HandedOffRunSelection {
+  const picked = selectHandedOff(read.candidates, (sessionId) =>
+    live.bySessionId.has(sessionId),
+  );
+  const selected: HandedOffRunSelection['selected'] = [];
+  const notSelected: HandedOffNotSelected[] = [];
+  for (const [sessionId, found] of live.bySessionId) {
+    const tab = {surfaceId: found.surfaceId, workspaceId: found.workspaceId};
+    const unread = read.unread.find((entry) => entry.sessionId === sessionId);
+    if (unread != null) {
+      notSelected.push({...unread, ...tab, kind: 'unread'});
+      continue;
+    }
+    const candidate = read.candidates.find(
+      (entry) => entry.sessionId === sessionId,
+    );
+    if (candidate == null) {
+      // The read's contract is one answer per live session; a session it
+      // left out is kept, never taken as "not handed off" (rule 7).
+      notSelected.push({
+        beadId: null,
+        kind: 'unread',
+        reason: 'its session bead was not read',
+        repo: null,
+        sessionId,
+        title: null,
+        ...tab,
+      });
+      continue;
+    }
+    const pick = picked.selected.find(
+      (entry) => entry.beadId === candidate.id && entry.sessionId === sessionId,
+    );
+    if (pick != null) {
+      selected.push({...pick, repo: candidate.repo});
+      continue;
+    }
+    const base = {
+      beadId: candidate.id,
+      repo: candidate.repo,
+      sessionId,
+      title: candidate.title,
+      ...tab,
+    };
+    if (!candidate.labels.includes(HANDED_OFF_LABEL)) {
+      notSelected.push({
+        ...base,
+        kind: 'not-handed-off',
+        reason: 'its session bead has no handed-off label',
+      });
+      continue;
+    }
+    const skip = picked.skipped.find((entry) => entry.beadId === candidate.id);
+    notSelected.push({
+      ...base,
+      kind: 'skipped',
+      reason:
+        skip?.reason ?? 'another session bead already selected this session',
+    });
+  }
+  notSelected.sort(
+    (a, b) =>
+      NOT_SELECTED_ORDER.indexOf(a.kind) - NOT_SELECTED_ORDER.indexOf(b.kind),
+  );
+  return {
+    notSelected,
+    selected,
+    skipped: picked.skipped,
+    unplaced: live.unplaced,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1342,6 +1599,20 @@ function tabWords(tab: CloseTab): string {
     : `only this tab; the workspace stays open with its other ${tab.siblings} tabs, which are not signalled`;
 }
 
+/** `--handed-off` (home-base-v8z8d.2.2 D5): where the live read placed a session or process. */
+function liveTabWords(entry: {
+  surfaceId: string | null;
+  workspaceId: string | null;
+}): string {
+  if (entry.surfaceId != null && entry.workspaceId != null) {
+    return `tab ${entry.surfaceId} in workspace ${entry.workspaceId}`;
+  }
+  if (entry.workspaceId != null) {
+    return `workspace ${entry.workspaceId}; which of its tabs could not be told`;
+  }
+  return 'not placed in any cmux tab';
+}
+
 function resumeWords(entry: CloseEntry): string {
   if (entry.resumeCommand != null) {
     return entry.resumeNote == null
@@ -1562,7 +1833,7 @@ export function renderClose(state: CloseState, style: OutputStyle): string {
   );
 
   if (state.selection != null) {
-    const {selected, skipped} = state.selection;
+    const {notSelected, selected, unplaced} = state.selection;
     blocks.push(header(`Selected by --handed-off (${selected.length})`, '🤝'));
     blocks.push(
       selected.length === 0
@@ -1573,6 +1844,7 @@ export function renderClose(state: CloseState, style: OutputStyle): string {
                 `--session ${pick.sessionId}`,
                 [
                   {label: 'Title', value: pick.title},
+                  {label: 'Repo', value: pick.repo},
                   {label: 'Bead', value: pick.beadId},
                   {label: 'Successor', value: pick.successor},
                 ],
@@ -1581,14 +1853,54 @@ export function renderClose(state: CloseState, style: OutputStyle): string {
             ),
           ),
     );
-    if (skipped.length > 0) {
-      const counts = new Map<string, number>();
-      for (const entry of skipped) {
-        counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
-      }
+    // home-base-v8z8d.2.2 D5: every live session not selected, with why.
+    blocks.push(
+      header(
+        `Not selected by --handed-off (${notSelected.length} live ${notSelected.length === 1 ? 'session' : 'sessions'})`,
+        '🛡️',
+      ),
+    );
+    blocks.push(
+      notSelected.length === 0
+        ? prose('Nothing.')
+        : spacedList(
+            notSelected.map((entry) =>
+              block(
+                `--session ${entry.sessionId}`,
+                [
+                  {label: 'Title', value: entry.title ?? 'unknown'},
+                  {label: 'Bead', value: entry.beadId ?? 'unknown'},
+                  {label: 'Repo', value: entry.repo ?? 'unknown'},
+                  {label: 'Tab', value: liveTabWords(entry)},
+                  {label: 'Why', value: entry.reason},
+                ],
+                style,
+              ),
+            ),
+          ),
+    );
+    if (unplaced.length > 0) {
       blocks.push(
-        prose(
-          `Not selected: ${[...counts.entries()].map(([reason, count]) => `${count} handed-off ${count === 1 ? 'bead' : 'beads'}: ${reason}`).join('; ')}.`,
+        header(
+          `Not selected by --handed-off: Claude processes whose session could not be told (${unplaced.length})`,
+          '🛡️',
+        ),
+      );
+      blocks.push(
+        spacedList(
+          unplaced.map((entry) =>
+            block(
+              `pid ${entry.pid ?? 'unknown'}`,
+              [
+                {label: 'Tab', value: liveTabWords(entry)},
+                {
+                  label: 'Why',
+                  value: `kept: its session could not be told (${entry.detail})`,
+                },
+              ],
+              style,
+            ),
+          ),
         ),
       );
     }
@@ -2148,7 +2460,7 @@ async function closeTabs(input: {
   logPath: string;
   ownSurface: string | null;
   ownWorkspace: string | null;
-  selection: HandedOffSelection | null;
+  selection: HandedOffRunSelection | null;
   sessions: readonly string[];
   style: OutputStyle;
 }): Promise<CloseResult> {
@@ -3260,7 +3572,8 @@ export function closeDepsOf(
     nowMs: deps.nowMs ?? (() => Date.now()),
     ps: deps.ps ?? realProcessRunner(),
     readHandedOff:
-      deps.readHandedOff ?? (() => realReadHandedOff(process.cwd(), env)),
+      deps.readHandedOff ??
+      ((liveSessionIds) => realReadHandedOff(liveSessionIds, env)),
     readHookStore:
       deps.readHookStore ?? (() => readHookStore(defaultHookStorePath(home))),
     readLive:
@@ -3483,7 +3796,7 @@ export async function closeWorkspaces(
 
   // ---- 3b. --handed-off (D5): its sessions join the --session list ----
   const sessions = [...options.sessions];
-  let selection: HandedOffSelection | null = null;
+  let selection: HandedOffRunSelection | null = null;
   if (handedOff) {
     const live = await readLiveOnce();
     if (live.kind === 'failed') {
@@ -3491,15 +3804,15 @@ export async function closeWorkspaces(
         `--handed-off selects only sessions a live Claude process holds, and the live sessions could not be read: ${live.reason}`,
       );
     }
-    const beads = full.readHandedOff();
+    // home-base-v8z8d.2.2 D2: each live session's own session bead, in every
+    // repo, through the sessions index.
+    const beads = full.readHandedOff([...live.bySessionId.keys()]);
     if (beads.kind === 'failed') {
       return refuse(
-        `--handed-off could not read the handed-off session beads: ${beads.reason}`,
+        `--handed-off could not read the session beads of the live sessions: ${beads.reason}`,
       );
     }
-    selection = selectHandedOff(beads.beads, (sessionId) =>
-      live.bySessionId.has(sessionId),
-    );
+    selection = handedOffSelection(beads, live);
     for (const pick of selection.selected) {
       if (!sessions.some((given) => given.toLowerCase() === pick.sessionId)) {
         sessions.push(pick.sessionId);

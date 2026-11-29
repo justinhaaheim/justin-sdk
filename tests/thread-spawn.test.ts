@@ -23,9 +23,12 @@ import {basename, dirname, join} from 'path';
 
 import {DEFAULT_COMPONENT_CONFIG, renderConfigSchema} from '../src/sdk-config';
 import {chainNameText} from '../src/thread/chain-name';
-import {probeChainNameClaim} from '../src/thread/chain-name-claim';
+import {
+  chainNameClaimVerdict,
+  probeChainNameClaim,
+} from '../src/thread/chain-name-claim';
 import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
-import {chainNamesPath} from '../src/thread/chain-names';
+import {captureNamesChains, chainNamesPath} from '../src/thread/chain-names';
 import {resolveThreadConfig} from '../src/thread/config';
 import {SPAWN_DEFAULTS} from '../src/thread/defaults';
 import {
@@ -149,12 +152,14 @@ function treeJson(
  * `tree --all` (the name record's read, B3) and `tree --workspace` (the tab
  * lookup, home-base-edf4y) answer treeJson() unless `screen` overrides them;
  * `read-screen` answers the next of `screen.screens` (the last repeats), or
- * `screen.read` when set.
+ * `screen.read` when set. `screen.allTrees` answers successive `tree --all`
+ * reads in turn, the last repeating (home-base-9fp8c.7).
  */
 function fakeCmux(
   answers: Partial<Record<string, CmuxCall>> = {},
   screen: {
     allTree?: CmuxCall;
+    allTrees?: CmuxCall[];
     read?: CmuxCall;
     screens?: string[];
     tabTree?: CmuxCall;
@@ -163,13 +168,26 @@ function fakeCmux(
   const calls: string[][] = [];
   const screens = screen.screens ?? [CLAUDE_UP];
   let reads = 0;
+  let allReads = 0;
   const run = (args: readonly string[]): Promise<CmuxCall> => {
     calls.push([...args]);
     const preset = answers[args[0] ?? ''];
     if (preset != null) return Promise.resolve(preset);
+    if (args.includes('tree') && args.includes('--all')) {
+      const queued = screen.allTrees;
+      const next =
+        queued == null
+          ? undefined
+          : queued[Math.min(allReads, queued.length - 1)];
+      allReads += 1;
+      return Promise.resolve(
+        next ?? screen.allTree ?? {kind: 'ok', stdout: treeJson()},
+      );
+    }
     if (args.includes('tree')) {
-      const override = args.includes('--all') ? screen.allTree : screen.tabTree;
-      return Promise.resolve(override ?? {kind: 'ok', stdout: treeJson()});
+      return Promise.resolve(
+        screen.tabTree ?? {kind: 'ok', stdout: treeJson()},
+      );
     }
     if (args[0] === 'read-screen') {
       if (screen.read != null) return Promise.resolve(screen.read);
@@ -785,6 +803,51 @@ describe('thread spawn: "Opened" only once claude is seen running (home-base-edf
     expect(failed.lines[0]).toBe(
       `thread spawn: failed: a workspace WAS opened: workspace:9 "${NAME}".`,
     );
+  });
+
+  describe('home-base-9fp8c.7: cmux lists the new ref late', () => {
+    const NOT_YET: CmuxCall = {
+      kind: 'ok',
+      stdout: JSON.stringify({
+        windows: [{id: 'W-1', ref: 'window:1', workspaces: []}],
+      }),
+    };
+    const allReads = (cmux: ReturnType<typeof fakeCmux>) =>
+      cmux.calls.filter(
+        (args) => args.includes('tree') && args.includes('--all'),
+      ).length;
+
+    test('listed on the third read: the name is recorded, and the tab is read by its uuid', async () => {
+      const cmux = fakeCmux(
+        {},
+        {allTrees: [NOT_YET, NOT_YET, {kind: 'ok', stdout: treeJson()}]},
+      );
+      const result = await spawnWith(world(), cmux);
+      expect(result.exitCode).toBe(0);
+      expect(result.lines.join('\n')).toContain(
+        `its name is recorded as the tool's in workspace-names.jsonl (${NEW_WS})`,
+      );
+      expect(allReads(cmux)).toBe(3);
+      expect(cmux.calls.at(-1)).toEqual(READ);
+    });
+
+    test('never listed: the warning names the 5 s it waited, and claude is still looked for by the ref', async () => {
+      const cmux = fakeCmux({}, {allTrees: [NOT_YET]});
+      const result = await spawnWith(world(), cmux);
+      expect(result.exitCode).toBe(0);
+      expect(result.lines.join('\n')).toContain(
+        `its name was NOT recorded as the tool's, so a later sync may keep it as if Justin had typed it: cmux reported the new workspace as workspace:9, which no open workspace has as its ref (still not listed after waiting 5 s)`,
+      );
+      expect(allReads(cmux)).toBe(8);
+      expect(cmux.calls).toContainEqual([
+        '--json',
+        '--id-format',
+        'both',
+        'tree',
+        '--workspace',
+        'workspace:9',
+      ]);
+    });
   });
 
   test('cmux not confirming a workspace is the other exit 1: no screen read, no "WAS opened"', async () => {
@@ -1728,6 +1791,56 @@ describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
       expect(flat(dry.lines)).toContain(why);
       expect(flat(dry.lines)).toContain(`Workspace: ${DEFAULT_NAME}`);
     }
+  });
+
+  // home-base-9fp8c.6: a real spawn into a repo on v0.76.8 printed nothing.
+  // This SDK's resolver read that repo's knobs as off, while its own older
+  // capture named the chain anyway. The probe now comes first.
+  test('a target whose knobs read off here but whose SDK predates the claim: cannot, with the old-SDK reason, and the Chain name line printed', async () => {
+    const w = world();
+    // sessionBeads on, nameWorkspaces absent: this resolver reads it as off.
+    writeFileSync(
+      join(w.tagged, 'justin-sdk.config.json'),
+      JSON.stringify({
+        componentConfig: {thread: {sessionBeads: true}},
+        projectTag: 'SPWN',
+      }),
+    );
+    installSdk(w, 'old');
+    expect(captureNamesChains(w.tagged, w.env)).toBe(false);
+    const why = 'cannot claim a reserved name (it predates home-base-9fp8c.2)';
+    const verdict = chainNameClaimVerdict(w.tagged, w.env);
+    expect(verdict.kind).toBe('cannot');
+    expect(verdict.kind === 'cannot' ? verdict.reason : '').toContain(why);
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {remoteControl: true}), cmux);
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(chainNamesPath(w.env))).toBe(false);
+    const made = newWorkspace(cmux.calls);
+    expect(argAfter(made, '--name')).toBe(DEFAULT_NAME);
+    expect(reservationOf(argAfter(made, '--command') ?? '')).toBeNull();
+    const text = flat(result.lines);
+    expect(text).toContain(
+      'Chain name: no chain name was reserved, so the session opens without one:',
+    );
+    expect(text).toContain(why);
+    // The same SDK able to claim, with these knobs: off, and no line, as before.
+    const off = world();
+    writeFileSync(
+      join(off.tagged, 'justin-sdk.config.json'),
+      JSON.stringify({
+        componentConfig: {thread: {sessionBeads: true}},
+        projectTag: 'SPWN',
+      }),
+    );
+    installSdk(off, 'current');
+    expect(chainNameClaimVerdict(off.tagged, off.env)).toEqual({kind: 'off'});
+    const quiet = await spawnSession(
+      options(off, {remoteControl: true}),
+      fakeCmux(),
+    );
+    expect(quiet.exitCode).toBe(0);
+    expect(flat(quiet.lines)).not.toContain('Chain name');
   });
 
   test('an SDK that can claim: the probe follows the symlink to it, and the dry run names it', async () => {

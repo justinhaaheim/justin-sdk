@@ -6,7 +6,16 @@ import type {PausedLine, PauseLine, QuietState} from '../src/quiet/state';
 
 import {afterEach, describe, expect, test} from 'bun:test';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  appendFileSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -136,6 +145,10 @@ function resolveInChild(
     }
   }
   env.HOME = home;
+  // J7 (home-base-9uobg.10): the guard compares with tmpdir(), so the child's
+  // TMPDIR is a sibling of its HOME: its default is then outside its tmpdir,
+  // as the real one is.
+  env.TMPDIR = join(dir, 'child-tmp');
   if (nodeEnv != null) env.NODE_ENV = nodeEnv;
   const run = spawnSync(process.execPath, [script], {
     encoding: 'utf8',
@@ -149,10 +162,32 @@ function resolveInChild(
 
 describe('paths', () => {
   test('QUIET_STATE_DIR wins, then XDG_STATE_HOME', () => {
-    expect(quietStateDir({QUIET_STATE_DIR: '/x/q', XDG_STATE_HOME: '/y'})).toBe(
-      '/x/q',
+    // J7: under bun test only directories under tmpdir() resolve.
+    const x = join(tmpdir(), 'x', 'q');
+    const y = join(tmpdir(), 'y');
+    expect(quietStateDir({QUIET_STATE_DIR: x, XDG_STATE_HOME: y})).toBe(x);
+    expect(quietStateDir({XDG_STATE_HOME: y})).toBe(join(y, 'quiet'));
+  });
+
+  test('[NC-J7] under bun test, any directory outside tmpdir() throws, also after a test changed HOME in-process (S9)', () => {
+    // Paths only: with the guard broken, nothing here writes or reads a file.
+    const realXdg = join(homedir(), '.local', 'state');
+    expect(() => quietStateDir({QUIET_STATE_DIR: '/x/q'})).toThrow(
+      'under bun test',
     );
-    expect(quietStateDir({XDG_STATE_HOME: '/y'})).toBe('/y/quiet');
+    expect(() => quietStateDir({XDG_STATE_HOME: '/y'})).toThrow(
+      'under bun test',
+    );
+    const home = process.env.HOME;
+    try {
+      process.env.HOME = join(tmpdir(), 'changed-home');
+      expect(() => quietStateDir({XDG_STATE_HOME: realXdg})).toThrow(
+        'under bun test',
+      );
+    } finally {
+      if (home == null) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
   });
 
   test('[NC-guard] under bun test, resolving to the real state directory throws', () => {
@@ -215,19 +250,21 @@ describe('paths', () => {
   });
 
   test('the files sit in the state dir, the session markers per episode (D6)', () => {
-    const paths = quietPaths({QUIET_STATE_DIR: '/s'});
+    // J7: a directory under tmpdir(), the only kind a test may resolve.
+    const s = join(tmpdir(), 's');
+    const paths = quietPaths({QUIET_STATE_DIR: s});
     expect(paths).toEqual({
       // F1: the lock the CLI takes.
-      dir: '/s',
-      lock: '/s/quiet.lock',
-      paused: '/s/paused.jsonl',
-      sessions: '/s/sessions',
-      state: '/s/state.json',
-      watchdogLog: '/s/watchdog.log',
+      dir: s,
+      lock: join(s, 'quiet.lock'),
+      paused: join(s, 'paused.jsonl'),
+      sessions: join(s, 'sessions'),
+      state: join(s, 'state.json'),
+      watchdogLog: join(s, 'watchdog.log'),
     });
-    expect(
-      sessionMarkerPath({QUIET_STATE_DIR: '/s'}, EPISODE, 'sid', 'on'),
-    ).toBe(`/s/sessions/${EPISODE}/sid.on`);
+    expect(sessionMarkerPath({QUIET_STATE_DIR: s}, EPISODE, 'sid', 'on')).toBe(
+      join(s, 'sessions', EPISODE, 'sid.on'),
+    );
   });
 });
 
@@ -299,14 +336,14 @@ describe('paused.jsonl (D5)', () => {
       event(101, {kind: 'resume-skipped', why: 'start-time-differs'}),
     ];
     for (const line of lines) {
-      expect(appendPausedLine(env, line).kind).toBe('written');
+      expect(appendPausedLine(env, line, 'held').kind).toBe('written');
     }
     expect(readPausedLines(env)).toMatchObject({kind: 'read', lines});
   });
 
   test('one bad line makes the whole file unreadable, naming the line', () => {
     const env = freshEnv();
-    appendPausedLine(env, pauseLine(101));
+    appendPausedLine(env, pauseLine(101), 'held');
     const path = quietPaths(env).paused;
     writeFileSync(
       path,
@@ -317,12 +354,116 @@ describe('paused.jsonl (D5)', () => {
     if (read.kind === 'unreadable') expect(read.why).toContain('line 2');
   });
 
-  test('a torn last line (no newline, half a record) is unreadable', () => {
+  test('[NC-H2-state] H2: a torn last line (no newline, half a record) is ignored and named; torn in the middle, the file is unreadable', () => {
     const env = freshEnv();
-    appendPausedLine(env, pauseLine(101));
+    appendPausedLine(env, pauseLine(101), 'held');
     const path = quietPaths(env).paused;
-    writeFileSync(path, `${readFileSync(path, 'utf8')}{"v":1,"ki`);
+    const whole = readFileSync(path, 'utf8');
+    writeFileSync(path, `${whole}{"v":1,"ki`);
+    const read = readPausedLines(env);
+    if (read.kind !== 'read') throw new Error(JSON.stringify(read));
+    expect(read.lines).toHaveLength(1);
+    expect(read.fragment).toContain('10 bytes have no newline');
+    writeFileSync(path, `{"v":1,"ki\n${whole}`);
     expect(readPausedLines(env).kind).toBe('unreadable');
+  });
+
+  test('[NC-J2-state] J2: an append after a fragment cuts it first, says so, and the record stays readable; a cut that fails writes nothing', () => {
+    const env = freshEnv();
+    appendPausedLine(env, pauseLine(101), 'held');
+    const path = quietPaths(env).paused;
+    const whole = readFileSync(path, 'utf8');
+    writeFileSync(path, `${whole}{"v":1,"ki`);
+    const next = appendPausedLine(env, pauseLine(102), 'held');
+    expect(next).toMatchObject({
+      cut: 'cut off a fragment of 10 bytes at the end of the record first',
+      kind: 'written',
+    });
+    const read = readPausedLines(env);
+    if (read.kind !== 'read') throw new Error(JSON.stringify(read));
+    expect(read.fragment).toBeNull();
+    expect(read.lines.map((line) => line.pid)).toEqual([101, 102]);
+    // Only a fragment, no newline at all: cut to nothing.
+    writeFileSync(path, '{"v":1');
+    expect(appendPausedLine(env, pauseLine(103), 'held').kind).toBe('written');
+    expect(readFileSync(path, 'utf8')).toBe(
+      `${JSON.stringify(pauseLine(103))}\n`,
+    );
+    // A truncate that fails: the append fails and writes nothing.
+    writeFileSync(path, `${whole}{"v":1,"ki`);
+    const refused = appendPausedLine(env, pauseLine(104), 'held', {
+      size: (fd) => fstatSync(fd).size,
+      truncate: () => {
+        throw new Error('EROFS: read-only file system');
+      },
+      write: () => {
+        throw new Error('must not be written');
+      },
+    });
+    expect(refused).toMatchObject({kind: 'failed'});
+    expect(readFileSync(path, 'utf8')).toBe(`${whole}{"v":1,"ki`);
+  });
+
+  test('[NC-K1-state] K1: without the lock a fragment is never cut and nothing is written; with it, a record that grew while the append looked is never cut', () => {
+    const env = freshEnv();
+    appendPausedLine(env, pauseLine(101), 'held');
+    const path = quietPaths(env).paused;
+    const whole = readFileSync(path, 'utf8');
+    const damaged = `${whole}{"v":1,"ki`;
+    writeFileSync(path, damaged);
+    const lockless = appendPausedLine(env, pauseLine(102), 'not-held');
+    expect(lockless).toMatchObject({kind: 'failed'});
+    if (lockless.kind !== 'failed') throw new Error('unreachable');
+    expect(lockless.error).toContain('only a command holding the lock');
+    expect(readFileSync(path, 'utf8')).toBe(damaged);
+    // Another appender writes a whole line between this append's first look
+    // and its cut: nothing is cut, nothing of this append is written.
+    const other = `${JSON.stringify(pauseLine(103))}\n`;
+    let looks = 0;
+    const grew = appendPausedLine(env, pauseLine(104), 'held', {
+      size: (fd) => {
+        looks += 1;
+        const size = fstatSync(fd).size;
+        if (looks === 1) appendFileSync(path, other);
+        return size;
+      },
+      truncate: () => {
+        throw new Error('must not be cut');
+      },
+      write: () => {
+        throw new Error('must not be written');
+      },
+    });
+    expect(grew).toMatchObject({kind: 'failed'});
+    if (grew.kind !== 'failed') throw new Error('unreachable');
+    expect(grew.error).toContain('while this append looked at its fragment');
+    expect(readFileSync(path, 'utf8')).toBe(`${damaged}${other}`);
+  });
+
+  test('[NC-J5-state] J5: a FIFO, a symlink or a directory named state.json or paused.jsonl is unreadable and never opened', () => {
+    const env = freshEnv();
+    const paths = quietPaths(env);
+    mkdirSync(paths.dir, {recursive: true});
+    const target = join(paths.dir, 'target.json');
+    writeFileSync(target, '{}');
+    symlinkSync(target, paths.state);
+    expect(readQuietState(env)).toMatchObject({
+      kind: 'unreadable',
+      why: 'it is not a regular file (a symlink)',
+    });
+    mkdirSync(paths.paused);
+    expect(readPausedLines(env)).toMatchObject({
+      kind: 'unreadable',
+      why: 'it is not a regular file (a directory)',
+    });
+    // A FIFO: mkfifo, then the reader must return at once (a blocking open would hang this test).
+    rmSync(paths.paused, {recursive: true});
+    const fifo = spawnSync('/usr/bin/mkfifo', [paths.paused]);
+    expect(fifo.status).toBe(0);
+    expect(readPausedLines(env)).toMatchObject({
+      kind: 'unreadable',
+      why: 'it is not a regular file (a FIFO)',
+    });
   });
 
   test('every kind parses, and an unknown kind does not', () => {

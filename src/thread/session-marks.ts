@@ -18,7 +18,12 @@
  *
  * The session's open light records (`fyi` / `reply` + `sid:<id>`,
  * home-base-qx61b.2 R2) are closed with the same reason, and on archive each
- * also gets the label `archived` (in the undo line's labelChanges).
+ * also gets the label `archived` (in the undo line's labelChanges). So are the
+ * open records of every session BEFORE it in its handoff chain (home-base-
+ * qx61b.2.3 F2): a handoff carries requests and questions but never records,
+ * and the old tab is usually closed unmarked, so nothing else would close
+ * them. The chain is the one walk, chain-walk.ts. What of it cannot be read
+ * is printed in one line and makes the exit 1; what was found is closed.
  *
  * Requests and questions are found by label (`request` / `ask` + `sid:<id>`)
  * in EVERY beads DB the index names for the session, so a request adopted in a
@@ -51,6 +56,18 @@
  * "Left with another session" with the session that holds it. The last session
  * to hold a bead closes or releases it as above.
  *
+ * THE SESSIONS BEFORE IT IN ITS HANDOFF CHAIN ARE NOT "ANOTHER SESSION", WITH
+ * `componentConfig.thread.doneClosesCarried` ON (default off; home-base-
+ * qx61b.5). Off, everything in this paragraph is skipped. The pickup ADDS the successor's `sid:` and leaves the
+ * earlier ones, so marking the newest session of a chain used to leave every
+ * carried request and question open, held by its own predecessor. A request or
+ * question whose other `sid:` labels are all earlier sessions of the chain is
+ * this mark's: a request any of those sessions filed (its child) is closed,
+ * one they adopted is released and loses their `sid:` labels too. A session
+ * after this one, or outside the chain, still holds the bead. When any part of
+ * the chain before it cannot be read, requests and questions are judged by the
+ * rule above, so a partial read never closes more, and the problem is named.
+ *
  *   thread unmark [--session <bead|sid>]
  *                                   reverses the newest done/archive not yet
  *                                   undone (for that session, or of all):
@@ -68,6 +85,7 @@
  */
 
 import type {BrIssue} from '../beads/br';
+import type {ChainBead, ChainWalk} from './chain-walk';
 import type {MarkUndoRecord} from './marks-undo';
 import type {EnvLike} from './paths';
 import type {FoundSession, LocatedIssue} from './session-select';
@@ -76,10 +94,12 @@ import type {StatusFileWrite} from './status-file';
 import {
   brChildren,
   brClose,
+  brList,
   brReopen,
   brShow,
   brUpdate,
   describeBrFailed,
+  resolveRecordedBeadsDb,
 } from '../beads/br';
 import {
   ARCHIVED_LABEL,
@@ -91,6 +111,7 @@ import {
   QUESTION_BEAD_TYPE,
   REPLY_LABEL,
 } from './ask-format';
+import {resolveThreadConfig} from './config';
 import {
   appendMarkUndo,
   appendUndone,
@@ -258,6 +279,12 @@ export async function runThreadNote(
 // ---------------------------------------------------------------------------
 
 export interface CloseSessionOptions {
+  /**
+   * How one bead is closed; default `brClose`. A test injects one that fails
+   * for one bead (home-base-qx61b.2.3 F4), so a close that fails after its
+   * label was written is proven to be reported.
+   */
+  closeBead?: typeof brClose;
   cwd?: string;
   env?: EnvLike;
   /**
@@ -278,6 +305,11 @@ export interface CloseSessionOptions {
    * false. The cmux workspace is never closed.
    */
   stop?: boolean;
+  /**
+   * How the session's handoff chain is walked (F2); default: the one walk,
+   * chain-walk.ts, over the real readers. Tests may inject one.
+   */
+  walkChainOf?: (beadId: string) => ChainWalk;
 }
 
 export type CloseMode = 'archive' | 'done';
@@ -296,7 +328,26 @@ export interface LeftWithOthers extends ClosedBead {
 export type CloseSessionOutcome =
   | {
       alreadyClosed: boolean;
+      /**
+       * F2: open records of the sessions before this one in its handoff
+       * chain that a session OUTSIDE the chain also holds: left exactly as
+       * they are, nothing written to them.
+       */
+      chainLeft: LeftWithOthers[];
+      /**
+       * F2: what of the chain before this session could not be read, each
+       * naming the bead, DB or session. Non-empty means exit 1: some of the
+       * earlier sessions' records may still be open, and (qx61b.5) requests
+       * and questions were judged by today's rule, so one an earlier session
+       * also holds was left with it.
+       */
+      chainProblems: string[];
       closed: ClosedBead[];
+      /**
+       * qx61b.5: `componentConfig.thread.doneClosesCarried` as read for this
+       * mark. Off, requests and questions were judged by the old rule.
+       */
+      closesCarried: boolean;
       failures: string[];
       kind: 'closed';
       /** Children of the closed beads that are still open (br --force leaves them). */
@@ -367,6 +418,144 @@ function nameHolder(sessionId: string, env: EnvLike): string {
   return created == null ? sessionId : `${created.beadId} (${sessionId})`;
 }
 
+/**
+ * The real walk of a session's handoff chain (F2): chain-walk.ts over its real
+ * readers, except that the marked session's own bead is the copy `br show`
+ * just read. Its export can lag the database, and a stale copy without its
+ * `continues:` label would end the walk at it: a chain silently shorter.
+ * `await import`: chain-walk reaches session-handoff, which imports this file
+ * (appendNote), and the handoff pickup, which runs in every session's capture
+ * hook, imports this file too; neither should load the walk.
+ */
+async function realWalkChainOf(
+  session: FoundSession,
+  cwd: string,
+  env: EnvLike,
+): Promise<(beadId: string) => ChainWalk> {
+  const {realChainWalkReaders, walkChain} = await import('./chain-walk');
+  const readers = realChainWalkReaders({cwd, env});
+  const own: ChainBead = {
+    beadsDir: session.beadsDir,
+    createdAt: session.bead.createdAt,
+    id: session.bead.id,
+    labels: session.bead.labels,
+    notes: session.bead.notes,
+    status: session.bead.status,
+    title: session.bead.title,
+  };
+  return (beadId) =>
+    walkChain(beadId, {
+      findContinuing: readers.findContinuing,
+      readBead: (id) =>
+        id === own.id ? {bead: own, kind: 'found'} : readers.readBead(id),
+    });
+}
+
+/** The open records of the sessions before this one in its chain (F2). */
+interface EarlierRecords {
+  /** Their open `fyi` and `reply` records, each with the DB it was read from. */
+  issues: LocatedIssue[];
+  /** What could not be read; empty when the chain before it was read whole. */
+  problems: string[];
+  /**
+   * home-base-qx61b.5: the session beads of the sessions before this one,
+   * each with the DB it lives in, for those whose DB could be found. A request
+   * one of them filed is its child, and is the chain's own.
+   */
+  sessionBeads: {beadId: string; db: string}[];
+  /** The Claude session ids of the sessions before this one. */
+  sessionIds: string[];
+}
+
+/**
+ * F2: walk back through the chain, then list the open `fyi` and `reply`
+ * records in each earlier session's beads DB (a record is filed in its
+ * session bead's DB, records.ts) and keep those carrying an earlier
+ * session's `sid:`. Two `br list` calls per DB, however long the chain.
+ * Rule 7: a step that cannot be read is a problem, named; what was read is
+ * still returned, never a silently shorter list.
+ */
+function earlierRecordsOf(
+  session: FoundSession,
+  walkOf: (beadId: string) => ChainWalk,
+  env: EnvLike,
+): EarlierRecords {
+  const walked = walkOf(session.bead.id);
+  if (walked.kind === 'failed') {
+    return {
+      issues: [],
+      problems: [
+        `the handoff chain of ${session.bead.id} could not be read: ${walked.reason}`,
+      ],
+      sessionBeads: [],
+      sessionIds: [],
+    };
+  }
+  const problems: string[] = [];
+  const sessionBeads: {beadId: string; db: string}[] = [];
+  // The walk back reached the first session exactly when `root` is set; a
+  // problem after this session (a fork among its successors) says nothing
+  // about the sessions before it.
+  if (walked.kind === 'incomplete' && walked.root == null) {
+    problems.push(...walked.problems);
+  }
+  const sessionIds: string[] = [];
+  const dbs: string[] = [session.db];
+  for (const member of walked.members.slice(0, walked.startIndex)) {
+    if (member.sessionId == null) {
+      problems.push(
+        member.sessionIdProblem ??
+          `${member.beadId} names no session, so its records cannot be found`,
+      );
+      continue;
+    }
+    if (member.sessionId === session.sessionId) continue;
+    sessionIds.push(member.sessionId);
+    if (member.beadsDir == null) {
+      problems.push(
+        `which beads DB holds ${member.beadId} is unknown, so its records were not looked for there`,
+      );
+      continue;
+    }
+    const found = resolveRecordedBeadsDb(member.beadsDir);
+    if (found.kind !== 'found') {
+      problems.push(
+        `could not read ${member.beadsDir}, where ${member.beadId} lives: ${found.reason}`,
+      );
+      continue;
+    }
+    sessionBeads.push({beadId: member.beadId, db: found.db});
+    if (!dbs.includes(found.db)) dbs.push(found.db);
+  }
+  if (sessionIds.length === 0) {
+    return {
+      issues: [],
+      problems: [...new Set(problems)],
+      sessionBeads,
+      sessionIds,
+    };
+  }
+  const wanted = new Set(sessionIds.map(sidLabel));
+  const issues: LocatedIssue[] = [];
+  for (const db of dbs) {
+    for (const label of [FYI_LABEL, REPLY_LABEL]) {
+      const listed = brList({db, env}, {all: false, labels: [label]});
+      if (listed.kind === 'failed') {
+        problems.push(
+          `could not list the open ${label} records in ${db}: ${describeBrFailed(listed)}`,
+        );
+        continue;
+      }
+      for (const issue of listed.issues) {
+        if (issue.labels.some((item) => wanted.has(item))) {
+          issues.push({db, issue});
+        }
+      }
+    }
+  }
+  return {issues, problems: [...new Set(problems)], sessionBeads, sessionIds};
+}
+
 export async function closeSession(
   mode: CloseMode,
   options: CloseSessionOptions,
@@ -432,6 +621,20 @@ export async function closeSession(
     };
   }
 
+  // home-base-qx61b.2.3 F2: the records of the sessions before this one in
+  // its handoff chain. Unlike this session's own beads, a part of the chain
+  // that cannot be read stops nothing: what was found is closed, and the rest
+  // is named in one line (exit 1).
+  const earlier = earlierRecordsOf(
+    session,
+    options.walkChainOf ?? (await realWalkChainOf(session, cwd, env)),
+    env,
+  );
+  const inChain = new Set(earlier.sessionIds);
+  /** The sessions other than this one and the ones before it that hold a bead. */
+  const outsideHolders = (issue: BrIssue): string[] =>
+    otherHolders(issue, session.sessionId).filter((sid) => !inChain.has(sid));
+
   // R4 (home-base-vzwbj.4.9): only what THIS session created is closed. A
   // request whose parent is the session bead was filed by `thread request`; one
   // adopted with `thread request --bead` keeps its own parent (or none) and is
@@ -449,20 +652,66 @@ export async function closeSession(
   const createdHere = new Set(
     sessionChildren.children.map((child) => child.id),
   );
-  const isCreated = (entry: LocatedIssue): boolean =>
+  const keyOf = (entry: LocatedIssue): string =>
+    `${entry.db}\u0000${entry.issue.id}`;
+  const createdByThis = (entry: LocatedIssue): boolean =>
     entry.db === session.db && createdHere.has(entry.issue.id);
-
-  const closed: ClosedBead[] = [];
-  const released: ClosedBead[] = [];
-  const failures: string[] = [];
   const open = (entry: LocatedIssue): boolean =>
     entry.issue.status !== 'closed' &&
     entry.issue.status !== 'tombstone' &&
     entry.issue.id !== session.bead.id;
   const openQuestions = questions.issues.filter(open);
   const openRequests = requests.issues.filter(open);
-  const keyOf = (entry: LocatedIssue): string =>
-    `${entry.db}\u0000${entry.issue.id}`;
+
+  // home-base-qx61b.5: a handoff pickup ADDS the successor's `sid:` to every
+  // carried request and question and leaves the earlier ones, so marking the
+  // newest session of a chain judged each of them "held by another session",
+  // its own predecessor, and left it open. Requests and questions now use the
+  // records' rule: a session before this one in its chain is not elsewhere.
+  // A request one of those sessions filed (its child) is the chain's own and
+  // is closed like this session's; one the chain adopted is released (R4).
+  // The children are read from br, one call per earlier session, from the one
+  // walk above, and only when an open request was not filed by this session
+  // (no other request depends on them). ANY part of the chain that could not
+  // be read keeps today's rule for requests and questions (every other `sid:`
+  // holds the bead), so a partial read never closes or releases more than
+  // before; it is named in chainProblems, which makes the exit 1.
+  // The knob (`componentConfig.thread.doneClosesCarried`, default false):
+  // off, requests and questions take today's path below exactly, with no
+  // children read and no new line printed.
+  const closesCarried = resolveThreadConfig({cwd, env}).doneClosesCarried;
+  const createdInChain = new Set<string>();
+  const childrenProblems: string[] = [];
+  const chainChildrenNeeded =
+    closesCarried && openRequests.some((entry) => !createdByThis(entry));
+  for (const earlierBead of chainChildrenNeeded ? earlier.sessionBeads : []) {
+    const children = brChildren({db: earlierBead.db, env}, earlierBead.beadId);
+    if (children.kind !== 'ok') {
+      childrenProblems.push(
+        `could not tell which requests ${earlierBead.beadId}, an earlier session in this chain, filed (its children): ${children.kind === 'notFound' ? 'br cannot find it' : describeBrFailed(children)}`,
+      );
+      continue;
+    }
+    for (const child of children.children) {
+      createdInChain.add(`${earlierBead.db}\u0000${child.id}`);
+    }
+  }
+  const chainProblems = [
+    ...new Set([...earlier.problems, ...childrenProblems]),
+  ];
+  /** Knob on and the chain read whole: the chain rule; otherwise today's. */
+  const judgeByChain = closesCarried && chainProblems.length === 0;
+  /** The sessions that keep a request or question from being this mark's. */
+  const requestHolders = (issue: BrIssue): string[] =>
+    judgeByChain
+      ? outsideHolders(issue)
+      : otherHolders(issue, session.sessionId);
+  const isCreated = (entry: LocatedIssue): boolean =>
+    createdByThis(entry) || (judgeByChain && createdInChain.has(keyOf(entry)));
+
+  const closed: ClosedBead[] = [];
+  const released: ClosedBead[] = [];
+  const failures: string[] = [];
   // R2: a record is one bead however many record labels it carries, and a
   // bead already listed as a question or a request is handled as that.
   const listedAlready = new Set([...openQuestions, ...openRequests].map(keyOf));
@@ -475,23 +724,69 @@ export async function closeSession(
     ).values(),
   ];
   // home-base-npbse.1.3: what another session also holds is that session's.
+  // qx61b.5: "another" is outside this session's chain, when it was read whole.
   const heldElsewhere = (entry: LocatedIssue): boolean =>
-    otherHolders(entry.issue, session.sessionId).length > 0;
+    requestHolders(entry.issue).length > 0;
   const onlyMine = (entry: LocatedIssue): boolean => !heldElsewhere(entry);
+  // F2: a record is the chain's when no session outside it holds it, so one
+  // that also carries an earlier session's `sid:` is closed, not left with it.
+  const recordHeldElsewhere = (entry: LocatedIssue): boolean =>
+    outsideHolders(entry.issue).length > 0;
   const toLeave = [
     ...new Map(
-      [...openQuestions, ...openRequests, ...openRecords]
-        .filter(heldElsewhere)
-        .map((entry) => [keyOf(entry), entry]),
+      [
+        ...[...openQuestions, ...openRequests].filter(heldElsewhere),
+        ...openRecords.filter(recordHeldElsewhere),
+      ].map((entry) => [keyOf(entry), entry]),
     ).values(),
   ];
   const toRelease = openRequests
     .filter(onlyMine)
     .filter((item) => !isCreated(item));
-  const recordsToClose = openRecords.filter(onlyMine);
+  // qx61b.5: a request the chain releases loses the earlier sessions' `sid:`
+  // too, as a lone session's release leaves none: `thread holders` names every
+  // `sid:`, so a label left behind would say an earlier session still holds
+  // it. Only an onlyMine request is released, so its other `sid:` labels are
+  // all the chain's (and none at all on a partial read). Recorded in the undo
+  // line's labelChanges, which `thread unmark` gives back.
+  const chainSidsOf = (entry: LocatedIssue): string[] =>
+    judgeByChain
+      ? otherHolders(entry.issue, session.sessionId)
+          .filter((sid) => inChain.has(sid))
+          .map(sidLabel)
+      : [];
+  const recordsToClose = openRecords.filter(
+    (entry) => !recordHeldElsewhere(entry),
+  );
+  // F2: the earlier sessions' open records not already listed as this
+  // session's. One that a session outside the chain holds is left untouched.
+  const listedHere = new Set(
+    [...openQuestions, ...openRequests, ...openRecords].map(keyOf),
+  );
+  const earlierOpen = [
+    ...new Map(
+      earlier.issues
+        .filter(open)
+        .filter((entry) => !listedHere.has(keyOf(entry)))
+        .map((entry) => [keyOf(entry), entry]),
+    ).values(),
+  ];
+  const earlierToClose = earlierOpen.filter(
+    (entry) => !recordHeldElsewhere(entry),
+  );
+  const chainLeft: LeftWithOthers[] = earlierOpen
+    .filter(recordHeldElsewhere)
+    .map((entry) => ({
+      heldBy: outsideHolders(entry.issue).map((holder) =>
+        nameHolder(holder, env),
+      ),
+      id: entry.issue.id,
+      title: entry.issue.title,
+    }));
   const order = [
     ...deepestFirst(openQuestions.filter(onlyMine)),
     ...recordsToClose,
+    ...earlierToClose,
     ...deepestFirst(openRequests.filter(onlyMine).filter(isCreated)),
   ];
   const alreadyClosed = session.bead.status === 'closed';
@@ -502,11 +797,12 @@ export async function closeSession(
   // bead in the undo line's labelChanges, which `thread unmark` reverses.
   const recordsToLabel =
     mode === 'archive'
-      ? recordsToClose.filter(
+      ? [...recordsToClose, ...earlierToClose].filter(
           (entry) => !entry.issue.labels.includes(ARCHIVED_LABEL),
         )
       : [];
   const recordLabelled = new Set(recordsToLabel.map(keyOf));
+  const closeBead = options.closeBead ?? brClose;
 
   // D-GMAIL-KEYS (home-base-yukaf.9): the undo record is written BEFORE
   // anything changes, and a mark whose record cannot be written is refused,
@@ -529,12 +825,24 @@ export async function closeSession(
             },
           ]),
     ],
-    labelChanges: recordsToLabel.map((entry) => ({
-      added: [ARCHIVED_LABEL],
-      db: entry.db,
-      id: entry.issue.id,
-      removed: [],
-    })),
+    labelChanges: [
+      ...recordsToLabel.map((entry) => ({
+        added: [ARCHIVED_LABEL],
+        db: entry.db,
+        id: entry.issue.id,
+        removed: [],
+      })),
+      // qx61b.5: the earlier sessions' `sid:` a release removes (this
+      // session's own `sid:` and `request` are given back from `released`).
+      ...toRelease
+        .filter((entry) => chainSidsOf(entry).length > 0)
+        .map((entry) => ({
+          added: [],
+          db: entry.db,
+          id: entry.issue.id,
+          removed: chainSidsOf(entry),
+        })),
+    ],
     labelsAdded: addArchivedLabel ? [ARCHIVED_LABEL] : [],
     leftWithOthers: toLeave.map((entry) => ({
       db: entry.db,
@@ -581,7 +889,11 @@ export async function closeSession(
 
   for (const entry of toRelease) {
     const result = brUpdate({db: entry.db, env}, entry.issue.id, {
-      removeLabels: [REQUEST_LABEL, sidLabel(session.sessionId)],
+      removeLabels: [
+        REQUEST_LABEL,
+        sidLabel(session.sessionId),
+        ...chainSidsOf(entry),
+      ],
     });
     if (result.kind === 'failed') {
       failures.push(
@@ -624,12 +936,14 @@ export async function closeSession(
         continue;
       }
     }
-    const result = brClose({db: entry.db, env}, entry.issue.id, reason, {
+    const result = closeBead({db: entry.db, env}, entry.issue.id, reason, {
       force: true,
     });
     if (result.kind === 'failed') {
       failures.push(
-        `${entry.issue.id} (${entry.issue.title}) was NOT closed: ${describeBrFailed(result)}`,
+        recordLabelled.has(keyOf(entry))
+          ? `${entry.issue.id} (${entry.issue.title}) was NOT closed, though it now carries the label "${ARCHIVED_LABEL}": ${describeBrFailed(result)}`
+          : `${entry.issue.id} (${entry.issue.title}) was NOT closed: ${describeBrFailed(result)}`,
       );
     } else {
       closed.push({id: entry.issue.id, title: entry.issue.title});
@@ -638,7 +952,7 @@ export async function closeSession(
 
   let sessionClosed = alreadyClosed;
   if (!alreadyClosed) {
-    const result = brClose({db: session.db, env}, session.bead.id, reason, {
+    const result = closeBead({db: session.db, env}, session.bead.id, reason, {
       force: true,
     });
     if (result.kind === 'failed') {
@@ -708,7 +1022,10 @@ export async function closeSession(
     : null;
   return {
     alreadyClosed,
+    chainLeft,
+    chainProblems,
     closed,
+    closesCarried,
     failures,
     kind: 'closed',
     leftOpen,
@@ -765,6 +1082,19 @@ export function describeCloseOutcome(
           );
         }
       }
+      if (outcome.chainLeft.length > 0) {
+        lines.push(
+          '',
+          `Records of earlier sessions in this chain left open (a session outside the chain also holds them, so nothing was changed on them): ${outcome.chainLeft.length}`,
+          '',
+        );
+        for (const bead of outcome.chainLeft) {
+          lines.push(
+            `  - ${bead.id} · ${bead.title} · held by ${bead.heldBy.join(', ')}`,
+            '',
+          );
+        }
+      }
       if (outcome.leftOpen.length > 0) {
         lines.push(
           '',
@@ -773,6 +1103,20 @@ export function describeCloseOutcome(
         );
         for (const bead of outcome.leftOpen)
           lines.push(`  - ${bead.id} · ${bead.title}`, '');
+      }
+      // F2, rule 7: one line, never a silently shorter list.
+      if (outcome.chainProblems.length > 0) {
+        lines.push(
+          '',
+          `⚠️ The records of the earlier sessions in this chain could not all be found, so some may still be open: ${outcome.chainProblems.join('; ')}`,
+        );
+        // qx61b.5: on a partial read the old rule judged them, so say so.
+        if (outcome.closesCarried && outcome.leftWithOthers.length > 0) {
+          lines.push(
+            '',
+            '⚠️ Because the chain could not be read whole, each request and question above that another session also holds was left with it, even if that session is an earlier one in this chain.',
+          );
+        }
       }
       if (outcome.leftOpenProblems.length > 0) {
         lines.push('', '⚠️ What was left open could not all be read:', '');
@@ -796,7 +1140,9 @@ export function describeCloseOutcome(
       // written before the first br call either way.
       if (outcome.undoId != null) lines.push('', undoLine(outcome.undoId));
       const failed =
-        outcome.failures.length > 0 || outcome.leftOpenProblems.length > 0;
+        outcome.failures.length > 0 ||
+        outcome.leftOpenProblems.length > 0 ||
+        outcome.chainProblems.length > 0;
       return {exitCode: failed ? 1 : 0, lines};
     }
     case 'usage':
@@ -901,6 +1247,8 @@ export type UnmarkOutcome =
       heldAgain: string[];
       kind: 'unmarked';
       labelsRemoved: string[];
+      /** What the reversed label changes did, such as `archived removed` (F12). */
+      labelsUndone: string[];
       mode: MarkUndoRecord['mode'];
       relabelled: string[];
       /** Each bead put back, with the status it has again. */
@@ -958,20 +1306,30 @@ export async function unmarkSession(
 
   const failures: string[] = [];
   // home-base-kwand.5: a flag mark's label changes, each reversed on its own
-  // bead (the labels it added removed, the ones it removed given back).
+  // bead (the labels it added removed, the ones it removed given back). A done
+  // or archive mark has them too: the `archived` label an archive put on the
+  // session's records (home-base-qx61b.2 R2), said as such (qx61b.2.3 F12).
   const flagsRestored: string[] = [];
+  const labelsUndone: string[] = [];
   for (const change of record.labelChanges) {
     if (change.added.length === 0 && change.removed.length === 0) continue;
+    const undoing = [
+      ...change.added.map((label) => `${label} removed`),
+      ...change.removed.map((label) => `${label} put back`),
+    ].join(', ');
     const result = brUpdate({db: change.db, env}, change.id, {
       ...(change.removed.length > 0 ? {addLabels: change.removed} : {}),
       ...(change.added.length > 0 ? {removeLabels: change.added} : {}),
     });
     if (result.kind === 'failed') {
       failures.push(
-        `${change.id} did NOT get its flags back: ${describeBrFailed(result)}`,
+        record.mode === 'flag'
+          ? `${change.id} did NOT get its flags back: ${describeBrFailed(result)}`
+          : `${change.id}: its label change was NOT undone (${undoing}): ${describeBrFailed(result)}`,
       );
     } else {
       flagsRestored.push(change.id);
+      if (!labelsUndone.includes(undoing)) labelsUndone.push(undoing);
     }
   }
   const reopened: {id: string; status: string}[] = [];
@@ -1094,6 +1452,7 @@ export async function unmarkSession(
     heldAgain,
     kind: 'unmarked',
     labelsRemoved,
+    labelsUndone,
     mode: record.mode,
     relabelled,
     reopened,
@@ -1124,10 +1483,13 @@ export function describeUnmarkOutcome(outcome: UnmarkOutcome): {
       }
       if (outcome.flagsRestored.length > 0) {
         // A flag mark's labels, or (home-base-qx61b.2 R2) the `archived`
-        // label an archive put on the session's records.
+        // label an archive put on the session's records, which undoing
+        // REMOVES: said as what was done (qx61b.2.3 F12).
         lines.push(
           '',
-          `${outcome.mode === 'flag' ? 'Flags' : 'Labels'} put back: ${outcome.flagsRestored.join(', ')}`,
+          outcome.mode === 'flag'
+            ? `Flags put back: ${outcome.flagsRestored.join(', ')}`
+            : `Label changes undone (${outcome.labelsUndone.join('; ')}): ${outcome.flagsRestored.join(', ')}`,
         );
       }
       if (outcome.labelsRemoved.length > 0) {

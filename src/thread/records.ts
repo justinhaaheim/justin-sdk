@@ -8,14 +8,24 @@
  * can be tracked." So a record is one line of text and optional free text,
  * with no required parts.
  *
- *   thread fyi "<one line he should know>" [--context "<detail>"]… [--to <id>]
- *   thread reply "<his question, in his words>" --answer "<the answer>" [--to <id>]
+ *   thread fyi "<one line he should know>" [--context "<detail>"]… | [--context-file <path>]
+ *                                          [--to <id> | --no-to]
+ *   thread reply "<his question, in his words>" --answer "<the answer>" | --answer-file <path>
+ *                                          [--to <id> | --no-to]
  *
  * Each files ONE bead of type `docs` (RECORD_BEAD_TYPE) with the label `fyi`
  * or `reply` and `sid:<session id>`, plus `to:<request id>` when linked: `--to`,
  * else the session's only in-progress request, else none, chosen exactly as
  * `thread ask` chooses (ask.ts `fileAsk`, whose flow this copies minus the
  * question parts: no priority ladder, no default, no timer, no question id).
+ * `--no-to` files it with no `to:` label at all (home-base-qx61b.2.3 F3: the
+ * answer to a side question is not about the one request in progress).
+ *
+ * `--answer-file` and `--context-file` (F1b) read the text from a file, for a
+ * long multi-line answer that a worktree-isolated session cannot pass inline
+ * (Claude Code refuses long quoted values there). A file that cannot be read
+ * files nothing (exit 1); an empty one is refused (exit 2). Never an empty
+ * answer from a failed read.
  *
  * R1, NO PARENT: session-tree.ts reads every child of the session bead that is
  * not a question as a REQUEST, and handoff-pickup.ts carries the predecessor's
@@ -28,14 +38,21 @@
  * R2: a record is filed open and is Justin's to close (the triage app's
  * archive, or `thread done` / `thread archive` on its session). It never
  * changes a session's status, never blocks, and has no timer and no default.
- * Filed at P4 so `br ready`, which lists open records, puts them last.
+ * Filed at P4. `br ready` lists open records as ready work; its default sort
+ * (hybrid) orders P2 to P4 by age, so they are NOT last there, and
+ * `--exclude-label fyi --exclude-label reply` hides them (br 0.7.6, measured
+ * 2026-11-28; br 0.5.12 has no --exclude-label).
  *
  * Exit: 0 filed · 1 refused for a reason outside the input (subagent, no
- * session, knob off, br failed, an unknown --to) · 2 the input is invalid.
+ * session, knob off, br failed, an unknown --to, a file that cannot be read) ·
+ * 2 the input is invalid.
  */
 
 import type {EnvLike} from './paths';
 import type {SessionBeadRepair} from './session-repair';
+
+import {readFileSync} from 'fs';
+import {resolve} from 'path';
 
 import {
   brCreate,
@@ -45,6 +62,7 @@ import {
   findBeadsWorkspace,
 } from '../beads/br';
 import {FYI_LABEL, oneLine, RECORD_BEAD_TYPE, REPLY_LABEL} from './ask-format';
+import {repeatedFlagsReason} from './flag-values';
 import {
   REQUEST_LABEL,
   resolveSession,
@@ -61,7 +79,8 @@ export const RECORD_TITLE_MAX = 500;
 
 /**
  * Records are filed at P4 (the player's choice, 2026-11-28; the design names
- * no priority), so `br ready`, which lists open records, puts them last.
+ * no priority). `br ready --sort priority` puts them last; its default sort
+ * does not (see the header).
  */
 export const RECORD_PRIORITY = 4;
 
@@ -121,15 +140,103 @@ export function validateRecord(input: RecordInput): RecordValidation {
 }
 
 export interface ThreadRecordOptions extends RecordInput {
-  /** A hook payload's agent_id (subagent): refused, as `thread ask` does. */
+  /**
+   * A hook payload's agent_id (subagent): refused, as `thread ask` does. No
+   * CLI caller passes it (F9): a subagent's Bash environment equals its
+   * parent's, so the command line cannot tell one apart; only a hook payload
+   * carries agent_id.
+   */
   agentId?: string | null;
+  /**
+   * `thread reply --answer-file <path>` (F1b): the answer is the file's text.
+   * Refused with `--answer`; a file that cannot be read files nothing.
+   */
+  answerFile?: null | string;
+  /**
+   * `thread fyi --context-file <path>` (F1b): the detail is the file's text.
+   * Refused with `--context`; a file that cannot be read files nothing.
+   */
+  contextFile?: null | string;
   cwd?: string;
   env?: EnvLike;
+  /**
+   * `--no-to` (F3): file it with no `to:` label, even when one request is in
+   * progress. Refused with `--to`.
+   */
+  noTo?: boolean;
   /** When the repair's race window is measured from; tests pin it. */
   now?: Date;
+  /**
+   * F8: the one-value flags given more than once (yargs hands back an array):
+   * refused, exit 2, nothing filed.
+   */
+  repeated?: readonly string[];
   sessionId: string | null;
   /** `--to <bead id>`: the request it is for, looked up as `thread ask` does. */
   to: string | null;
+}
+
+/**
+ * `--to` / `--no-to` as yargs hands them back (F3, F8): `to` is a string for
+ * `--to <id>`, `false` for `--no-to`, and an array when either is given more
+ * than once or both are given (`--to a --no-to` is `['a', false]`, yargs
+ * 18.0.0). Pure.
+ */
+export function recordToFlag(value: unknown): {
+  noTo: boolean;
+  repeated: boolean;
+  to: null | string;
+} {
+  const values: unknown[] = Array.isArray(value) ? value : [value];
+  const ids = values
+    .filter(
+      (item): item is number | string =>
+        typeof item === 'string' || typeof item === 'number',
+    )
+    .map(String);
+  const [first] = ids;
+  return {
+    noTo: values.includes(false),
+    repeated: ids.length > 1,
+    to: first ?? null,
+  };
+}
+
+/**
+ * Flags that cannot go together, or are given twice: the one-line refusal,
+ * or null. Pure: checked before any file is read or any bead is touched.
+ */
+function flagProblem(options: ThreadRecordOptions): null | string {
+  const repeated = repeatedFlagsReason(options.repeated ?? []);
+  if (repeated != null) return repeated;
+  const to = options.to?.trim() ?? '';
+  if (options.noTo === true && to !== '') {
+    return '--to and --no-to together: give --to <id> to link a request, or --no-to to link none';
+  }
+  if (options.answerFile != null && options.answer != null) {
+    return '--answer and --answer-file together: give the answer one way';
+  }
+  if (options.contextFile != null && options.context.length > 0) {
+    return '--context and --context-file together: give the detail one way';
+  }
+  return null;
+}
+
+/** A file's text, or why it could not be read. Relative paths are from `cwd`. */
+function readTextFile(
+  flag: string,
+  path: string,
+  cwd: string,
+): {ok: false; reason: string} | {ok: true; text: string} {
+  const full = resolve(cwd, path);
+  try {
+    return {ok: true, text: readFileSync(full, 'utf8')};
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `${flag} ${full} could not be read, so nothing was filed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
 }
 
 export type ThreadRecordOutcome =
@@ -164,8 +271,40 @@ export async function fileRecord(
   if (options.agentId != null && options.agentId !== '') {
     return {agentId: options.agentId, kind: 'subagent'};
   }
-  const valid = validateRecord(options);
-  if (!valid.ok) return {kind: 'invalid', reason: valid.reason};
+  const problem = flagProblem(options);
+  if (problem != null) return {kind: 'invalid', reason: problem};
+
+  // F1b: the answer or the detail from a file. A read that fails files
+  // nothing; an empty file is refused, never filed as an empty record.
+  let input: RecordInput = options;
+  if (options.kind === 'reply' && options.answerFile != null) {
+    const read = readTextFile('--answer-file', options.answerFile, cwd);
+    if (!read.ok) return {kind: 'failed', reason: read.reason};
+    if (read.text.trim() === '') {
+      return {
+        kind: 'invalid',
+        reason: `--answer-file ${resolve(cwd, options.answerFile)} is empty: put the answer in it`,
+      };
+    }
+    input = {...input, answer: read.text};
+  }
+  let fileDetail: null | string = null;
+  if (options.kind === 'fyi' && options.contextFile != null) {
+    const read = readTextFile('--context-file', options.contextFile, cwd);
+    if (!read.ok) return {kind: 'failed', reason: read.reason};
+    if (read.text.trim() === '') {
+      return {
+        kind: 'invalid',
+        reason: `--context-file ${resolve(cwd, options.contextFile)} is empty: put the detail in it, or drop the flag`,
+      };
+    }
+    fileDetail = read.text.trim();
+  }
+  const checked = validateRecord(input);
+  if (!checked.ok) return {kind: 'invalid', reason: checked.reason};
+  // The detail file is kept as written (trimmed), like a reply's answer.
+  const valid =
+    fileDetail == null ? checked : {...checked, description: fileDetail};
 
   const session = sessionIdFrom(options.sessionId, env);
   if (!session.ok) return {kind: 'noSession', reason: session.reason};
@@ -214,11 +353,14 @@ export async function fileRecord(
   // The request it is for, chosen exactly as `thread ask` chooses: --to
   // (looked up in the session's DB, then the current directory's), else the
   // session's only in-progress request, else none. A lookup that FAILED stops
-  // here: "not there" is a claim it could not make.
+  // here: "not there" is a claim it could not make. --no-to (F3): none, and
+  // nothing is looked up.
   let request: {id: string; title: string} | null = null;
   let unlinkedWhy: string | null = null;
   const to = options.to?.trim() ?? '';
-  if (to !== '') {
+  if (options.noTo === true) {
+    unlinkedWhy = '--no-to';
+  } else if (to !== '') {
     const places = [resolution.db];
     const space = findBeadsWorkspace(cwd);
     if (space.kind === 'found' && space.db !== resolution.db) {

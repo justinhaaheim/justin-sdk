@@ -113,20 +113,30 @@ export type ChainNameClaimVerdict =
   {kind: 'off'} | ChainNameClaimProbe;
 
 /**
- * What `thread spawn` decides for a first session in `dir`: off where the
- * repo's capture names no chains (captureNamesChains), else the probe.
+ * What `thread spawn` decides for a first session in `dir`: the probe first,
+ * and only where it says `can`, off when the repo's capture names no chains
+ * (captureNamesChains).
+ *
+ * The probe comes first (home-base-9fp8c.6, found in a real spawn into a repo
+ * on v0.76.8): captureNamesChains reads the target's knobs with THIS SDK's
+ * resolver, which is right only when the target runs this SDK. There it read
+ * nameWorkspaces as off, so spawn printed nothing, while the target's own
+ * older capture named the chain anyway. After `can`, the target runs code
+ * that reads its knobs the way this resolver does.
  */
 export function chainNameClaimVerdict(
   dir: string,
   env: EnvLike,
 ): ChainNameClaimVerdict {
-  if (!captureNamesChains(dir, env)) return {kind: 'off'};
+  let probe: ChainNameClaimProbe;
   try {
-    return probeChainNameClaim(dir);
+    probe = probeChainNameClaim(dir);
   } catch (error) {
     return {
       kind: 'cannot',
       reason: `the claim probe threw: ${probeErrorMessage(error)}`,
     };
   }
+  if (probe.kind === 'cannot') return probe;
+  return captureNamesChains(dir, env) ? probe : {kind: 'off'};
 }

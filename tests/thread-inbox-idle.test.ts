@@ -273,6 +273,8 @@ describe('the --days window: older cards shown anyway sit under their own headin
       beforeRestart: 0,
       exportBehind: 0,
       indexUndated: 0,
+      // home-base-qx61b.2.4: a new reason, so a new key.
+      openRecords: 0,
       transcriptWritten: 0,
       unknown: 0,
       unreadable: 0,

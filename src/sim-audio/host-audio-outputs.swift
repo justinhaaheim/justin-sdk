@@ -10,8 +10,12 @@
 // copied from nature-sounds scripts/host-audio-outputs.swift; only this comment changed).
 //
 // Modes (exactly one argument):
-//   devices    every CoreAudio device: uid, name, number of OUTPUT streams, whether it is
-//              running somewhere, whether it is the system default output.
+//   devices    every CoreAudio device: uid, name, number of OUTPUT streams, number of INPUT
+//              streams, whether it is running somewhere, whether it is the system default
+//              output. (`inputStreams`, home-base-be4eh.12 I1: `sim-audio silence --input`
+//              puts a simulator's input on the silent device only when it has one. An
+//              unreadable count is null and NOT counted in `unknown`, so it never fails
+//              another caller; `silence --input` refuses on null itself.)
 //   processes  every process CoreAudio lists (kAudioHardwarePropertyProcessObjectList,
 //              macOS 14.2+) that is RUNNING OUTPUT, with its pid, executable path and the
 //              UIDs of the output devices it uses.
@@ -24,7 +28,13 @@
 // as JSON null and counted in the summary's `unknown`, and the probe then exits 3. A
 // process whose running flag could not be read is printed too (it might be outputting).
 // Nothing unreadable is ever skipped or turned into "nothing is playing". The top-level
-// list itself being unreadable exits 2. Exit 0 means every property was read.
+// list itself being unreadable exits 2. Exit 0 means every COUNTED property was read.
+//
+// The one uncounted property is a device's `inputStreams` (home-base-be4eh.12): it is
+// printed as null when unreadable but NOT counted in `unknown`, because only
+// `sim-audio silence --input` reads it, and counting it would make every other caller
+// (status, sweep, silence without --input) fail on a property it never uses. The null is
+// still never "0": `silence --input` refuses on it (probe.ts `silentInputProblem`).
 //
 // The one exception is a process object that no longer exists: its reads fail because the
 // process EXITED mid-probe, which a fresh read of the process list confirms. It is printed
@@ -43,6 +53,14 @@ func orUnknown(_ value: Any?) -> Any {
   if let value { return value }
   unknownCount += 1
   return NSNull()
+}
+
+/// A value or JSON null, NOT counted in `unknown`: only for a property that one opt-in
+/// caller needs and refuses on null itself (`inputStreams`, read only by
+/// `sim-audio silence --input`). Counting it would fail every other caller's strict
+/// device listing on a Mac where just this property cannot be read (home-base-be4eh.12 I7).
+func orNull(_ value: Any?) -> Any {
+  value ?? NSNull()
 }
 
 func emit(_ record: [String: Any]) {
@@ -105,6 +123,7 @@ func listDevices() -> Int32 {
       "uid": orUnknown(readString(id, kAudioDevicePropertyDeviceUID)),
       "name": orUnknown(readString(id, kAudioObjectPropertyName)),
       "outputStreams": orUnknown(readObjectList(id, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)?.count),
+      "inputStreams": orNull(readObjectList(id, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)?.count),
       "runningSomewhere": orUnknown(running),
       "defaultOutput": orUnknown(defaultKnown ? (id == defaultOut) : nil),
     ])

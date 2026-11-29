@@ -9,6 +9,11 @@
  * is playing". Unreadable properties are counted (`unreadable`) and left to the
  * caller: the device listing fails on any (`strictProblem`), the process check only
  * on the ones it cannot pin on someone else (check.ts `judgeCheck`).
+ *
+ * The one exception is a device's `inputStreams` (home-base-be4eh.12): the probe prints
+ * it as null when unreadable WITHOUT counting it, so `strictProblem` never fails on it
+ * and no caller but `silence --input` is affected. That caller refuses a null itself
+ * (`silentInputProblem`), so an unread count is still never taken for 0 or for "fine".
  */
 import {createHash} from 'node:crypto';
 import {
@@ -31,6 +36,8 @@ export const PROBE_SOURCE = join(import.meta.dir, 'host-audio-outputs.swift');
 
 export const deviceRecordSchema = z.object({
   defaultOutput: z.boolean().nullable(),
+  /** INPUT streams (home-base-be4eh.12 I1); null when unreadable, never 0 for unknown. */
+  inputStreams: z.number().nullable(),
   kind: z.literal('device'),
   name: z.string().nullable(),
   object: z.number(),
@@ -313,6 +320,34 @@ export function silentDeviceProblem(
   }
   if (device.outputStreams == null || device.outputStreams === 0) {
     return `host device ${silentUid} ("${device.name ?? '?'}") has no output streams, so it cannot be a route target`;
+  }
+  return null;
+}
+
+/**
+ * Why `silentUid` cannot take a simulator's INPUT, or null when it can (home-base-be4eh.12
+ * I2: `silence --input`). Pure. It needs at least one input stream; a count that could not
+ * be read refuses too, because unknown is never "fine" (critical rule 7). Strict like
+ * `silentDeviceProblem`: an unreadable property on ANY device fails. Without `--input`
+ * nothing calls it, so the output guard above is unchanged.
+ */
+export function silentInputProblem(
+  probe: ProbeResult<DeviceRecord>,
+  silentUid: string,
+): string | null {
+  const problem = strictProblem(probe);
+  if (problem != null) {
+    return `could not list the host's audio devices, so the input streams of ${silentUid} could not be confirmed: ${problem}`;
+  }
+  const device = probe.records.find((d) => d.uid === silentUid);
+  if (device == null) {
+    return `the host has no audio device with UID ${silentUid}, so --input has nowhere to route a simulator's input`;
+  }
+  if (device.inputStreams == null) {
+    return `the number of input streams of host device ${silentUid} ("${device.name ?? '?'}") could not be read, so --input cannot confirm it as an input; refusing`;
+  }
+  if (device.inputStreams === 0) {
+    return `host device ${silentUid} ("${device.name ?? '?'}") has no input streams, so --input cannot route a simulator's input to it`;
   }
   return null;
 }

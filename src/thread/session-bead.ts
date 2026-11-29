@@ -275,7 +275,7 @@ export const BR_LABEL_MAX = 50;
  * characters (only alphanumeric, hyphen, underscore, colon allowed)", exit 4
  * (measured 2026-10-12, br 0.1.37).
  */
-const BR_LABEL_SHAPE = /^[A-Za-z0-9_:-]+$/;
+export const BR_LABEL_SHAPE = /^[A-Za-z0-9_:-]+$/;
 
 /**
  * A question's link to the request it is for (home-base-vzwbj.4.16 G1): the
@@ -287,10 +287,12 @@ const BR_LABEL_SHAPE = /^[A-Za-z0-9_:-]+$/;
  * home-base-vzwbj.4.16): br refuses a label containing `.` (the refusal
  * above), and every request `thread request` files is a child bead
  * (`<session>.N`). So each `.` of the id is written as `:` —
- * `to:home-base-knsyl:2` for `home-base-knsyl.2`. Readers never decode it:
- * they compare `toLabel(request.id)` with the question's labels, so the
- * spelling only has to be one-to-one over real ids (br ids are
- * `<prefix>-<hash>` plus `.N` levels; no real id holds a `:`).
+ * `to:home-base-knsyl:2` for `home-base-knsyl.2`. Readers of questions never
+ * decode it: they compare `toLabel(request.id)` with the question's labels, so
+ * the spelling only has to be one-to-one over real ids (br ids are
+ * `<prefix>-<hash>` plus `.N` levels; no real id holds a `:`). The inbox's
+ * record list (home-base-qx61b.2.2) names the linked bead, which may be in no
+ * tree it read, so it decodes the label with `requestIdOfToLabel`.
  *
  * A label, not a br dependency, because `--to` may name a bead in another
  * checkout's DB (the conductor in main with a worktree DB), and br refuses a
@@ -300,6 +302,17 @@ export const TO_LABEL_PREFIX = 'to:';
 
 export function toLabel(requestId: string): string {
   return `${TO_LABEL_PREFIX}${requestId.replaceAll('.', ':')}`;
+}
+
+/**
+ * The bead id a `to:` label names: toLabel's inverse, exact over real ids
+ * (they hold no `:`, above). Null for a label that is not a `to:` label or
+ * names nothing.
+ */
+export function requestIdOfToLabel(label: string): string | null {
+  if (!label.startsWith(TO_LABEL_PREFIX)) return null;
+  const id = label.slice(TO_LABEL_PREFIX.length).replaceAll(':', '.');
+  return id === '' ? null : id;
 }
 
 /**
@@ -656,7 +669,32 @@ function sighting(
   };
 }
 
+/**
+ * home-base-9fp8c.6: what the create step adds to a bead at its birth, asked
+ * only once absence is measured and a create follows. The capture's chain
+ * name (chain-name-birth.ts) is the one user.
+ */
+export interface SessionBeadBirth {
+  /**
+   * Runs right after br filed the bead, before anything else is written;
+   * returns a note for the outcome's detail, or null.
+   */
+  created: (beadId: string) => null | string;
+  /** Labels for the br create, after the session bead's own. */
+  labels: string[];
+  /** A note for the outcome's detail, kept when the create fails too. */
+  note: null | string;
+  /** A note for the detail only when the create fails; null for none. */
+  unfiledNote: null | string;
+}
+
 export interface EnsureSessionBeadInput {
+  /**
+   * Asked once, just before the create; absent or null adds nothing. The
+   * repair (session-repair.ts) passes none: its environment is not the
+   * session's.
+   */
+  birth?: (() => SessionBeadBirth) | null;
   /** The session's working directory (the hook payload's cwd). */
   cwd: string | null;
   env: EnvLike;
@@ -758,6 +796,23 @@ export function ensureSessionBead(
   const labels = sessionBeadLabels(sessionId, env, {
     spawnedBy: parent.kind === 'found' ? parent.beadId : null,
   });
+  // home-base-9fp8c.6: labels the bead carries from birth (its chain name),
+  // so no reader sees it without them. A throw adds nothing and is named.
+  let birth: SessionBeadBirth | null = null;
+  try {
+    birth = input.birth?.() ?? null;
+  } catch (error) {
+    birth = {
+      created: () => null,
+      labels: [],
+      note: `nothing added at birth: it threw: ${String(error)}`,
+      unfiledNote: null,
+    };
+  }
+  const birthFailedNote = [birth?.note, birth?.unfiledNote]
+    .filter((note) => note != null)
+    .map((note) => `; ${note}`)
+    .join('');
   const created = brCreate(target, {
     description: sessionBeadDescription({
       branch: git.branch,
@@ -766,7 +821,7 @@ export function ensureSessionBead(
       sessionId,
       startedAt: input.firstPrompt?.at ?? input.now.toISOString(),
     }),
-    labels: labels.labels,
+    labels: [...labels.labels, ...(birth?.labels ?? [])],
     priority: SESSION_BEAD_PRIORITY,
     status: 'in_progress',
     title,
@@ -774,9 +829,16 @@ export function ensureSessionBead(
   });
   if (created.kind === 'failed') {
     return {
-      detail: `br create failed: ${describeBrFailed(created)}`,
+      detail: `br create failed: ${describeBrFailed(created)}${birthFailedNote}`,
       kind: 'failed',
     };
+  }
+  // First, so the registry names the bead as soon after its birth as can be.
+  let bornNote: null | string = null;
+  try {
+    bornNote = birth?.created(created.id) ?? null;
+  } catch (error) {
+    bornNote = `the step after the create threw: ${String(error)}`;
   }
   const indexed = appendSessionSighting(
     sighting('created', created.id, workspace, git, sessionId, input.now),
@@ -788,6 +850,8 @@ export function ensureSessionBead(
       : `filed in ${workspace.db}, but the index line was NOT written (${indexed.error}); the next capture repairs it`,
     ...labels.dropped.map((reason) => `label left off: ${reason}`),
   ];
+  if (birth?.note != null) notes.push(birth.note);
+  if (bornNote != null) notes.push(bornNote);
   if (parent.kind === 'failed') notes.push(`not linked: ${parent.reason}`);
   if (
     parent.kind === 'found' &&

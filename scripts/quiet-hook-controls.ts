@@ -70,7 +70,8 @@ const CONTROLS: Control[] = [
       'ended (D20) > ps fails',
       'a listing without this hook',
     ],
-    find: "if (ownership.kind === 'unknown') {\n    return {kind: 'unknown', why: ownership.why};",
+    // H4 (home-base-9uobg.9) added mayBePaused to the unknown result.
+    find: "if (ownership.kind === 'unknown') {\n    return {\n      kind: 'unknown',\n      mayBePaused: folded.some(needsResume),\n      why: ownership.why,\n    };",
     id: 'NC-ps: a failed ps reads as "owns nothing"',
     replace:
       "if (ownership.kind === 'unknown') {\n    return {jobs: [], kind: 'known'};",
@@ -108,7 +109,8 @@ const CONTROLS: Control[] = [
   {
     expectFailing: ['[NC-E10-hook] past the grace with a live watchdog'],
     file: 'watchdog',
-    find: "return nowMs < deadlineMs + OVERDUE_HARD_MS ? 'ending' : 'not-finished';",
+    // H3 (home-base-9uobg.9): the 15 minutes start at `from`, the later of the deadline and the last wake.
+    find: "return nowMs < from + OVERDUE_HARD_MS ? 'ending' : 'not-finished';",
     id: 'NC-E10-hard: a live watchdog is never overdue',
     replace: "return 'ending';",
   },
@@ -121,9 +123,11 @@ const CONTROLS: Control[] = [
   },
   {
     expectFailing: ['a session never told and owning nothing hears nothing'],
-    find: "return {episode, kind: 'ended', text: told ? ended : null};",
+    // J8 (home-base-9uobg.10) added `stillStopped` to the told line.
+    find: "    return {\n      episode,\n      kind: 'ended',\n      text: told ? `${ended}${stillStopped}` : null,\n    };",
     id: 'NC-F4: no marker when nothing is said, so every prompt re-reads and runs ps',
-    replace: "return told ? {episode, kind: 'ended', text: ended} : null;",
+    replace:
+      "    return told\n      ? {episode, kind: 'ended', text: `${ended}${stillStopped}`}\n      : null;",
   },
   {
     expectFailing: ['[NC-F9] claude is recognised by its args too'],
@@ -189,9 +193,9 @@ const CONTROLS: Control[] = [
   },
   {
     expectFailing: ['a session told it was on, owning nothing'],
-    find: "return {episode, kind: 'ended', text: told ? ended : null};",
+    find: '      text: told ? `${ended}${stillStopped}` : null,',
     id: 'NC-ended-told: a told session is not told the end',
-    replace: "return {episode, kind: 'ended', text: null};",
+    replace: '      text: null,',
   },
   {
     expectFailing: [
@@ -229,29 +233,32 @@ const CONTROLS: Control[] = [
   // The test guard and the isolated test envs (home-base-9uobg.7, after a
   // test wrote into the real ~/.local/state/quiet/ on 2026-11-28). The guard
   // tests only compute paths, so a broken guard writes nothing.
+  // J7 (home-base-9uobg.10) replaced the "under homedir()" comparison with
+  // "not under tmpdir()": the old NC-guard-xdg control (an XDG_STATE_HOME
+  // under the real home passes) is now NC-J7, the old comparison put back.
   {
     expectFailing: ['[NC-guard] under bun test'],
     file: 'state',
-    find: '  if (real != null && runsUnderTest(bunMain())) {',
+    find: '  if (runsUnderTest(bunMain()) && !isUnder(dir, tmpdir())) {',
     id: 'NC-guard: no guard under bun test',
-    replace: '  if (real != null && false) {',
+    replace: '  if (dir === "" && runsUnderTest(bunMain())) {',
     test: 'state',
   },
   {
-    expectFailing: ['[NC-guard] under bun test'],
+    expectFailing: ['[NC-J7] under bun test'],
     file: 'state',
-    find: 'return xdg == null || isUnder(xdg, home)',
-    id: 'NC-guard-xdg: an XDG_STATE_HOME under the real home passes',
-    replace: 'return xdg == null',
+    find: '  if (runsUnderTest(bunMain()) && !isUnder(dir, tmpdir())) {',
+    id: 'NC-J7: the guard compares with homedir() again, so a directory outside tmpdir() passes (S9)',
+    replace: '  if (runsUnderTest(bunMain()) && realDirOf(env) != null) {',
     test: 'state',
   },
   {
     expectFailing: ['[NC-guard-real] in real use'],
     file: 'state',
-    find: '  if (real != null && runsUnderTest(bunMain())) {',
+    find: '  if (runsUnderTest(bunMain()) && !isUnder(dir, tmpdir())) {',
     id: 'NC-guard-real: NODE_ENV=test alone throws again (G8)',
     replace:
-      "  if (real != null && (runsUnderTest(bunMain()) || process.env.NODE_ENV === 'test')) {",
+      "  if ((runsUnderTest(bunMain()) || process.env.NODE_ENV === 'test') && !isUnder(dir, tmpdir())) {",
     test: 'state',
   },
   {
@@ -273,6 +280,122 @@ const CONTROLS: Control[] = [
     replace:
       'return main != null && /\\.(?:test|spec)\\.[cm]?[jt]sx?$/u.test(main);',
     test: 'state',
+  },
+  // Third fix round (home-base-9uobg.9): H1, H2, H3 and H4.
+  {
+    expectFailing: ['[NC-H1-hook]'],
+    find: "  if (read.kind === 'absent') return missingStateNotice(ctx);",
+    id: 'NC-H1-hook: no state file says nothing, though the record owes a resume (R1)',
+    replace: "  if (read.kind === 'absent') return null;",
+  },
+  {
+    expectFailing: ['[NC-H1-hook]'],
+    find: '      statSync(quietPaths(env).paused);\n      return true;',
+    id: 'NC-H1-hook-stat: with no state file the hook returns before it reads the record (R1)',
+    replace: '      statSync(quietPaths(env).paused);\n      return false;',
+  },
+  {
+    expectFailing: ['[NC-H2-state]'],
+    file: 'state',
+    find: "  const tail = rows.pop() ?? '';",
+    id: 'NC-H2-state: a final fragment with no newline makes the record unreadable (R2)',
+    replace:
+      "  const tail = rows[rows.length - 1] === '' ? (rows.pop() ?? '') : '';",
+    test: 'state',
+  },
+  {
+    expectFailing: ['[NC-H3-hook]'],
+    find: '        () => (ctx.wakeTime == null ? readWakeTime() : ctx.wakeTime()),',
+    id: 'NC-H3-hook: the wake time is never read (R3)',
+    replace: '        () => null,',
+  },
+  {
+    expectFailing: ['[NC-H3-hook]'],
+    file: 'watchdog',
+    find: '      ? wakeMs\n',
+    id: 'NC-H3-from: the 15 minutes start at the deadline whatever the wake time (R3)',
+    replace: '      ? deadlineMs\n',
+  },
+  {
+    expectFailing: ['[NC-H3-parse]'],
+    file: 'watchdog',
+    find: '!Number.isSafeInteger(sec) || sec <= 0 ||',
+    id: 'NC-H3-parse: sec 0 (no wake since boot) reads as a wake at the epoch',
+    replace: '!Number.isSafeInteger(sec) ||',
+  },
+  {
+    expectFailing: ['[NC-H3-parse]'],
+    file: 'watchdog',
+    find: 'if (out.error != null || out.signal != null || out.status !== 0) return null;',
+    id: 'NC-H3-parse-status: a sysctl that exits non-zero is read anyway',
+    replace: 'if (out.error != null || out.signal != null) return null;',
+  },
+  {
+    expectFailing: ['[NC-H4]'],
+    find: '      mayBePaused: folded.some(needsResume),',
+    id: 'NC-H4: ownership unknown never says what is owed a resume may still be paused (R4)',
+    replace: '      mayBePaused: false,',
+  },
+  {
+    expectFailing: ['[NC-H4]'],
+    find: '      mayBePaused: true,',
+    id: 'NC-H4-unreadable: an unreadable record never says processes may still be paused (R4)',
+    replace: '      mayBePaused: false,',
+  },
+  // Fourth fix round (home-base-9uobg.10): J2, J5, J6 and J8.
+  {
+    expectFailing: ['[NC-J2-state]'],
+    file: 'state',
+    find: '      if (keep < size) {',
+    id: 'NC-J2-state: an append after a fragment never cuts it, so the fragment becomes a broken middle line (S2)',
+    replace: '      if (keep < 0) {',
+    test: 'state',
+  },
+  // The fourth round's own review (home-base-9uobg.10, K1).
+  {
+    expectFailing: ['[NC-K1-state]'],
+    file: 'state',
+    find: "        if (lock !== 'held') {",
+    id: 'NC-K1-state: an append without the lock cuts a fragment, so two lockless appenders can cut a complete pause line (review finding 1)',
+    replace: '        if (lock.length < 0) {',
+    test: 'state',
+  },
+  {
+    expectFailing: ['[NC-K1-state]'],
+    file: 'state',
+    find: '        if (before !== size) {',
+    id: 'NC-K1-state: the cut does not look at the size again, so a line another appender wrote meanwhile is cut (review finding 1)',
+    replace: '        if (before < 0) {',
+    test: 'state',
+  },
+  {
+    expectFailing: ['[NC-J5-state]'],
+    file: 'state',
+    find: '  if (!stat.isFile()) return notRegular(stat);',
+    id: 'NC-J5-state: a symlink named state.json or paused.jsonl is followed and read (S5)',
+    replace: '  if (stat.isFIFO()) return notRegular(stat);',
+    test: 'state',
+  },
+  {
+    expectFailing: ['[NC-J6-marker]'],
+    find: '    const episode = `${STATE_MISSING_MARKER_EPISODE}-${key}`;',
+    id: 'NC-J6-marker: the state-missing marker is per session forever, so a second incident is not told (S7)',
+    replace:
+      '    const episode = `${STATE_MISSING_MARKER_EPISODE}${key.slice(0, 0)}`;',
+  },
+  {
+    expectFailing: ['[NC-J8]'],
+    find: "    told && owned.episodeOwed ? ` ${STILL_STOPPED_TEXT}` : '';",
+    id: 'NC-J8: a told session hears only "Quiet mode ended" while other commands are owed a resume (S8)',
+    replace:
+      "    told && owned.episodeOwed && false ? ` ${STILL_STOPPED_TEXT}` : '';",
+  },
+  {
+    expectFailing: ['[NC-J8]'],
+    find: "  if (read.kind === 'absent') return {episodeOwed: true, kind: 'none-recorded'};",
+    id: 'NC-J8-missing: a missing record reads as nothing owed (S1 b)',
+    replace:
+      "  if (read.kind === 'absent') return {episodeOwed: false, kind: 'none-recorded'};",
   },
   {
     expectFailing: ['[NC-isolated] the test env resolves'],

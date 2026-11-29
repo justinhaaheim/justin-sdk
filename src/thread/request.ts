@@ -53,6 +53,7 @@ import {
   resolveRecordedBeadsDb,
 } from '../beads/br';
 import {sdkRun} from '../sdk-invocation';
+import {FYI_LABEL, REPLY_LABEL} from './ask-format';
 import {readCaptureLockHolder} from './capture-lock';
 import {carriedLines, describePickUp, pickUpHandoff} from './handoff-pickup';
 import {
@@ -820,6 +821,20 @@ export async function fileRequest(
     }
     if (found == null) {
       return {id, kind: 'notFound', searched: places.map((p) => p.db)};
+    }
+    // home-base-qx61b.2.3 F13: a light record (`thread fyi` / `thread reply`)
+    // is information for Justin, never work. Adopted, `thread done` would
+    // later release it, its labels gone and the record left open with no
+    // session. Refused before anything is written.
+    const foundLabels = found.labels;
+    const recordLabel = [FYI_LABEL, REPLY_LABEL].find((label) =>
+      foundLabels.includes(label),
+    );
+    if (recordLabel != null) {
+      return {
+        kind: 'usage',
+        message: `refused — ${id} is a light record (label ${recordLabel}) for Justin's triage inbox, not work, so it cannot be a request. Nothing was changed. To track work it names, file a new request.`,
+      };
     }
     const adopted = adoptBead({
       db: found.place.db,

@@ -133,6 +133,14 @@ export const THREAD_DEFAULT_REQUEST_MESSAGE = false;
 export const THREAD_DEFAULT_TRIM_GUARD = false;
 
 /**
+ * home-base-qx61b.5 (2026-11-28): `thread done` / `thread archive` on the
+ * newest session of a handoff chain close or release the requests and
+ * questions it carried from the sessions before it. Off by default
+ * (feature-knobs rule): it changes what Justin's own marks close.
+ */
+export const THREAD_DEFAULT_DONE_CLOSES_CARRIED = false;
+
+/**
  * home-base-fmf1n D7 (2026-11-15): the UserPromptSubmit and Stop hook `thread
  * drafts hook` starts the unsent-drafts scan at most once a wall-clock hour,
  * from a session inside cmux. Off by default (feature-knobs rule); on in

@@ -535,7 +535,7 @@ export const COMPONENT_MANIFESTS: Record<ComponentName, ComponentManifest> = {
       pristine: () => threadRulesTemplateText(file),
     })),
     purpose:
-      'The threads and status-report rules (status-report-format.md, requests.md), plus the handoff rule (handoff.md) only where componentConfig.thread.handoff.successor is on, copied from the SDK into .claude/rules/justin-sdk/, and the /full-report command, copied into .claude/commands/full-report.md. Applies only where componentConfig.thread.enabled is true.',
+      'The threads and status-report rules (status-report-format.md, requests.md), plus the handoff rule (handoff.md) only where componentConfig.thread.handoff.successor is on and the records rule (records.md) only where componentConfig.thread.records is on, copied from the SDK into .claude/rules/justin-sdk/, and the /full-report command, copied into .claude/commands/full-report.md. Applies only where componentConfig.thread.enabled is true.',
     // Namespaced under .claude/rules/justin-sdk/, which nothing but the SDK
     // writes — provenance enough to adopt on, like critical-rules.md. NOT the
     // command: .claude/commands/full-report.md could be anybody's

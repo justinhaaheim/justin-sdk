@@ -125,6 +125,7 @@ import {
   type OlderShownReason,
   parseIdleFor,
 } from './inbox-idle';
+import {type InboxRecordsJson, sessionRecordsJson} from './inbox-records';
 import {
   inboxJsonWithTimings,
   startTimings,
@@ -795,6 +796,27 @@ export function neverHiddenByAge(status: SessionStatus): boolean {
   return status.kind === 'unknown' && status.activityUnread !== true;
 }
 
+/**
+ * home-base-qx61b.2.4: whether a session's records keep it past the `--days`
+ * window, from the same read its JSON `records` field prints
+ * (`sessionRecordsJson`): at least one open fyi or reply record, found by a
+ * read with no problems. The triage app reads only `thread inbox --json
+ * --all`, so a hidden session's open records would leave it.
+ *
+ * A read with problems (an export that could not be read, the session bead
+ * missing from the export, an export behind its database) keeps nothing by
+ * itself, so such a session is shown or hidden exactly as before this rule
+ * (the conductor's decision, 2026-11-28). Most of those sessions are already
+ * kept, as ❔ unknown or ⏳ export behind.
+ */
+export function keptByOpenRecords(records: InboxRecordsJson): boolean {
+  return (
+    records.kind === 'read' &&
+    records.problems.length === 0 &&
+    records.open.length > 0
+  );
+}
+
 /** One inbox load; `readInbox` (below) is the entry point. */
 async function readInboxOnce(input: {
   /**
@@ -1169,13 +1191,24 @@ async function readInboxOnce(input: {
     const keptBeforeRestart =
       input.keepBeforeRestart === true &&
       beforeFacts?.has(model.sessionId) === true;
-    if (
+    const hiddenByOtherRules =
       old &&
       (lastActivityMs == null || lastActivityMs < since) &&
       !neverHiddenByAge(status) &&
       !liveDrafts.has(model.sessionId) &&
-      !keptBeforeRestart
-    ) {
+      !keptBeforeRestart;
+    // home-base-qx61b.2.4: asked only of a session every other rule hides, so
+    // a session another rule keeps keeps that rule's reason.
+    const keptByRecords =
+      hiddenByOtherRules &&
+      keptByOpenRecords(
+        sessionRecordsJson({
+          loaded: {counts: statusCounts(model), model, status},
+          tracked: true,
+          unreadable: null,
+        }),
+      );
+    if (hiddenByOtherRules && !keptByRecords) {
       hiddenByAge[status.kind] = (hiddenByAge[status.kind] ?? 0) + 1;
       continue;
     }
@@ -1190,7 +1223,9 @@ async function readInboxOnce(input: {
           ? status.kind
           : keptBeforeRestart
             ? 'beforeRestart'
-            : 'indexUndated';
+            : keptByRecords
+              ? 'openRecords'
+              : 'indexUndated';
     const counts = statusCounts(model);
     const action = deriveAction({
       model,
@@ -2087,6 +2122,7 @@ export function olderShownCounts(
     beforeRestart: 0,
     exportBehind: 0,
     indexUndated: 0,
+    openRecords: 0,
     transcriptWritten: 0,
     unknown: 0,
     unreadable: 0,
@@ -2570,8 +2606,12 @@ export function inboxJson(
             },
       // home-base-kwand.8 (G4): why a row older than the --days window is
       // shown anyway (waiting, unsentDraft, beforeRestart, exportBehind,
-      // unknown, unreadable, indexUndated, transcriptWritten); null inside it.
+      // unknown, unreadable, indexUndated, transcriptWritten, openRecords);
+      // null inside it.
       olderShown: row.olderShown ?? null,
+      // home-base-qx61b.2.2: its open fyi and reply records (the triage app's
+      // items), or why they are unknown; the printed inbox does not show them.
+      records: sessionRecordsJson(row),
       // F6: a folded one-liner names every session it stands for.
       repeats: row.repeats,
       repo: row.repo,

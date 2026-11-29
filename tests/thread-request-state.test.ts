@@ -564,6 +564,7 @@ function markModel(
     beads: {
       problems: [],
       questions: [],
+      records: [],
       requests: requests.map((request) => node(request)),
       session: issue('s-1', {labels: ['session'], title: 'Session'}),
       sessionMissing: null,

@@ -124,6 +124,8 @@ function requireUdid(udid: string): string | null {
 
 export function runSilence(options: {
   allowReboot: boolean;
+  /** `--input` (home-base-be4eh.12): the input keys go to the silent device too. */
+  input: boolean;
   udid: string;
 }): number {
   const silent = resolveSilentUid();
@@ -132,6 +134,7 @@ export function runSilence(options: {
   if (bad != null) return fail(bad);
   return silence(realContext(process.env), options.udid, {
     allowReboot: options.allowReboot,
+    input: options.input ? 'silent' : 'keep',
     silentUid: silent.uid,
   });
 }

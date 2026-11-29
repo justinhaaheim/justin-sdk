@@ -422,6 +422,12 @@ function reservationNote(
  * link), and a successor whose one label the registry gave to the session
  * itself as a root (the same, where the predecessor had no name to pass on).
  *
+ * home-base-9fp8c.6: a first session labelled at birth from the reservation
+ * in its environment (chain-name-birth.ts) is asked of the registry too, so a
+ * claim line the birth step could not append is appended here, on the same
+ * capture run. Only sessions whose environment carries a reservation pay that
+ * read; every other first session's one label is its name, as before.
+ *
  * Never throws: the capture child calls this on every prompt, and a failure
  * here must never stop a capture. It leaves the session unnamed and says why.
  */
@@ -436,51 +442,66 @@ export function healChainName(input: {
   /** Tests inject these; the real ones read the registry and br. */
   namer?: ChainNamer;
   readers?: Pick<ChainReaders, 'showBead'>;
+  /**
+   * home-base-9fp8c.6: the session's id, so a reservation its birth step
+   * holds is its own to claim. Absent: every hold is another session's.
+   */
+  sessionId?: null | string;
 }): ChainNameHeal {
   const {beadId, db, env, labels} = input;
   if (!input.enabled) return {kind: 'off'};
+  const dbUnknown: ChainNameHeal = {
+    detail: 'the beads DB of the session bead is not known',
+    kind: 'failed',
+  };
   try {
     const held = chainNameOfLabels(labels);
     const continues = labels.some((label) =>
       label.startsWith(CONTINUES_LABEL_PREFIX),
     );
-    if (held.kind === 'one') {
-      if (!continues) return {kind: 'current'};
-      // A successor's one name is right unless the registry gave it to this
-      // very bead as a chain's first session. A registry that cannot be read
-      // cannot say so, and the label stays.
-      const read = readChainNames(env);
-      const ownRoot =
-        read.kind === 'read' &&
-        read.entries.some(
-          (entry) =>
-            entry.root === beadId && sameChainName(entry.name, held.name),
-        );
-      if (!ownRoot) return {kind: 'current'};
-    }
-    if (db == null) {
-      return {
-        detail: 'the beads DB of the session bead is not known',
-        kind: 'failed',
-      };
-    }
-    const root = continues
-      ? chainRootOf(
-          {id: beadId, labels},
-          input.readers ?? realHandoffNumberReaders({env, fallbackDbs: [db]}),
-        )
-      : ({kind: 'known', root: beadId} as const);
-    if (root.kind === 'unknown') {
-      return {detail: root.reason, kind: 'unknown'};
-    }
     // home-base-9fp8c.2: a first session `thread spawn` started claims the
     // name it reserved, so the bead's name is the one its launch name shows.
     // A successor's name is its chain's, so it offers none.
     const typed = env[CHAIN_NAME_RESERVATION_ENV]?.trim() ?? '';
     const reservation = continues || typed === '' ? null : typed;
+    if (held.kind === 'one') {
+      // home-base-9fp8c.6: with a reservation, the registry is asked below
+      // whether its claim line names this bead.
+      if (!continues && reservation == null) return {kind: 'current'};
+      if (continues) {
+        // A successor's one name is right unless the registry gave it to
+        // this very bead as a chain's first session. A registry that cannot
+        // be read cannot say so, and the label stays.
+        const read = readChainNames(env);
+        const ownRoot =
+          read.kind === 'read' &&
+          read.entries.some(
+            (entry) =>
+              entry.root === beadId && sameChainName(entry.name, held.name),
+          );
+        if (!ownRoot) return {kind: 'current'};
+      }
+    }
+    let root: ReturnType<typeof chainRootOf>;
+    if (continues) {
+      if (db == null) return dbUnknown;
+      root = chainRootOf(
+        {id: beadId, labels},
+        input.readers ?? realHandoffNumberReaders({env, fallbackDbs: [db]}),
+      );
+    } else {
+      // A labelled bead needs the DB only if its label must change.
+      if (db == null && held.kind !== 'one') return dbUnknown;
+      root = {kind: 'known', root: beadId};
+    }
+    if (root.kind === 'unknown') {
+      return {detail: root.reason, kind: 'unknown'};
+    }
     const named = (input.namer ?? registryChainNamer(env)).nameFor(
       root.root,
-      reservation == null ? {} : {reservation},
+      reservation == null
+        ? {}
+        : {reservation, sessionId: input.sessionId ?? null},
     );
     if (named.kind === 'failed') {
       return {detail: named.reason, kind: 'failed'};
@@ -490,7 +511,19 @@ export function healChainName(input: {
     const others = labels.filter(
       (other) => other.startsWith(CHAIN_NAME_LABEL_PREFIX) && other !== label,
     );
-    if (labels.includes(label) && others.length === 0) return {kind: 'current'};
+    if (labels.includes(label) && others.length === 0) {
+      // home-base-9fp8c.6: the label was right; a line this run appended
+      // (the claim line the birth step could not write) is worth the record.
+      return named.kind === 'found'
+        ? {kind: 'current'}
+        : {
+            detail: `${beadId} already labelled ${label}; the registry line for it was appended now (chain root ${root.root}, ${named.kind} in the registry)${claimNote}`,
+            kind: 'named',
+            labels: [...labels],
+            name: chainNameText(named.name),
+          };
+    }
+    if (db == null) return dbUnknown;
     const written = brUpdate({db, env}, beadId, {
       addLabels: labels.includes(label) ? [] : [label],
       ...(others.length > 0 ? {removeLabels: others} : {}),

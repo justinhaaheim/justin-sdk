@@ -78,6 +78,8 @@ import {
   setThreadInProgress,
 } from './bd';
 import {readCaptureLockHolder} from './capture-lock';
+// Its registry module is already in the hook's graph, through session-handoff.
+import {chainNameBirth} from './chain-name-birth';
 import {commitThreadsRepo} from './commit';
 import {resolveThreadConfig} from './config';
 // Already in the hook's import graph through ./archive, so static costs nothing.
@@ -1190,6 +1192,17 @@ function ensureSessionBeadFromLog(
     const firstUser =
       log.kind === 'read' ? summarizeLog(log.lines).firstUser : null;
     return ensureSessionBead({
+      // home-base-9fp8c.6: a spawned session's bead is filed with the chain
+      // name reserved for it, under the knobs that let healChainName claim it.
+      birth:
+        options.nameWorkspaces === true && options.chainNames === true
+          ? () =>
+              chainNameBirth({
+                env,
+                sessionId: options.sessionId,
+                ...(options.now != null ? {now: options.now} : {}),
+              })
+          : null,
       cwd: options.cwd ?? null,
       env,
       firstPrompt:
@@ -1356,6 +1369,7 @@ export async function applyCapture(
             enabled: options.chainNames === true,
             env,
             labels: lookup.session.labels,
+            sessionId: options.sessionId,
             ...(options.chainNamer != null ? {namer: options.chainNamer} : {}),
             ...(options.handoffNumberReaders != null
               ? {readers: options.handoffNumberReaders}

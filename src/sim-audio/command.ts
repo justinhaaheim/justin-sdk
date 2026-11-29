@@ -27,6 +27,9 @@ WHAT A WRITE CHANGES  Only sim_output_device_uid and useHostDefaultOutputDevice
        in <device>/data/var/run/com.apple.coresimulator.audio.plist. The input
        keys stay as they are. A simulator that has never booted (or was erased)
        gets a complete file whose input follows the host default.
+       \`silence --input\`, for a simulator whose tests record, also puts its
+       input on the silent device, so a recording then holds whatever plays
+       into that device, never the microphone.
 
 UNDO RECORD  One JSON line before every write, in
        $XDG_STATE_HOME/justin-sdk/sim-audio/route-changes.jsonl
@@ -105,7 +108,9 @@ const silenceCommand: CommandModule = {
   builder: (y: Argv) =>
     y
       .wrap(WRAP)
-      .usage(`${HEADER}\n\n$0 sim-audio silence <udid> [--allow-reboot]`)
+      .usage(
+        `${HEADER}\n\n$0 sim-audio silence <udid> [--allow-reboot] [--input]`,
+      )
       .epilogue(NARRATIVE)
       .positional('udid', {
         demandOption: true,
@@ -117,6 +122,12 @@ const silenceCommand: CommandModule = {
         describe:
           'Allow shutting down a BOOTED simulator to rewrite its route, then booting it again. Pass it only for a simulator that is yours to restart.',
         type: 'boolean',
+      })
+      .option('input', {
+        default: false,
+        describe:
+          "Also route the simulator's INPUT to the silent device (sim_input_device_uid and useHostDefaultInputDevice = false), for a simulator whose tests record. The silent device loops back whatever any simulator or host app plays into it, so the recording holds that, never the microphone. Refused unless the silent device has an input stream. `restore` puts the prior input keys back.",
+        type: 'boolean',
       }),
   command: 'silence <udid>',
   describe:
@@ -126,6 +137,7 @@ const silenceCommand: CommandModule = {
     process.exit(
       runSilence({
         allowReboot: argv.allowReboot === true,
+        input: argv.input === true,
         udid: String(argv.udid),
       }),
     );

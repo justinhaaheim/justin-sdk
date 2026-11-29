@@ -20,6 +20,15 @@
  * existing input route is ever changed, which is D3's reason (Audio Journal records from
  * the microphone through them).
  *
+ * THE ONE OPT-IN EXCEPTION (home-base-be4eh.12): `silence <udid> --input` (`input: 'silent'`)
+ * also writes `sim_input_device_uid = <silent UID>` and `useHostDefaultInputDevice = false`,
+ * on an existing file and on a created one, for a simulator whose tests record (measured
+ * 2026-11-28: Audio Journal's recorder got no input frames with output on BlackHole and
+ * input on the microphone, and recorded with both on BlackHole). BlackHole loops its output
+ * back to its input, so such a simulator records whatever any simulator or host app plays
+ * into the silent device, never the microphone. Only `silence` passes it; the sweep's writer
+ * is pinned to `'keep'`, and `restore` puts back every key a recorded change wrote.
+ *
  * BEFORE EVERY WRITE (D4, D6): the simulator's state is read fresh from simctl and must be
  * `Shutdown` (the sweep's writer, D9, also accepts a simulator that is still exactly
  * `Booted`, as its plan saw it); the existing file must be readable (an unreadable one is refused, with no
@@ -46,13 +55,16 @@ import {
   type DeviceRecord,
   type ProbeResult,
   silentDeviceProblem,
+  silentInputProblem,
 } from './probe';
 import {
   appliedFilePath,
+  appliedInputIsSilent,
   appliedIsSilent,
   asRoute,
   describePlist,
   findSimulator,
+  inputSaysSilent,
   type PlistRead,
   readPlist,
   routeFilePath,
@@ -273,6 +285,29 @@ function completeFileEdits(silentUid: string): PlistEdit[] {
 const OUTPUT_KEYS = ['sim_output_device_uid', 'useHostDefaultOutputDevice'];
 
 /**
+ * What a write does with the input keys (home-base-be4eh.12 I3). `keep` is D3, byte for
+ * byte as before. `silent` is `silence --input`: both input keys go to the silent device.
+ */
+export type InputRoute = 'keep' | 'silent';
+
+function silentInputEdits(silentUid: string): PlistEdit[] {
+  return [
+    {key: 'sim_input_device_uid', kind: 'string', value: silentUid},
+    {key: 'useHostDefaultInputDevice', kind: 'bool', value: false},
+  ];
+}
+
+/** A created file (D8): complete, its input on the host default or, for `silent`, on the silent device. */
+function createdFileEdits(silentUid: string, input: InputRoute): PlistEdit[] {
+  if (input === 'keep') return completeFileEdits(silentUid);
+  return [
+    {key: 'sim_input_device_uid', kind: 'string', value: silentUid},
+    ...outputEdits(silentUid),
+    {key: 'useHostDefaultInputDevice', kind: 'bool', value: false},
+  ];
+}
+
+/**
  * The input keys an EXISTING route file gets when it lacks `sim_input_device_uid`
  * (home-base-be4eh.9 F3): CoreSimulator throws away at boot a file without that key
  * (measured, home-base-be4eh.1 M1 variants D and E). Such a file gets the UID, plus
@@ -360,16 +395,49 @@ function requireState(
 }
 
 export type WriteOutcome =
-  | {after: Record<string, unknown>; created: boolean; ok: true}
+  | {
+      after: Record<string, unknown>;
+      created: boolean;
+      ok: true;
+      /**
+       * Present (true) only when an `input: 'silent'` write found the file already
+       * holding every value it would set, and wrote nothing: no undo line, no file
+       * (home-base-be4eh.12 F1).
+       */
+      unchanged?: true;
+    }
   | {ok: false; problem: string};
 
-/** The write itself, for a simulator whose state the caller has just checked. */
+/**
+ * Why `--input` must not overwrite these prior input keys, or null (home-base-be4eh.12
+ * F7): `restore` can write back only a string UID and a boolean flag, so a prior value of
+ * another type would be lost. Absent keys are fine: `restore` removes them again.
+ */
+export function priorInputTypeProblem(
+  values: Record<string, unknown>,
+): string | null {
+  const uid = values.sim_input_device_uid;
+  const flag = values.useHostDefaultInputDevice;
+  if (uid !== undefined && typeof uid !== 'string') {
+    return `the route file's sim_input_device_uid is ${JSON.stringify(uid)}, not a string, so restore could not put it back; refusing --input`;
+  }
+  if (flag !== undefined && typeof flag !== 'boolean') {
+    return `the route file's useHostDefaultInputDevice is ${JSON.stringify(flag)}, not a boolean, so restore could not put it back; refusing --input`;
+  }
+  return null;
+}
+
+/**
+ * The write itself, for a simulator whose state the caller has just checked. `input` has
+ * no default (home-base-be4eh.12 I3): every caller names it, and only `silence` passes
+ * `'silent'`.
+ */
 function writeRouteFile(
   ctx: RouteContext,
   simulator: Simulator,
   silentUid: string,
   by: string,
-  options: {allowCreate: boolean} = {allowCreate: true},
+  options: {allowCreate: boolean; input: InputRoute},
 ): WriteOutcome {
   const file = routeFilePath(ctx.devicesRoot, simulator.udid);
   const prior = readPlist(file);
@@ -395,11 +463,34 @@ function writeRouteFile(
     };
   }
   // F3: an existing file without the input keys is completed, or CoreSimulator throws
-  // it away at boot. `added` is exactly what the read-back guard below allows.
-  const added = prior.kind === 'read' ? inputCompletionEdits(prior.values) : [];
+  // it away at boot. With `input: 'silent'` (I3) both input keys are written instead,
+  // which completes such a file too. `added` is exactly what the read-back guard below
+  // allows to change besides the output keys.
+  const added =
+    prior.kind !== 'read'
+      ? []
+      : options.input === 'silent'
+        ? silentInputEdits(silentUid)
+        : inputCompletionEdits(prior.values);
   const edits = created
-    ? completeFileEdits(silentUid)
+    ? createdFileEdits(silentUid, options.input)
     : [...outputEdits(silentUid), ...added];
+  if (options.input === 'silent' && prior.kind === 'read') {
+    // F7: a prior input key restore could not write back is never overwritten.
+    const typeProblem = priorInputTypeProblem(prior.values);
+    if (typeProblem != null) return {ok: false, problem: typeProblem};
+    // F1: a file that already holds every value this write sets is left alone, with NO
+    // undo line. A second line would record the silent device as the "prior" input, and
+    // `restore`, which takes the latest line, would then leave the input on it.
+    const values = prior.values;
+    if (
+      edits.every(
+        (edit) => edit.kind !== 'remove' && values[edit.key] === edit.value,
+      )
+    ) {
+      return {after: values, created: false, ok: true, unchanged: true};
+    }
+  }
   const undoProblem = appendUndoRecord(ctx.stateDir, {
     by,
     devicesRoot: ctx.devicesRoot,
@@ -428,6 +519,15 @@ function writeRouteFile(
       problem: `read-back of ${file} does not say ${silentUid}: ${describePlist(after)}`,
     };
   }
+  if (
+    options.input === 'silent' &&
+    !inputSaysSilent(asRoute(after.values), silentUid)
+  ) {
+    return {
+      ok: false,
+      problem: `read-back of ${file} does not put the input on ${silentUid} (--input): ${describePlist(after)}`,
+    };
+  }
   if (prior.kind === 'read') {
     const changed = changedOtherKeys(
       {...prior.values, ...editValues(added)},
@@ -446,18 +546,24 @@ function writeRouteFile(
 /**
  * Route one shut-down simulator to `silentUid`: re-check it is Shutdown, refuse an
  * unreadable file, append the undo record, write, read back. The silent device itself
- * must already be confirmed by the caller (`silentDeviceProblem`). `silence` and
- * `restore` use this path only: it never writes a booted simulator.
+ * must already be confirmed by the caller (`silentDeviceProblem`, and with `input:
+ * 'silent'` also `silentInputProblem`). `silence` and `restore` use this path only: it
+ * never writes a booted simulator. `input` defaults to `'keep'`, D3's behaviour; only
+ * `silence --input` passes `'silent'` (home-base-be4eh.12 I3).
  */
 export function writeSilentRoute(
   ctx: RouteContext,
   udid: string,
   silentUid: string,
   by: string,
+  input: InputRoute = 'keep',
 ): WriteOutcome {
   const shutdown = requireShutdown(ctx, udid);
   if ('problem' in shutdown) return {ok: false, problem: shutdown.problem};
-  return writeRouteFile(ctx, shutdown.simulator, silentUid, by);
+  return writeRouteFile(ctx, shutdown.simulator, silentUid, by, {
+    allowCreate: true,
+    input,
+  });
 }
 
 /**
@@ -467,6 +573,8 @@ export function writeSilentRoute(
  * The state is re-read from simctl immediately before the write and must still be
  * exactly `expected`. A booted simulator with no route file is refused: CoreSimulator
  * writes one at the start of every boot, so its absence is not a state to guess about.
+ * It never writes an input key (home-base-be4eh.12 I6): `input` is pinned to `'keep'`
+ * here and the sweep has no way to pass anything else.
  */
 export function writeSilentRouteForSweep(
   ctx: RouteContext,
@@ -478,11 +586,17 @@ export function writeSilentRouteForSweep(
   if ('problem' in current) return {ok: false, problem: current.problem};
   return writeRouteFile(ctx, current.simulator, silentUid, 'sweep', {
     allowCreate: expected === 'Shutdown',
+    input: 'keep',
   });
 }
 
 export interface SilenceOptions {
   allowReboot: boolean;
+  /**
+   * `'silent'` is `--input` (home-base-be4eh.12): the input keys go to the silent device
+   * too. Absent means `'keep'`, D3's behaviour as in v0.79.0 (I7).
+   */
+  input?: InputRoute;
   silentUid: string;
 }
 
@@ -490,7 +604,10 @@ export interface SilenceOptions {
  * `sim-audio silence <udid>` (D7): nature-sounds' algorithm for a simulator its caller
  * owns. A no-op when both files already say silent; a shut-down simulator is rewritten
  * and stays shut down; a booted one is shut down, rewritten, booted again and read back,
- * but only with `allowReboot`. Returns the exit code; every step is logged.
+ * but only with `allowReboot`. Returns the exit code; every step is logged. With `input:
+ * 'silent'` (`--input`, home-base-be4eh.12) the silent device must also have an input
+ * stream, "already silent" also needs both files' input on it, and the write and the
+ * read-back after a reboot cover the input keys too.
  */
 export function silence(
   ctx: RouteContext,
@@ -498,15 +615,39 @@ export function silence(
   options: SilenceOptions,
 ): number {
   const {allowReboot, silentUid} = options;
+  const input = options.input ?? 'keep';
   const fail = (message: string): number => {
     ctx.log(`FAIL: ${message}`);
     return 1;
   };
   ctx.log(`silence — simulator ${udid}, silent output UID ${silentUid}`);
+  if (input === 'silent') {
+    ctx.log(`--input: the input keys go to ${silentUid} too`);
+  }
   // GUARD (D2): the silent device must exist with an output stream, or nothing is written.
-  const deviceProblem = silentDeviceProblem(ctx.probeDevices(), silentUid);
+  const devices = ctx.probeDevices();
+  const deviceProblem = silentDeviceProblem(devices, silentUid);
   if (deviceProblem != null) return fail(deviceProblem);
-  ctx.log(`host device ${silentUid} present`);
+  // GUARD (home-base-be4eh.12 I2): with --input it must have an input stream too, and an
+  // unreadable count refuses. Nothing has been read or written yet.
+  if (input === 'silent') {
+    const inputProblem = silentInputProblem(devices, silentUid);
+    if (inputProblem != null) return fail(inputProblem);
+  }
+  ctx.log(
+    input === 'silent'
+      ? `host device ${silentUid} present, with an input stream`
+      : `host device ${silentUid} present`,
+  );
+  // I4: with --input, "silent" also needs the input keys on the silent device, and a
+  // booted simulator's applied copy taking its input from it. With 'keep' these are the
+  // v0.79.0 checks exactly.
+  const routeSilent = (values: Record<string, unknown>): boolean =>
+    routeIsSilent(asRoute(values), silentUid) &&
+    (input === 'keep' || inputSaysSilent(asRoute(values), silentUid));
+  const appliedSilent = (values: Record<string, unknown>): boolean =>
+    appliedIsSilent(asRoute(values), silentUid) &&
+    (input === 'keep' || appliedInputIsSilent(asRoute(values), silentUid));
   const found = findSimulator(ctx.simctl, udid);
   if ('problem' in found) return fail(found.problem);
   const sim = found.simulator;
@@ -525,6 +666,12 @@ export function silence(
       `the route file cannot be read (${route.reason}); refusing to touch this simulator`,
     );
   }
+  // F7 (home-base-be4eh.12): a prior input key restore could not write back refuses
+  // --input here, before any shutdown; the writer checks it again on its own read.
+  if (input === 'silent' && route.kind === 'read') {
+    const typeProblem = priorInputTypeProblem(route.values);
+    if (typeProblem != null) return fail(typeProblem);
+  }
   const booted = sim.state === 'Booted';
   const applied = booted ? readPlist(appliedFile) : null;
   if (applied != null) {
@@ -534,14 +681,23 @@ export function silence(
   // file edited while it was running is not in effect until the next boot (M2).
   if (
     route.kind === 'read' &&
-    routeIsSilent(asRoute(route.values), silentUid) &&
-    (!booted ||
-      (applied?.kind === 'read' &&
-        appliedIsSilent(asRoute(applied.values), silentUid)))
+    routeSilent(route.values) &&
+    (!booted || (applied?.kind === 'read' && appliedSilent(applied.values)))
   ) {
     ctx.log('already silent — nothing to do (the simulator was not touched)');
     return 0;
   }
+  // F8 (home-base-be4eh.12): with --input, a simulator whose OUTPUT is already silent is
+  // not on the speakers; only its input is off the silent device, and the log says that.
+  // Without --input this is always false and every line below is as in v0.79.0.
+  const onlyInputOff =
+    input === 'silent' &&
+    route.kind === 'read' &&
+    routeIsSilent(asRoute(route.values), silentUid) &&
+    (!booted ||
+      (applied?.kind === 'read' &&
+        appliedIsSilent(asRoute(applied.values), silentUid)));
+  const inputOff = `output silent; input NOT on ${silentUid} (--input)`;
   if (booted) {
     if (route.kind === 'absent') {
       return fail(
@@ -551,12 +707,16 @@ export function silence(
     // GUARD (D7): never shut down a booted simulator unless its caller said it may.
     if (!allowReboot) {
       return fail(
-        `simulator "${sim.name}" is Booted and not silent. Silencing it needs a shutdown and a boot, and another session may be using it. ` +
+        (onlyInputOff
+          ? `simulator "${sim.name}" is Booted with its ${inputOff}. Moving the input needs a shutdown and a boot, and another session may be using it. `
+          : `simulator "${sim.name}" is Booted and not silent. Silencing it needs a shutdown and a boot, and another session may be using it. `) +
           'Pass --allow-reboot only for a simulator that is yours to restart. Nothing was changed.',
       );
     }
     ctx.log(
-      `NOT silent — shutting it down to rewrite the route (--allow-reboot)`,
+      onlyInputOff
+        ? `${inputOff} — shutting it down to rewrite the route (--allow-reboot)`
+        : `NOT silent — shutting it down to rewrite the route (--allow-reboot)`,
     );
     const args = ['shutdown', sim.udid];
     ctx.log(`$ xcrun simctl ${args.join(' ')}`);
@@ -569,10 +729,12 @@ export function silence(
     ctx.log(
       route.kind === 'absent'
         ? 'no route file (never booted, or erased) — writing a complete one'
-        : `NOT silent — rewriting the route to ${silentUid}`,
+        : onlyInputOff
+          ? `${inputOff} — rewriting the route`
+          : `NOT silent — rewriting the route to ${silentUid}`,
     );
   }
-  const written = writeSilentRoute(ctx, sim.udid, silentUid, 'silence');
+  const written = writeSilentRoute(ctx, sim.udid, silentUid, 'silence', input);
   if (!written.ok) {
     // F8 (home-base-be4eh.9): after the shutdown above, a failed write must say the
     // simulator is no longer booted, or its caller believes it still is.
@@ -582,10 +744,17 @@ export function silence(
         : written.problem,
     );
   }
-  ctx.log(
-    `route file   ${written.created ? 'created' : 'rewritten'}: ${describePlist({kind: 'read', mtimeMs: 0, values: written.after})}`,
-  );
-  ctx.log(`undo record  ${undoLogPath(ctx.stateDir)}`);
+  if (written.unchanged === true) {
+    // F1: the file already held every value --input sets; nothing was written.
+    ctx.log(
+      `route file   already holds every value --input writes, so nothing was written and no undo line was added: ${describePlist({kind: 'read', mtimeMs: 0, values: written.after})}`,
+    );
+  } else {
+    ctx.log(
+      `route file   ${written.created ? 'created' : 'rewritten'}: ${describePlist({kind: 'read', mtimeMs: 0, values: written.after})}`,
+    );
+    ctx.log(`undo record  ${undoLogPath(ctx.stateDir)}`);
+  }
   if (!booted) {
     ctx.log(
       `DONE — the simulator stays shut down; CoreSimulator applies the route at its next boot (${appliedFile} is written then)`,
@@ -615,15 +784,17 @@ export function silence(
   }
   if (
     routeAfter.kind !== 'read' ||
-    !routeIsSilent(asRoute(routeAfter.values), silentUid) ||
-    !appliedIsSilent(asRoute(appliedAfter.values), silentUid)
+    !routeSilent(routeAfter.values) ||
+    !appliedSilent(appliedAfter.values)
   ) {
     return fail(
-      `after the boot CoreSimulator is NOT using ${silentUid} — see the two lines above`,
+      `after the boot CoreSimulator is NOT using ${silentUid}${input === 'silent' ? ' for output and input' : ''} — see the two lines above`,
     );
   }
   ctx.log(
-    `DONE — rebooted; CoreSimulator accepted the route (both files say ${silentUid})`,
+    input === 'silent'
+      ? `DONE — rebooted; CoreSimulator accepted the route (both files say ${silentUid}, for output and input)`
+      : `DONE — rebooted; CoreSimulator accepted the route (both files say ${silentUid})`,
   );
   return 0;
 }
@@ -639,13 +810,31 @@ function addedOtherKeys(change: RouteChangeRecord): string[] {
     .sort();
 }
 
+/**
+ * The keys a recorded change REWROTE besides the two output keys: keys in its `new` that
+ * the prior file already had (home-base-be4eh.12 I5). Only a `silence --input` change has
+ * any, its input keys; a change recorded by v0.79.0 has none, since the F3 completion adds
+ * only keys the prior file lacked. A restore puts each one's prior value back.
+ */
+function rewrittenOtherKeys(change: RouteChangeRecord): string[] {
+  const prior = change.prior ?? {};
+  return Object.keys(change.new)
+    .filter((key) => !OUTPUT_KEYS.includes(key) && prior[key] !== undefined)
+    .sort();
+}
+
+/**
+ * Every key a recorded change wrote, each back to its prior value or removed when the prior
+ * file lacked it (I5). The order (removals, then the output keys, then the rewritten keys)
+ * keeps a v0.79.0 change's restore, and its restore record, exactly as before.
+ */
 function restoreEdits(change: RouteChangeRecord): PlistEdit[] | string {
   const prior = change.prior ?? {};
   const edits: PlistEdit[] = addedOtherKeys(change).map((key) => ({
     key,
     kind: 'remove',
   }));
-  for (const key of OUTPUT_KEYS) {
+  for (const key of [...OUTPUT_KEYS, ...rewrittenOtherKeys(change)]) {
     const value = prior[key];
     if (value === undefined) edits.push({key, kind: 'remove'});
     else if (typeof value === 'string')
@@ -659,9 +848,12 @@ function restoreEdits(change: RouteChangeRecord): PlistEdit[] | string {
 
 /**
  * `sim-audio restore <udid>` (D4): put back the most recent recorded prior route of a
- * shut-down simulator. Only the two output keys are restored (the only keys a write
- * changed); an absent prior file is restored by removing the route file. Records the
- * restore first. Running it twice restores the same values twice.
+ * shut-down simulator. Every key the recorded change wrote is put back (home-base-be4eh.12
+ * I5): its prior value when the prior file had it, removed when it did not. For a change
+ * recorded without `--input` that is the two output keys plus any F3 completion keys, as
+ * in v0.79.0; for a `--input` change it is the input keys too. An absent prior file is
+ * restored by removing the route file. Records the restore first. Running it twice
+ * restores the same values twice.
  */
 export function restore(ctx: RouteContext, udid: string): number {
   const fail = (message: string): number => {
@@ -744,9 +936,10 @@ export function restore(ctx: RouteContext, udid: string): number {
   const after = readPlist(file);
   ctx.log(`route file   restored: ${describePlist(after)}`);
   const prior = change.prior ?? {};
+  const rewritten = rewrittenOtherKeys(change);
   if (
     after.kind !== 'read' ||
-    [...OUTPUT_KEYS, ...addedOtherKeys(change)].some(
+    [...OUTPUT_KEYS, ...addedOtherKeys(change), ...rewritten].some(
       (key) => JSON.stringify(after.values[key]) !== JSON.stringify(prior[key]),
     )
   ) {
@@ -754,8 +947,32 @@ export function restore(ctx: RouteContext, udid: string): number {
       `read-back of ${file} does not match the recorded prior values`,
     );
   }
+  // F1 (home-base-be4eh.12): for a --input change (the only writer of a false input flag),
+  // say which input was put back, and warn when it is the device the change routed the
+  // input to: the input was then already there before this change, and stays there.
+  if (change.new.useHostDefaultInputDevice === false) {
+    const describeKey = (key: string): string => {
+      const value = prior[key];
+      if (value === undefined) return `${key} removed`;
+      return `${key}=${typeof value === 'string' ? value : JSON.stringify(value)}`;
+    };
+    ctx.log(
+      `input keys   put back: ${describeKey('sim_input_device_uid')} ${describeKey('useHostDefaultInputDevice')}`,
+    );
+    const routedTo = change.new.sim_input_device_uid;
+    if (
+      typeof routedTo === 'string' &&
+      prior.sim_input_device_uid === routedTo
+    ) {
+      ctx.log(
+        `WARNING: the prior sim_input_device_uid is ${routedTo}, the silent device this change routed the input to, so the input was already on it before this change and stays there. An earlier line in ${undoLogPath(ctx.stateDir)} may hold the input it had before that.`,
+      );
+    }
+  }
   ctx.log(
-    'DONE — the prior output route is back; the simulator stays shut down',
+    rewritten.length === 0
+      ? 'DONE — the prior output route is back; the simulator stays shut down'
+      : `DONE — the prior output route and ${rewritten.join(', ')} are back; the simulator stays shut down`,
   );
   return 0;
 }

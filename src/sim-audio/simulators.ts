@@ -215,16 +215,22 @@ export function readPlist(file: string): PlistRead {
 export interface Route {
   sim_input_device_uid?: string;
   sim_output_device_uid?: string;
+  /** Read only by `silence --input` (home-base-be4eh.12 I4). */
+  useHostDefaultInputDevice?: boolean;
   useHostDefaultOutputDevice?: boolean;
 }
 
 export function asRoute(values: Record<string, unknown>): Route {
   const input = values.sim_input_device_uid;
   const uid = values.sim_output_device_uid;
+  const inputHostDefault = values.useHostDefaultInputDevice;
   const hostDefault = values.useHostDefaultOutputDevice;
   return {
     ...(typeof input === 'string' ? {sim_input_device_uid: input} : {}),
     ...(typeof uid === 'string' ? {sim_output_device_uid: uid} : {}),
+    ...(typeof inputHostDefault === 'boolean'
+      ? {useHostDefaultInputDevice: inputHostDefault}
+      : {}),
     ...(typeof hostDefault === 'boolean'
       ? {useHostDefaultOutputDevice: hostDefault}
       : {}),
@@ -268,6 +274,30 @@ export function appliedIsSilent(
   silentUid: string,
 ): boolean {
   return applied?.sim_output_device_uid === silentUid;
+}
+
+/**
+ * The route file's two INPUT keys name the silent device: its UID, and NOT the host
+ * default (home-base-be4eh.12 I4). Only `silence --input` asks; no verdict, the sweep's
+ * included, reads it, so a route with input on the silent UID is still judged by
+ * `routeIsSilent` alone (I6).
+ */
+export function inputSaysSilent(
+  route: Route | null,
+  silentUid: string,
+): boolean {
+  return (
+    route?.sim_input_device_uid === silentUid &&
+    route.useHostDefaultInputDevice === false
+  );
+}
+
+/** The booted simulator's applied copy takes its input from the silent device (I4). */
+export function appliedInputIsSilent(
+  applied: Route | null,
+  silentUid: string,
+): boolean {
+  return applied?.sim_input_device_uid === silentUid;
 }
 
 /** Every key of a plist read, one `key=value` each, sorted; for the logs. */

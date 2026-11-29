@@ -37,6 +37,11 @@
  *    questions that are the request's parent-child children. They never
  *    decide "every child closed": only P0 blocks, and only through the
  *    status. They are shown once, under "Questions for you".
+ *  - a record (home-base-qx61b.2.2): a record labelled `fyi` or `reply` +
+ *    `sid:<id>` that is neither a question nor a request, found in pass 1
+ *    only (design R1 of home-base-qx61b.2: a record has no parent, and
+ *    carries neither `ask` nor `request`). Passes 2 and 3 never read the
+ *    list, so a record never becomes a request or a question.
  *  - tombstones are skipped everywhere.
  *
  * ONE ID, TWO DBs. A worktree's export and its main checkout's share bead ids
@@ -52,7 +57,7 @@ import {join} from 'path';
 import {parseBrIssues} from '../beads/br';
 import {BEADS_JSONL, recordedBeadsJsonl} from '../beads/jsonl';
 import {parseInstant} from './answer-store';
-import {ASK_LABEL} from './ask-format';
+import {ASK_LABEL, FYI_LABEL, REPLY_LABEL} from './ask-format';
 import {createFileMemo} from './file-memo';
 import {probeErrorMessage} from './paths';
 import {REQUEST_LABEL, sidLabel, toLabel} from './session-bead';
@@ -82,6 +87,12 @@ export interface SessionTree {
   problems: string[];
   /** Every question of the session (`ask` + `sid:`), open and closed. */
   questions: TreeIssue[];
+  /**
+   * home-base-qx61b.2.2: every light record of the session (`fyi` or `reply`
+   * + `sid:`, filed by `thread fyi` and `thread reply`), open and closed,
+   * oldest first. Never a request or a question (see the header).
+   */
+  records: TreeIssue[];
   requests: RequestNode[];
   /**
    * The session bead, or null when no export that COULD be read holds it —
@@ -417,6 +428,11 @@ function isQuestion(issue: TreeIssue): boolean {
   return issue.labels.includes(ASK_LABEL);
 }
 
+/** home-base-qx61b.2.2: a light record, by its `fyi` or `reply` label (R1). */
+export function isRecord(issue: {labels: readonly string[]}): boolean {
+  return issue.labels.includes(FYI_LABEL) || issue.labels.includes(REPLY_LABEL);
+}
+
 /** Oldest first by created_at, then by id, so the order is stable. */
 function byCreated(a: TreeIssue, b: TreeIssue): number {
   const at = parseInstant(a.createdAt);
@@ -574,10 +590,14 @@ export function readSessionTree(input: {
   const session = labelled.get(sessionBeadId) ?? null;
   const requests = new Map<string, TreeIssue>();
   const questions = new Map<string, TreeIssue>();
+  const records = new Map<string, TreeIssue>();
   for (const issue of labelled.values()) {
     if (issue.id === sessionBeadId) continue;
     if (isQuestion(issue)) addTo(questions, issue);
     else if (issue.labels.includes(REQUEST_LABEL)) addTo(requests, issue);
+    // home-base-qx61b.2.2: last, so a question or a request is never also a
+    // record, and nothing below reads `records`.
+    else if (isRecord(issue)) addTo(records, issue);
   }
 
   // Pass 2: children of the session bead that are not questions are requests.
@@ -654,6 +674,7 @@ export function readSessionTree(input: {
   return {
     problems: uniqueProblems,
     questions: [...questions.values()].sort(byCreated),
+    records: [...records.values()].sort(byCreated),
     requests: nodes,
     session,
     sessionMissing:

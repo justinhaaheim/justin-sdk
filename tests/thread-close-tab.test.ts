@@ -7,9 +7,17 @@
  * reaches the real cmux, ps, br or any process (D-NO-LIVE-RUNS).
  */
 
-import type {CloseDeps, CloseLogLine, CloseOptions} from '../src/thread/close';
+import type {
+  CloseDeps,
+  CloseLogLine,
+  CloseOptions,
+  HandedOffCandidate,
+  HandedOffRead,
+  HandedOffUnread,
+} from '../src/thread/close';
 import type {CmuxCall} from '../src/thread/cmux';
 import type {RestoredTtys} from '../src/thread/cmux-session-file';
+import type {LiveSession} from '../src/thread/live-sessions';
 import type {HookStore, RawTree} from '../src/thread/pane-join';
 import type {PidCommand} from '../src/thread/workspace-close';
 
@@ -21,15 +29,17 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'fs';
 import {tmpdir} from 'os';
-import {join} from 'path';
+import {basename, dirname, join} from 'path';
 
 import {PLAIN_STYLE} from '../src/cli-style';
 import {
   closesLogPath,
   closeSurfaceArgs,
   closeWorkspaces,
+  handedOffSelection,
   selectHandedOff,
 } from '../src/thread/close';
 import {joinLiveSessions} from '../src/thread/live-sessions';
@@ -38,6 +48,7 @@ import {
   NO_BREAK_SPACE,
   parseProcessList,
 } from '../src/thread/pane-join';
+import {serializeSighting} from '../src/thread/session-index';
 import {ttyProofOf} from '../src/thread/stale-tty';
 import {NO_RESTORED_TTYS, restoredTtys} from './stale-tty-fixtures';
 
@@ -207,6 +218,37 @@ interface World {
   stateDir: string;
 }
 
+/** The fake --handed-off read: a live session's bead is the one whose sid: names it. */
+function fakeHandedOff(
+  beads: readonly {id: string; labels: string[]; title: string}[],
+  liveIds: readonly string[],
+): HandedOffRead {
+  const candidates: HandedOffCandidate[] = [];
+  const unread: HandedOffUnread[] = [];
+  for (const sessionId of liveIds) {
+    const bead = beads.find((entry) =>
+      entry.labels.includes(`sid:${sessionId}`),
+    );
+    if (bead == null) {
+      unread.push({
+        beadId: null,
+        reason: 'no session bead in the fixture',
+        repo: null,
+        sessionId,
+        title: null,
+      });
+      continue;
+    }
+    candidates.push({
+      ...bead,
+      beadsDir: '/fake/.beads',
+      repo: 'repo-a',
+      sessionId,
+    });
+  }
+  return {candidates, kind: 'read', unread};
+}
+
 function readLog(path: string): CloseLogLine[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8')
@@ -224,6 +266,8 @@ function world(input: {
   /** home-base-ruaep.1: cmux's `-previous` layout; default lists no tab. */
   previous?: RestoredTtys;
   procs: Proc[];
+  /** home-base-v8z8d.2.2: use the real --handed-off read (index and exports). */
+  realHandedOff?: boolean;
   /** home-base-kwand.28: cmux's session file cannot be read. */
   sessionFileUnreadable?: boolean;
 }): World {
@@ -367,7 +411,15 @@ function world(input: {
     },
     nowMs: () => clock,
     ps: () => Promise.resolve({kind: 'ok', stdout: psText()}),
-    readHandedOff: () => ({beads: input.handedOff ?? [], kind: 'read'}),
+    // home-base-v8z8d.2.2 D7: each live session's bead is the fixture bead
+    // whose sid: names it. `realHandedOff` leaves the seam out, so the real
+    // read runs against the index and exports a test writes (see below).
+    ...(input.realHandedOff === true
+      ? {}
+      : {
+          readHandedOff: (liveIds: readonly string[]) =>
+            fakeHandedOff(input.handedOff ?? [], liveIds),
+        }),
     readHookStore: () => ({ok: true, value: hookStore}),
     readLive: () =>
       Promise.resolve({
@@ -805,9 +857,639 @@ describe('--handed-off (D5)', () => {
     expect(result.output).toContain('r-old');
     expect(result.output).toContain('the old session');
     expect(result.output).toContain('r-new');
+    // home-base-v8z8d.2.2 D5: the one-line "Not selected: <counts>" became a
+    // section with one block per live session not selected.
     expect(result.output).toContain(
-      '1 handed-off bead: no successor picked it up',
+      'Not selected by --handed-off (1 live session)',
     );
+    expect(result.state?.selection?.notSelected).toEqual([
+      {
+        beadId: 'r-orphan',
+        kind: 'skipped',
+        reason: 'no successor picked it up (no continued-by: label)',
+        repo: 'repo-a',
+        sessionId: sid(2),
+        surfaceId: surfId(2),
+        title: 'handed off, never picked up',
+        workspaceId: wsId(1),
+      },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-v8z8d.2.2: the real read, through the sessions index and the
+// exports, in every repo. Each fixture repo is `<root>/<repo>/.beads` with an
+// empty beads.db (so the export read is that directory's own issues.jsonl, and
+// no git or br runs) and the export the test gives.
+// ---------------------------------------------------------------------------
+
+interface FixtureBead {
+  id: string;
+  labels: string[];
+  title: string;
+  updatedAt?: string;
+}
+
+/** `bad`: issues.jsonl is a directory, so the export cannot be read. */
+function fixtureRepo(
+  w: World,
+  repo: string,
+  beads: FixtureBead[] | 'bad',
+): string {
+  const dir = join(dirname(w.stateDir), 'repos', repo, '.beads');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, 'beads.db'), '');
+  if (beads === 'bad') {
+    mkdirSync(join(dir, 'issues.jsonl'));
+    return dir;
+  }
+  writeFileSync(
+    join(dir, 'issues.jsonl'),
+    beads
+      .map((bead) =>
+        JSON.stringify({
+          created_at: '2026-11-01T00:00:00Z',
+          id: bead.id,
+          issue_type: 'task',
+          labels: bead.labels,
+          priority: 2,
+          status: 'open',
+          title: bead.title,
+          updated_at: bead.updatedAt ?? '2026-11-01T00:00:00Z',
+        }),
+      )
+      .map((line) => `${line}\n`)
+      .join(''),
+  );
+  return dir;
+}
+
+function sighting(
+  sessionId: string,
+  beadId: string,
+  beadsDir: string,
+  event: 'adopted-in' | 'created' = 'created',
+): string {
+  const checkout = dirname(beadsDir);
+  return serializeSighting({
+    at: '2026-11-20T10:00:00.000Z',
+    beadId,
+    beadsDir,
+    branch: 'main',
+    checkoutPath: checkout,
+    event,
+    repo: basename(checkout),
+    sessionId,
+  });
+}
+
+/** Write `<stateDir>/sessions.jsonl`; `bad` makes it a directory (unreadable). */
+function writeIndex(w: World, lines: string[] | 'bad'): void {
+  mkdirSync(w.stateDir, {recursive: true});
+  const path = join(w.stateDir, 'sessions.jsonl');
+  if (lines === 'bad') mkdirSync(path);
+  else writeFileSync(path, lines.join(''));
+}
+
+/** The labels of a session bead a successor picked up. */
+function handedOffLabels(session: string): string[] {
+  return ['session', 'handed-off', 'continued-by:b-next', `sid:${session}`];
+}
+
+/** n live sessions, tabs 1..n of workspace 1, each its own claude process. */
+function liveSessions(n: number): {
+  hookStore: HookStore;
+  model: Model;
+  procs: Proc[];
+} {
+  const numbers = Array.from({length: n}, (_, index) => index + 1);
+  return {
+    hookStore: hookStoreOf(numbers.map((k) => [sid(k), 1000 + k])),
+    model: windowOf([
+      {n: 1, tabs: numbers.map((k) => tab(k, [idleClaude(sid(k))]))},
+    ]),
+    procs: numbers.map((k) => claudeProc(k)),
+  };
+}
+
+function handedOffWorld(
+  live: {hookStore: HookStore; model: Model; procs: Proc[]},
+  more: Partial<CloseOptions> = {},
+): World {
+  return world({
+    ...live,
+    options: {dryRun: true, handedOff: true, ...more},
+    realHandedOff: true,
+  });
+}
+
+const selectedIds = (result: {
+  state: {selection?: {selected: {sessionId: string}[]}} | null;
+}): string[] =>
+  result.state?.selection?.selected.map((pick) => pick.sessionId) ?? [];
+
+describe('--handed-off reads every repo through the sessions index (home-base-v8z8d.2.2)', () => {
+  test('AC 2: a live session whose session bead is in ANOTHER repo is selected, and the output names its repo', async () => {
+    const w = handedOffWorld(liveSessions(2));
+    const home = fixtureRepo(w, 'home-base', [
+      {id: 'h-1', labels: ['session', `sid:${sid(1)}`], title: 'home work'},
+    ]);
+    const other = fixtureRepo(w, 'screenshot-app', [
+      {id: 's-2', labels: handedOffLabels(sid(2)), title: 'the old shot'},
+    ]);
+    writeIndex(w, [
+      sighting(sid(1), 'h-1', home),
+      sighting(sid(2), 's-2', other),
+    ]);
+    const result = await closeWorkspaces(w.options, w.deps);
+    expect(result.exitCode).toBe(0);
+    expect(writes(w)).toEqual([]);
+    expect(result.state?.selection?.selected).toEqual([
+      {
+        beadId: 's-2',
+        repo: 'screenshot-app',
+        sessionId: sid(2),
+        successor: 'b-next',
+        title: 'the old shot',
+      },
+    ]);
+    expect(result.state?.planned.map((entry) => entry.sessionId)).toEqual([
+      sid(2),
+    ]);
+    const section =
+      result.output.split('Not selected by --handed-off')[0] ?? '';
+    expect(section).toContain('Selected by --handed-off (1)');
+    expect(section).toMatch(/Repo:\s+screenshot-app/u);
+  });
+
+  test('AC 3 and AC 7: every live session is selected or not selected, exactly once, in the text and the JSON', async () => {
+    const live = liveSessions(9);
+    // A claude process no source can name a session for, on no tab.
+    live.procs.push({
+      command: `${CLAUDE} --permission-mode auto`,
+      onTerm: 'exit',
+      pid: 1099,
+      tty: 'ttys099',
+    });
+    const build = (json: boolean): World => {
+      const w = handedOffWorld(live, {json});
+      const other = fixtureRepo(w, 'nature-sounds', [
+        {id: 'n-1', labels: handedOffLabels(sid(1)), title: 'picked up'},
+        // sid(5)'s bead n-5 is missing from its export.
+        {id: 'n-7', labels: ['session', `sid:${sid(7)}`], title: 'still mine'},
+        {
+          id: 'n-8',
+          labels: ['session', 'handed-off', `sid:${sid(8)}`],
+          title: 'never picked up',
+        },
+        {
+          id: 'n-9',
+          labels: [...handedOffLabels(sid(9)), `sid:${sid(3)}`],
+          title: 'two sessions',
+        },
+        {id: 'n-6', labels: handedOffLabels(sid(6)), title: 'half read'},
+      ]);
+      const bad = fixtureRepo(w, 'broken', 'bad');
+      writeIndex(w, [
+        sighting(sid(1), 'n-1', other),
+        // sid(2): no line at all.
+        `{"sessionId":"${sid(3)}","event":"created"\n`,
+        sighting(sid(4), 'b-4', bad),
+        sighting(sid(5), 'n-5', other),
+        sighting(sid(6), 'n-6', other),
+        sighting(sid(6), 'b-6', bad, 'adopted-in'),
+        sighting(sid(7), 'n-7', other),
+        sighting(sid(8), 'n-8', other),
+        sighting(sid(9), 'n-9', other),
+      ]);
+      return w;
+    };
+
+    const text = build(false);
+    const result = await closeWorkspaces(text.options, text.deps);
+    expect(result.exitCode).toBe(0);
+    expect(writes(text)).toEqual([]);
+    const selection = result.state?.selection;
+    if (selection == null) throw new Error('no selection');
+    const selected = selection.selected.map((pick) => pick.sessionId);
+    const notSelected = selection.notSelected.map((entry) => entry.sessionId);
+    expect(selected).toEqual([sid(1)]);
+    expect(selected.length + notSelected.length).toBe(9);
+    expect(new Set([...selected, ...notSelected]).size).toBe(9);
+    expect(notSelected.filter((id) => selected.includes(id))).toEqual([]);
+    // D5 order: unread, then skipped, then not handed off.
+    expect(
+      selection.notSelected.map((entry) => [entry.sessionId, entry.kind]),
+    ).toEqual([
+      [sid(2), 'unread'],
+      [sid(3), 'unread'],
+      [sid(4), 'unread'],
+      [sid(5), 'unread'],
+      [sid(6), 'unread'],
+      [sid(8), 'skipped'],
+      [sid(9), 'skipped'],
+      [sid(7), 'not-handed-off'],
+    ]);
+    expect(selection.unplaced.map((entry) => entry.pid)).toEqual([1099]);
+
+    // The text: the Repo field, one block per live session not selected with
+    // Title, Bead, Repo, Tab and Why, and the unplaced process.
+    expect(result.output).toContain('Selected by --handed-off (1)');
+    expect(result.output).toMatch(/Repo:\s+nature-sounds\n\s+Bead:\s+n-1/u);
+    expect(result.output).toContain(
+      'Not selected by --handed-off (8 live sessions)',
+    );
+    const notSection =
+      result.output.split(
+        'Not selected by --handed-off (8 live sessions)',
+      )[1] ?? '';
+    for (const id of notSelected) {
+      expect(notSection).toContain(`--session ${id}`);
+    }
+    expect(notSection).toMatch(
+      new RegExp(
+        `--session ${sid(7)}\\n\\s+Title:\\s+still mine\\n\\s+Bead:\\s+n-7\\n\\s+Repo:\\s+nature-sounds\\n\\s+Tab:\\s+tab ${surfId(7)} in workspace ${wsId(1)}\\n\\s+Why:\\s+its session bead has no handed-off label`,
+        'u',
+      ),
+    );
+    expect(result.output).toContain(
+      'Not selected by --handed-off: Claude processes whose session could not be told (1)',
+    );
+    expect(result.output).toMatch(
+      /pid 1099\n\s+Tab:\s+not placed in any cmux tab\n\s+Why:\s+kept: its session could not be told/u,
+    );
+
+    // The JSON carries the same.
+    const json = build(true);
+    const jsonResult = await closeWorkspaces(json.options, json.deps);
+    const parsed = JSON.parse(jsonResult.output) as {
+      close: {
+        selection: {
+          notSelected: {kind: string; sessionId: string}[];
+          selected: {repo: string; sessionId: string}[];
+          unplaced: {pid: number}[];
+        };
+      };
+    };
+    expect(
+      parsed.close.selection.selected.map((pick) => [
+        pick.sessionId,
+        pick.repo,
+      ]),
+    ).toEqual([[sid(1), 'nature-sounds']]);
+    // Each world has its own temporary directory, so compare all but paths.
+    expect(
+      parsed.close.selection.notSelected.map((entry) => [
+        entry.sessionId,
+        entry.kind,
+      ]),
+    ).toEqual(
+      selection.notSelected.map((entry) => [entry.sessionId, entry.kind]),
+    );
+    expect(parsed.close.selection.unplaced.map((entry) => entry.pid)).toEqual([
+      1099,
+    ]);
+  });
+});
+
+describe('--handed-off keeps a session whose bead it cannot trust, and each keep has a control (home-base-v8z8d.2.2 AC 4)', () => {
+  // One live handed-off session sid(1) (tab 1) and its successor sid(2)
+  // (tab 2). `cause: false` is the negative control: the same fixture with the
+  // cause removed must SELECT sid(1).
+  const cases: {
+    build: (w: World, cause: boolean) => void;
+    name: string;
+    reason: string;
+  }[] = [
+    {
+      build: (w, cause) => {
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'},
+        ]);
+        writeIndex(w, [
+          sighting(sid(2), 'b-2', dir),
+          ...(cause ? [] : [sighting(sid(1), 'b-1', dir)]),
+        ]);
+      },
+      name: 'no index entry',
+      reason: 'no session bead is recorded for it in the sessions index',
+    },
+    {
+      build: (w, cause) => {
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'},
+        ]);
+        writeIndex(w, [
+          sighting(sid(1), 'b-1', dir),
+          ...(cause ? [`{"sessionId":"${sid(1)}","event":\n`] : []),
+        ]);
+      },
+      name: 'a corrupt index line naming it',
+      reason: 'the sessions index has a corrupt line for this session',
+    },
+    {
+      build: (w, cause) => {
+        const dir = fixtureRepo(
+          w,
+          'repo-b',
+          cause
+            ? 'bad'
+            : [{id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'}],
+        );
+        writeIndex(w, [sighting(sid(1), 'b-1', dir)]);
+      },
+      name: 'an export that cannot be read',
+      reason:
+        'not every beads export its sessions index sightings name could be read',
+    },
+    {
+      build: (w, cause) => {
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-other', labels: ['session'], title: 'someone else'},
+          ...(cause
+            ? []
+            : [{id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'}]),
+        ]);
+        writeIndex(w, [sighting(sid(1), 'b-1', dir)]);
+      },
+      name: 'the session bead missing from its export',
+      reason: 'its export may be behind its database',
+    },
+    {
+      build: (w, cause) => {
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'},
+        ]);
+        const second = fixtureRepo(
+          w,
+          'repo-c',
+          cause ? 'bad' : [{id: 'c-1', labels: ['request'], title: 'x'}],
+        );
+        writeIndex(w, [
+          sighting(sid(1), 'b-1', dir),
+          sighting(sid(1), 'c-1', second, 'adopted-in'),
+        ]);
+      },
+      name: 'an unreadable second directory among its sightings, the bead found in the first',
+      reason:
+        'not every beads export its sessions index sightings name could be read',
+    },
+    {
+      build: (w, cause) => {
+        const labels = handedOffLabels(sid(1)).filter(
+          (label) => !cause || label !== 'handed-off',
+        );
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels, title: 'old'},
+        ]);
+        writeIndex(w, [sighting(sid(1), 'b-1', dir)]);
+      },
+      name: 'a bead with no handed-off label',
+      reason: 'its session bead has no handed-off label',
+    },
+    {
+      build: (w, cause) => {
+        const labels = handedOffLabels(sid(1)).filter(
+          (label) => !cause || !label.startsWith('continued-by:'),
+        );
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels, title: 'old'},
+        ]);
+        writeIndex(w, [sighting(sid(1), 'b-1', dir)]);
+      },
+      name: 'handed-off with no continued-by:',
+      reason: 'no successor picked it up (no continued-by: label)',
+    },
+    {
+      build: (w, cause) => {
+        const labels = [
+          ...handedOffLabels(sid(1)),
+          ...(cause ? [`sid:${sid(5)}`] : []),
+        ];
+        const dir = fixtureRepo(w, 'repo-b', [
+          {id: 'b-1', labels, title: 'old'},
+        ]);
+        writeIndex(w, [sighting(sid(1), 'b-1', dir)]);
+      },
+      name: 'two sid: labels',
+      reason: 'it names 2 sessions (sid: labels), not one',
+    },
+    {
+      // Not in the design (a deviation, recorded on the bead): the bead the
+      // index names for sid(1) names sid(2) in its one sid: label. It must
+      // select neither session.
+      build: (w, cause) => {
+        const dir = fixtureRepo(w, 'repo-b', [
+          {
+            id: 'b-1',
+            labels: handedOffLabels(cause ? sid(2) : sid(1)),
+            title: 'old',
+          },
+          {id: 'b-2', labels: ['session', `sid:${sid(2)}`], title: 'new'},
+        ]);
+        writeIndex(w, [
+          sighting(sid(1), 'b-1', dir),
+          sighting(sid(2), 'b-2', dir),
+        ]);
+      },
+      name: 'a bead whose one sid: label names another live session',
+      reason: `its session bead b-1 names session ${sid(2)} in its sid: label`,
+    },
+  ];
+
+  for (const entry of cases) {
+    test(`kept: ${entry.name}; the control selects it`, async () => {
+      const kept = handedOffWorld(handoffPair());
+      entry.build(kept, true);
+      const result = await closeWorkspaces(kept.options, kept.deps);
+      expect(result.exitCode).toBe(0);
+      expect(selectedIds(result)).toEqual([]);
+      expect(result.state?.planned ?? []).toEqual([]);
+      const mine = result.state?.selection?.notSelected.find(
+        (found) => found.sessionId === sid(1),
+      );
+      expect(mine?.reason).toContain(entry.reason);
+      const block =
+        result.output.split(`--session ${sid(1)}\n`)[1]?.split('\n\n')[0] ?? '';
+      expect(block.replace(/\s+/gu, ' ')).toContain(entry.reason);
+
+      const asJson = handedOffWorld(handoffPair(), {json: true});
+      entry.build(asJson, true);
+      const parsed = JSON.parse(
+        (await closeWorkspaces(asJson.options, asJson.deps)).output,
+      ) as {
+        close: {
+          selection: {notSelected: {reason: string; sessionId: string}[]};
+        };
+      };
+      expect(
+        parsed.close.selection.notSelected.find(
+          (found) => found.sessionId === sid(1),
+        )?.reason,
+      ).toContain(entry.reason);
+
+      const control = handedOffWorld(handoffPair());
+      entry.build(control, false);
+      const selected = await closeWorkspaces(control.options, control.deps);
+      expect(selectedIds(selected)).toEqual([sid(1)]);
+      expect(selected.state?.planned.map((found) => found.sessionId)).toEqual([
+        sid(1),
+      ]);
+    });
+  }
+});
+
+describe('handedOffSelection: a pick counts only for the session whose bead made it (home-base-v8z8d.2.2 D4)', () => {
+  const placed = (n: number): [string, LiveSession] => [
+    sid(n),
+    {pid: 1000 + n, source: 'ps', surfaceId: surfId(n), workspaceId: wsId(1)},
+  ];
+  const live = {
+    bySessionId: new Map([placed(1), placed(2)]),
+    kind: 'read' as const,
+    namedProcesses: [],
+    unplaced: [],
+    workspacesBySessionId: new Map<string, string[]>(),
+  };
+  const candidate = (n: number, labels: string[]): HandedOffCandidate => ({
+    beadsDir: '/fake/.beads',
+    id: `b-${n}`,
+    labels,
+    repo: 'repo-a',
+    sessionId: sid(n),
+    title: `bead ${n}`,
+  });
+
+  test("a bead read for sid(1) whose sid: names sid(2) selects neither; sid(2)'s own bead decides for it", () => {
+    const result = handedOffSelection(
+      {
+        candidates: [
+          candidate(1, handedOffLabels(sid(2))),
+          candidate(2, ['session', `sid:${sid(2)}`]),
+        ],
+        kind: 'read',
+        unread: [],
+      },
+      live,
+    );
+    expect(result.selected).toEqual([]);
+    expect(
+      result.notSelected.map((entry) => [entry.sessionId, entry.kind]),
+    ).toEqual([
+      [sid(1), 'skipped'],
+      [sid(2), 'not-handed-off'],
+    ]);
+  });
+
+  test('the control: each bead names its own session, and sid(1) is selected', () => {
+    const result = handedOffSelection(
+      {
+        candidates: [
+          candidate(1, handedOffLabels(sid(1))),
+          candidate(2, ['session', `sid:${sid(2)}`]),
+        ],
+        kind: 'read',
+        unread: [],
+      },
+      live,
+    );
+    expect(result.selected.map((pick) => pick.sessionId)).toEqual([sid(1)]);
+  });
+});
+
+describe('--handed-off: copies, and the sessions index itself (home-base-v8z8d.2.2 AC 5, AC 6)', () => {
+  test('AC 5: a handed-off copy of the bead in a directory none of its sightings names never selects it; the control names that directory', async () => {
+    const build = (named: boolean): World => {
+      const w = handedOffWorld(handoffPair());
+      const own = fixtureRepo(w, 'repo-b', [
+        {id: 'b-1', labels: ['session', `sid:${sid(1)}`], title: 'old'},
+        {id: 'b-2', labels: ['session', `sid:${sid(2)}`], title: 'new'},
+      ]);
+      // A stale worktree copy: newer, and handed off.
+      const copy = fixtureRepo(w, 'repo-b-worktree', [
+        {
+          id: 'b-1',
+          labels: handedOffLabels(sid(1)),
+          title: 'old',
+          updatedAt: '2026-11-27T00:00:00Z',
+        },
+      ]);
+      writeIndex(w, [
+        sighting(sid(1), 'b-1', own),
+        // The copy's directory is in the index, for ANOTHER session only.
+        sighting(sid(2), 'b-2', copy, 'adopted-in'),
+        sighting(sid(2), 'b-2', own),
+        ...(named ? [sighting(sid(1), 'b-1', copy, 'adopted-in')] : []),
+      ]);
+      return w;
+    };
+    const unnamed = build(false);
+    const result = await closeWorkspaces(unnamed.options, unnamed.deps);
+    expect(selectedIds(result)).toEqual([]);
+    expect(result.state?.planned ?? []).toEqual([]);
+    expect(
+      result.state?.selection?.notSelected.find(
+        (entry) => entry.sessionId === sid(1),
+      )?.kind,
+    ).toBe('not-handed-off');
+
+    const named = build(true);
+    expect(
+      selectedIds(await closeWorkspaces(named.options, named.deps)),
+    ).toEqual([sid(1)]);
+  });
+
+  test('AC 6: an unreadable sessions index refuses the run with exit 2 and closes nothing; the control runs', async () => {
+    const w = handedOffWorld(handoffPair(), {dryRun: false});
+    writeIndex(w, 'bad');
+    const result = await closeWorkspaces(w.options, w.deps);
+    expect(result.exitCode).toBe(2);
+    expect(result.state).toBeNull();
+    expect(result.output).toContain('refused, nothing was closed');
+    expect(result.output).toContain(
+      '--handed-off could not read the session beads of the live sessions: the sessions index',
+    );
+    expect(writes(w)).toEqual([]);
+
+    const control = handedOffWorld(handoffPair(), {dryRun: false});
+    writeIndex(control, []);
+    const ran = await closeWorkspaces(control.options, control.deps);
+    expect(ran.exitCode).toBe(0);
+  });
+
+  test('AC 6: a missing sessions index selects nothing and keeps every live session with the reason, and closes nothing; the control selects', async () => {
+    const w = handedOffWorld(handoffPair(), {dryRun: false});
+    // Exports exist, the index does not.
+    fixtureRepo(w, 'repo-b', [
+      {id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'},
+    ]);
+    const result = await closeWorkspaces(w.options, w.deps);
+    expect(result.exitCode).toBe(0);
+    expect(writes(w)).toEqual([]);
+    expect(selectedIds(result)).toEqual([]);
+    expect(result.state?.planned ?? []).toEqual([]);
+    expect(
+      result.state?.selection?.notSelected.map((entry) => [
+        entry.sessionId,
+        entry.kind,
+      ]),
+    ).toEqual([
+      [sid(1), 'unread'],
+      [sid(2), 'unread'],
+    ]);
+    for (const entry of result.state?.selection?.notSelected ?? []) {
+      expect(entry.reason).toContain('sessions.jsonl does not exist');
+    }
+
+    const control = handedOffWorld(handoffPair());
+    const dir = fixtureRepo(control, 'repo-b', [
+      {id: 'b-1', labels: handedOffLabels(sid(1)), title: 'old'},
+    ]);
+    writeIndex(control, [sighting(sid(1), 'b-1', dir)]);
+    expect(
+      selectedIds(await closeWorkspaces(control.options, control.deps)),
+    ).toEqual([sid(1)]);
   });
 });
 

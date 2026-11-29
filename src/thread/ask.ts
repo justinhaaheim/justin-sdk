@@ -68,6 +68,7 @@ import {
   timeoutLabel,
 } from './ask-format';
 import {priorityBadge, renderAsk} from './ask-render';
+import {repeatedFlagsReason} from './flag-values';
 import {nextQuestionIdLabel} from './question-id-assign';
 import {shortIdText} from './question-ids';
 import {readShownQuestionIds} from './question-ids-read';
@@ -91,6 +92,12 @@ export interface AskInput {
   priority: string | null;
   question: string | null;
   recommend: string | null;
+  /**
+   * home-base-qx61b.2.3 F8: the one-value flags other than `--run` and
+   * `--timeout` that were given more than once (yargs hands back an array,
+   * which `.trim()` threw on). Refused in one line, nothing filed.
+   */
+  repeatedFlags?: readonly string[];
   /**
    * home-base-nt6em.5.1 D4: `--risky-default`, the default deletes,
    * publishes, spends, touches a real account or cannot be undone cheaply.
@@ -219,6 +226,8 @@ function resolveTimer(input: {
  */
 export function validateAsk(input: AskInput): AskValidation {
   const refuse = (reason: string): AskValidation => ({ok: false, reason});
+  const repeated = repeatedFlagsReason(input.repeatedFlags ?? []);
+  if (repeated != null) return refuse(repeated);
   const question = input.question == null ? '' : oneLine(input.question);
   if (question === '') {
     return refuse(

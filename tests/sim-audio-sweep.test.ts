@@ -95,6 +95,7 @@ function devicesProbe(uids: string[]): ProbeResult<DeviceRecord> {
     problem: null,
     records: uids.map((uid, index) => ({
       defaultOutput: index === 0,
+      inputStreams: 1,
       kind: 'device',
       name: uid,
       object: index + 1,
@@ -1107,5 +1108,75 @@ describe('the config file and sweepCommand', () => {
     const text = renderSweep(run(w, 'skip'), PLAIN_STYLE);
     expect(text).toMatch(/silent:\s+1/);
     expect(text).toMatch(/could not check:\s+1/);
+  });
+});
+
+// ── silence --input and the sweep (home-base-be4eh.12 I6) ───────────────────────
+
+describe('the sweep and routes whose input is on the silent device (home-base-be4eh.12 I6)', () => {
+  /** A route as `silence --input` leaves it: output AND input on the silent device. */
+  const INPUT_SILENT_ROUTE = {
+    sim_input_device_uid: SILENT,
+    sim_output_device_uid: SILENT,
+    useHostDefaultInputDevice: false,
+    useHostDefaultOutputDevice: false,
+  };
+
+  test('AC 6: a route with input on the silent UID is already silent to the plan and left untouched by the executor, under either policy', () => {
+    const w = world({
+      sims: [
+        {
+          name: 'recording, shut down',
+          route: INPUT_SILENT_ROUTE,
+          state: 'Shutdown',
+          udid: A,
+        },
+        {
+          applied: {...applied(SILENT), sim_input_device_uid: SILENT},
+          name: 'recording, booted',
+          route: INPUT_SILENT_ROUTE,
+          state: 'Booted',
+          udid: B,
+        },
+      ],
+    });
+    const hashes = routeHashes(w);
+    for (const policy of ['skip', 'next-boot'] as const) {
+      const report = run(w, policy);
+      expect(report.outcomes.map((o) => o.action.kind)).toEqual([
+        'already-silent',
+        'already-silent',
+      ]);
+    }
+    expect(routeHashes(w)).toEqual(hashes);
+    expect(undoLines(w)).toEqual([]);
+    expect(values(routeFilePath(w.devicesRoot, A))).toEqual(INPUT_SILENT_ROUTE);
+  });
+
+  test('AC 6: the sweep never writes an input key: a speaker route keeps its microphone, and one with input on the silent UID keeps that', () => {
+    const w = world({
+      sims: [
+        {name: 'microphone', route: SPEAKER_ROUTE, state: 'Shutdown', udid: A},
+        {
+          name: 'input already silent',
+          route: {
+            ...INPUT_SILENT_ROUTE,
+            sim_output_device_uid: SPEAKER,
+            useHostDefaultOutputDevice: true,
+          },
+          state: 'Shutdown',
+          udid: B,
+        },
+      ],
+    });
+    run(w, 'skip');
+    expect(values(routeFilePath(w.devicesRoot, A))).toEqual(SILENT_ROUTE);
+    expect(values(routeFilePath(w.devicesRoot, B))).toEqual(INPUT_SILENT_ROUTE);
+    for (const line of undoLines(w)) {
+      expect(
+        Object.keys((JSON.parse(line) as {new: object}).new).sort(),
+      ).toEqual(['sim_output_device_uid', 'useHostDefaultOutputDevice']);
+    }
+    expect(undoLines(w)).toHaveLength(2);
   });
 });

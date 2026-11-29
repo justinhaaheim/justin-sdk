@@ -10,9 +10,13 @@
  *    which the message must go through, is imported only once there is
  *    something to say; `tests/quiet-hook.test.ts` checks what the fast path
  *    loads with no state file.
- *  - With no state file it reads one missing file and returns. With a state
- *    file from an episode that ended more than 6 hours ago it returns after
- *    reading it, before the payload or the knob.
+ *  - With no state file it reads one missing file, takes one `stat` of
+ *    `paused.jsonl` (H1, home-base-9uobg.9) and, when that is missing too,
+ *    returns. With a state file from an episode that ended more than 6 hours
+ *    ago it returns after reading it, before the payload or the knob.
+ *  - No state file but a record (H1: a state deleted while processes were
+ *    paused): when the record's last episode owes a resume, or the record
+ *    cannot be read, each session is told once to have Justin run quiet off.
  *  - `ps` runs only when the episode paused jobs that have an owner AND there
  *    is a message to give (D19).
  *
@@ -41,6 +45,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
   unlinkSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
@@ -54,6 +59,7 @@ import {
   processKey,
   type QuietEnv,
   type QuietOwner,
+  quietPaths,
   quietPsEnv,
   type QuietState,
   type QuietStateRead,
@@ -61,6 +67,7 @@ import {
   readQuietState,
   type SessionMarkerKind,
   sessionMarkerPath,
+  STATE_MISSING_MARKER_EPISODE,
   UNREADABLE_MARKER_EPISODE,
 } from './state';
 
@@ -409,6 +416,12 @@ export interface QuietHookDeps {
   /** The zone the times are written in; undefined is the Mac's own. */
   timeZone: string | undefined;
   /**
+   * H3 (home-base-9uobg.9): the Mac's last wake in ms (null: could not read),
+   * called only with a live watchdog past the grace. null here: the real
+   * `readWakeTime` from `./watchdog-alive`.
+   */
+  wakeTime: (() => number | null) | null;
+  /**
    * E10: whether the state's watchdog is alive (null: could not check),
    * called only past the deadline plus the grace. null here: the real check,
    * `readWatchdogAlive` from `./watchdog-alive`, imported only past the
@@ -437,6 +450,7 @@ function realDeps(): QuietHookDeps {
     },
     selfPid: process.pid,
     timeZone: undefined,
+    wakeTime: null,
     watchdogAlive: null,
     writeStderr: (text) => {
       process.stderr.write(text);
@@ -533,37 +547,83 @@ function jobLine(job: PausedJob): string {
 function ownedJobs(
   ctx: Ctx,
   episode: string,
-):
-  | {jobs: PausedJob[]; kind: 'known'}
-  | {kind: 'none-recorded'}
-  | {kind: 'unknown'; why: string} {
+): /** J8: `episodeOwed`: any entry of the episode is owed a resume, whoever owns it, or the record is missing. */
+| {episodeOwed: boolean; jobs: PausedJob[]; kind: 'known'}
+  | {episodeOwed: boolean; kind: 'none-recorded'}
+  /** H4: `mayBePaused`: the record cannot be read, or an entry of the episode is owed a resume. */
+  | {kind: 'unknown'; mayBePaused: boolean; why: string} {
   const read = readPausedLines(ctx.env);
-  if (read.kind === 'absent') return {kind: 'none-recorded'};
+  // J8 (home-base-9uobg.10, S1 b, S8): `quiet on` creates paused.jsonl
+  // before it writes the state on, so a missing record is no all-clear: it
+  // may have been deleted with processes still paused.
+  if (read.kind === 'absent') return {episodeOwed: true, kind: 'none-recorded'};
   if (read.kind === 'unreadable') {
     return {
       kind: 'unknown',
+      mayBePaused: true,
       why: `the record of paused commands cannot be read: ${read.why}`,
     };
   }
-  const owned = jobsOf(foldEpisode(read.lines, episode)).filter(
-    (job) => job.owner != null,
-  );
-  if (owned.length === 0) return {kind: 'none-recorded'};
+  const folded = foldEpisode(read.lines, episode);
+  const episodeOwed = folded.some(needsResume);
+  const owned = jobsOf(folded).filter((job) => job.owner != null);
+  if (owned.length === 0) return {episodeOwed, kind: 'none-recorded'};
   const ownership = findOwnClaude(ctx.listProcesses(), ctx.selfPid);
   if (ownership.kind === 'unknown') {
-    return {kind: 'unknown', why: ownership.why};
+    return {
+      kind: 'unknown',
+      mayBePaused: folded.some(needsResume),
+      why: ownership.why,
+    };
   }
   return {
+    episodeOwed,
     jobs: owned.filter((job) => isOwner(job.owner, ownership.claude)),
     kind: 'known',
   };
 }
+
+/** J8: what a session told quiet was on hears when anything may still be stopped. */
+const STILL_STOPPED_TEXT =
+  'Some commands quiet mode paused may still be stopped. Tell Justin to run `quiet off`.';
 
 const ON_TEXT =
   'Justin is on a call. Busy processes started from cmux are paused, and a command of yours may hang until quiet mode ends. Do not kill or retry a command that seems stuck. Do not start builds, test suites or other heavy work until it ends.';
 
 const RERUN_TEXT =
   "A command that ran into Claude Code's time limit while paused was stopped: rerun it.";
+
+/**
+ * H1 (home-base-9uobg.9, R1): no state file, but `paused.jsonl` exists. When
+ * its last episode has an entry owed a resume, or it cannot be read, the
+ * session is told once (`sessions/state-missing/<session>.missing`). No ps.
+ */
+function missingStateNotice(ctx: Ctx): Notice | null {
+  const lines = readPausedLines(ctx.env);
+  if (lines.kind === 'absent') return null;
+  // J6 (home-base-9uobg.10, S7): the marker is per episode, so a second
+  // incident in a long-lived session is told too.
+  const notice = (key: string, text: string): Notice | null => {
+    const episode = `${STATE_MISSING_MARKER_EPISODE}-${key}`;
+    return existsSync(marker(ctx, episode, 'missing'))
+      ? null
+      : {episode, kind: 'missing', text};
+  };
+  if (lines.kind === 'unreadable') {
+    return notice(
+      'unreadable',
+      `Quiet mode's state file is missing, and its record of paused processes cannot be read, so processes may still be paused. Tell Justin to run \`quiet off\`.\n(${lines.path}: ${lines.why})`,
+    );
+  }
+  const last = lines.lines[lines.lines.length - 1]?.episode ?? null;
+  if (last == null || !foldEpisode(lines.lines, last).some(needsResume)) {
+    return null;
+  }
+  return notice(
+    last,
+    "Quiet mode's state file is missing, but its record shows processes that may still be paused. Tell Justin to run `quiet off`.",
+  );
+}
 
 /** The message for this run, or null when there is nothing new to say. */
 async function decide(
@@ -573,7 +633,7 @@ async function decide(
 ): Promise<Notice | null> {
   const t = (iso: string) => clockTime(iso, ctx.timeZone);
 
-  if (read.kind === 'absent') return null;
+  if (read.kind === 'absent') return missingStateNotice(ctx);
   if (read.kind === 'unreadable') {
     if (existsSync(marker(ctx, UNREADABLE_MARKER_EPISODE, 'unreadable'))) {
       return null;
@@ -597,13 +657,18 @@ async function decide(
     // as within the grace. Imported here, past the deadline, and not before.
     if (nowMs > Date.parse(state.deadline)) {
       if (existsSync(marker(ctx, episode, 'overdue'))) return null;
-      const {quietOverdue, readWatchdogAlive} = await import(
+      const {quietOverdue, readWakeTime, readWatchdogAlive} = await import(
         './watchdog-alive'
       );
-      const verdict = quietOverdue(state, nowMs, () =>
-        ctx.watchdogAlive == null
-          ? readWatchdogAlive(ctx.env, state)
-          : ctx.watchdogAlive(state),
+      const verdict = quietOverdue(
+        state,
+        nowMs,
+        () =>
+          ctx.watchdogAlive == null
+            ? readWatchdogAlive(ctx.env, state)
+            : ctx.watchdogAlive(state),
+        // H3: the 15 minutes start at the later of the deadline and the last wake.
+        () => (ctx.wakeTime == null ? readWakeTime() : ctx.wakeTime()),
       );
       if (verdict === 'not-run' || verdict === 'not-finished') {
         const why =
@@ -646,18 +711,30 @@ async function decide(
   const ended = `Quiet mode ended at ${t(endedAt)}.`;
 
   if (owned.kind === 'unknown') {
-    // Cautious: this session may own a paused job, told or not.
+    // Cautious: this session may own a paused job, told or not. H4: and
+    // when the record cannot be read or anything is owed a resume, say so.
+    const still = owned.mayBePaused
+      ? ' Some of the commands it paused may still be paused. Tell Justin to run `quiet off`.'
+      : '';
     return {
       episode,
       kind: 'ended',
-      text: `${ended} This hook could not tell whether any of the commands it paused were yours (${owned.why}). ${RERUN_TEXT}`,
+      text: `${ended} This hook could not tell whether any of the commands it paused were yours (${owned.why}).${still} ${RERUN_TEXT}`,
     };
   }
   const jobs = owned.kind === 'known' ? owned.jobs : [];
+  // J8 (S8): a told session hears it whenever anything of the episode is
+  // owed a resume or the record is missing, whoever owns it.
+  const stillStopped =
+    told && owned.episodeOwed ? ` ${STILL_STOPPED_TEXT}` : '';
   if (jobs.length === 0) {
     // F4: ownership is known (none of the jobs is this session's, or no job
     // has an owner), so the marker is written even when nothing is said.
-    return {episode, kind: 'ended', text: told ? ended : null};
+    return {
+      episode,
+      kind: 'ended',
+      text: told ? `${ended}${stillStopped}` : null,
+    };
   }
 
   const starts = new Set(jobs.map((job) => t(job.firstPausedAt)));
@@ -674,6 +751,7 @@ async function decide(
       `${jobLine(job)} may still be paused. Tell Justin to run \`quiet off\`.`,
     );
   }
+  if (stillStopped !== '') lines.push(STILL_STOPPED_TEXT);
   return {episode, kind: 'ended', text: lines.join('\n')};
 }
 
@@ -700,8 +778,21 @@ function claimMarker(path: string): Claim {
  * a state file from an episode that ended over 6 hours ago is the steady state
  * once quiet mode has been used, and it must cost no more than reading it.
  */
-function mayHaveNotice(read: QuietStateRead, nowMs: number): boolean {
-  if (read.kind === 'absent') return false;
+function mayHaveNotice(
+  read: QuietStateRead,
+  nowMs: number,
+  env: QuietEnv,
+): boolean {
+  if (read.kind === 'absent') {
+    // H1: one stat of the record, only here. Missing: never used, nothing to
+    // say. Any other answer (it exists, or the stat failed): look further.
+    try {
+      statSync(quietPaths(env).paused);
+      return true;
+    } catch (error) {
+      return (error as {code?: unknown} | null)?.code !== 'ENOENT';
+    }
+  }
   if (read.kind === 'unreadable' || read.state.on) return true;
   const endedAt = read.state.endedAt ?? read.state.since;
   return nowMs - Date.parse(endedAt) <= ENDED_NOTICE_WINDOW_MS;
@@ -716,7 +807,7 @@ export async function runQuietHook(
   try {
     const nowMs = deps.now().getTime();
     const read = readQuietState(deps.env);
-    if (!mayHaveNotice(read, nowMs)) return 0;
+    if (!mayHaveNotice(read, nowMs, deps.env)) return 0;
     const payload = readPayload(deps.readStdin());
     const projectRoot =
       deps.env.CLAUDE_PROJECT_DIR != null && deps.env.CLAUDE_PROJECT_DIR !== ''

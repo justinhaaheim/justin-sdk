@@ -16,13 +16,21 @@
  * real one (`quietStateDir`).
  */
 import {
-  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
+  type Stats,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
-import {homedir} from 'node:os';
+import {homedir, tmpdir} from 'node:os';
 import {dirname, join, resolve, sep} from 'node:path';
 
 export type QuietEnv = Readonly<Record<string, string | undefined>>;
@@ -100,15 +108,18 @@ function realDirOf(env: QuietEnv): string | null {
  */
 export function quietStateDir(env: QuietEnv): string {
   const explicit = fromEnv(env, QUIET_STATE_DIR_ENV);
-  if (explicit != null) return explicit;
-  const real = realDirOf(env);
-  if (real != null && runsUnderTest(bunMain())) {
+  const xdg = fromEnv(env, 'XDG_STATE_HOME');
+  const dir =
+    explicit ?? join(xdg ?? join(homedir(), '.local', 'state'), 'quiet');
+  // J7 (home-base-9uobg.10, S9): an in-process test may use only a directory
+  // under tmpdir(), whatever HOME or XDG_STATE_HOME say, so a test that
+  // changed HOME in-process and passed the real XDG_STATE_HOME is refused too.
+  if (runsUnderTest(bunMain()) && !isUnder(dir, tmpdir())) {
     throw new Error(
-      `quiet: under bun test, refusing the real state directory ${real}: set QUIET_STATE_DIR, or XDG_STATE_HOME outside ${homedir()}, to a directory under $TMPDIR`,
+      `quiet: under bun test, refusing the state directory ${dir}, which is not under ${tmpdir()}: set QUIET_STATE_DIR to a directory under $TMPDIR`,
     );
   }
-  const xdg = fromEnv(env, 'XDG_STATE_HOME');
-  return join(xdg ?? join(homedir(), '.local', 'state'), 'quiet');
+  return dir;
 }
 
 /**
@@ -162,13 +173,24 @@ export function quietPaths(env: QuietEnv): QuietPaths {
  * (home-base-9uobg.2): each of D21 and D22 is "once per session", apart from
  * the on-message.
  */
-export type SessionMarkerKind = 'ended' | 'on' | 'overdue' | 'unreadable';
+export type SessionMarkerKind =
+  | 'ended'
+  | 'missing'
+  | 'on'
+  | 'overdue'
+  | 'unreadable';
 
 /**
  * The episode directory of the `unreadable` marker: a state file that cannot
  * be read names no episode. Not a time, so it can never be a real episode.
  */
 export const UNREADABLE_MARKER_EPISODE = 'state-unreadable';
+
+/**
+ * The episode directory of the `missing` marker (H1, home-base-9uobg.9): no
+ * state file, while `paused.jsonl` shows processes owed a resume.
+ */
+export const STATE_MISSING_MARKER_EPISODE = 'state-missing';
 
 /**
  * The markers of one episode (D6): `sessions/<episode>/<session id>.on`,
@@ -344,17 +366,65 @@ export function parseQuietState(
   };
 }
 
+/**
+ * J5 (home-base-9uobg.10, S5): a file's text, read as home-base's lock is
+ * (`readLockBytes`, H7): `lstat` first, and anything but a regular file (a
+ * FIFO, a symlink, a directory) is never opened, so a FIFO cannot block a
+ * reader; a regular file is opened O_RDONLY|O_NOFOLLOW|O_NONBLOCK and checked
+ * again with fstat. Never throws.
+ */
+export function readRegularFile(
+  path: string,
+):
+  | {kind: 'absent'}
+  | {kind: 'text'; text: string}
+  | {kind: 'unreadable'; why: string} {
+  const notRegular = (what: Stats): {kind: 'unreadable'; why: string} => ({
+    kind: 'unreadable',
+    why: `it is not a regular file (${what.isSymbolicLink() ? 'a symlink' : what.isFIFO() ? 'a FIFO' : what.isDirectory() ? 'a directory' : 'another kind of file'})`,
+  });
+  let stat: Stats;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return {kind: 'absent'};
+    return {kind: 'unreadable', why: errorText(error)};
+  }
+  if (!stat.isFile()) return notRegular(stat);
+  let fd: number;
+  try {
+    fd = openSync(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return {kind: 'absent'};
+    return {kind: 'unreadable', why: errorText(error)};
+  }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) return notRegular(opened);
+    return {kind: 'text', text: readFileSync(fd, 'utf8')};
+  } catch (error) {
+    return {kind: 'unreadable', why: errorText(error)};
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // Read already; nothing more to do with it.
+    }
+  }
+}
+
 /** Read `state.json`. Never throws. A missing file is `absent`; anything else wrong is `unreadable`. */
 export function readQuietState(env: QuietEnv): QuietStateRead {
   const path = quietPaths(env).state;
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return {kind: 'absent', path};
-    return {kind: 'unreadable', path, why: errorText(error)};
+  const read = readRegularFile(path);
+  if (read.kind === 'absent') return {kind: 'absent', path};
+  if (read.kind === 'unreadable') {
+    return {kind: 'unreadable', path, why: read.why};
   }
-  const parsed = parseQuietState(text);
+  const parsed = parseQuietState(read.text);
   return parsed.ok
     ? {kind: 'read', path, state: parsed.state}
     : {kind: 'unreadable', path, why: parsed.error};
@@ -362,7 +432,27 @@ export function readQuietState(env: QuietEnv): QuietStateRead {
 
 export type QuietWrite =
   | {error: string; kind: 'failed'; path: string}
-  | {kind: 'written'; path: string};
+  /** `cut` (J2, appendPausedLine only): the fragment it cut off before it appended. */
+  | {cut?: string; kind: 'written'; path: string};
+
+/**
+ * J2: the offset just after the last newline of the file open at `fd` (0 when
+ * it has none), read backwards in 4 KiB steps. Throws as readSync does.
+ */
+function lastLineEnd(fd: number, size: number): number {
+  const chunk = Buffer.alloc(4096);
+  let end = size;
+  while (end > 0) {
+    const start = Math.max(0, end - chunk.length);
+    const length = end - start;
+    const got = readSync(fd, chunk, 0, length, start);
+    if (got !== length) throw new Error(`read ${got} of ${length} bytes`);
+    const at = chunk.subarray(0, length).lastIndexOf(0x0a);
+    if (at >= 0) return start + at + 1;
+    end = start;
+  }
+  return 0;
+}
 
 /** Write `state.json` whole: a temp file, then a rename (D4). Never throws. */
 export function writeQuietState(env: QuietEnv, state: QuietState): QuietWrite {
@@ -458,7 +548,17 @@ export type PausedLineKind = PausedLine['kind'];
 
 export type PausedLinesRead =
   | {kind: 'absent'; path: string}
-  | {kind: 'read'; lines: PausedLine[]; path: string}
+  | {
+      /**
+       * H2 (home-base-9uobg.9): a last line with no newline, ignored, and
+       * why; or null. It is an append that never returned success, so
+       * nothing was signalled for it (D5).
+       */
+      fragment: string | null;
+      kind: 'read';
+      lines: PausedLine[];
+      path: string;
+    }
   | {kind: 'unreadable'; path: string; why: string};
 
 function isText(value: unknown): value is string {
@@ -585,22 +685,33 @@ export function parsePausedLine(
  * Read `paused.jsonl` strictly: one line that does not parse makes the whole
  * file unreadable, so `quiet off` takes its fallback (D15) rather than
  * resuming from half a record. Never throws.
+ *
+ * H2 (home-base-9uobg.9, R2): the one exception is a last line with no
+ * newline after it. Every line is written with its newline last, so such a
+ * line is an append that never returned success, and nothing was signalled
+ * for it (D5): it is ignored and named in `fragment`. A broken line anywhere
+ * else still makes the file unreadable, since skipping it could drop a pause
+ * record.
  */
 export function readPausedLines(env: QuietEnv): PausedLinesRead {
   const path = quietPaths(env).paused;
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return {kind: 'absent', path};
-    return {kind: 'unreadable', path, why: errorText(error)};
+  // J5 (S5): never opens a FIFO or any other non-regular file.
+  const read = readRegularFile(path);
+  if (read.kind === 'absent') return {kind: 'absent', path};
+  if (read.kind === 'unreadable') {
+    return {kind: 'unreadable', path, why: read.why};
   }
+  const {text} = read;
   const lines: PausedLine[] = [];
   const rows = text.split('\n');
+  // The text after the last newline: '' for a whole file.
+  const tail = rows.pop() ?? '';
+  const fragment =
+    tail === ''
+      ? null
+      : `its last ${Buffer.byteLength(tail, 'utf8')} bytes have no newline (an append that never finished), and were ignored`;
   for (const [index, row] of rows.entries()) {
     if (row.trim() === '') {
-      // Only the newline after the last line may be empty.
-      if (index === rows.length - 1) continue;
       return {kind: 'unreadable', path, why: `line ${index + 1} is empty`};
     }
     const parsed = parsePausedLine(row);
@@ -613,18 +724,139 @@ export function readPausedLines(env: QuietEnv): PausedLinesRead {
     }
     lines.push(parsed.line);
   }
-  return {kind: 'read', lines, path};
+  return {fragment, kind: 'read', lines, path};
 }
 
-/** Append one line to `paused.jsonl`. Never throws; a failed append is its own result. */
-export function appendPausedLine(env: QuietEnv, line: PausedLine): QuietWrite {
+/**
+ * The two calls an append makes after it opened the file, so a test can make
+ * the write fail halfway as a full disk does (H2), without filling a disk.
+ * `write` acts as `writeSync`: it returns how many bytes it wrote, or throws.
+ */
+export interface AppendIo {
+  /** As `fstatSync(fd).size`. K1 reads it again just before a J2 cut. */
+  size: (fd: number) => number;
+  truncate: (fd: number, size: number) => void;
+  write: (fd: number, bytes: Uint8Array) => number;
+}
+
+/**
+ * K1 (home-base-9uobg.10, review finding 1): whether the caller holds quiet's
+ * lock. Only a holder may cut a fragment (J2): two appenders without it (E2's
+ * resume on a full disk, beside another command) could each cut, and the
+ * second would cut the first's complete pause line after its SIGSTOP.
+ */
+export type AppendLock = 'held' | 'not-held';
+
+const realAppendIo: AppendIo = {
+  size: (fd) => fstatSync(fd).size,
+  truncate: (fd, size) => {
+    ftruncateSync(fd, size);
+  },
+  write: (fd, bytes) => writeSync(fd, bytes),
+};
+
+/**
+ * Append one line to `paused.jsonl`. Never throws; a failed append is its own
+ * result.
+ *
+ * H2 (home-base-9uobg.9, R2): a write that fails partway leaves no fragment.
+ * The size is noted before the write, and on a failure the file is cut back
+ * to it (ftruncate needs no free space), but only while the file is exactly
+ * that size plus the bytes this append wrote, so a line another process
+ * appended meanwhile is never cut. A truncate that fails or is skipped is
+ * part of the failed result; the reader then ignores a final fragment.
+ *
+ * K1: `lock` says whether the caller holds the lock. Without it, an append
+ * that finds a fragment fails and writes nothing (a failed pause append
+ * signals nothing; a failed outcome line leaves the entry owed). With it, the
+ * size is read again just before the cut, and a size that changed fails the
+ * append: another appender wrote meanwhile, and its line is never cut.
+ */
+export function appendPausedLine(
+  env: QuietEnv,
+  line: PausedLine,
+  lock: AppendLock,
+  io: AppendIo = realAppendIo,
+): QuietWrite {
   const path = quietPaths(env).paused;
+  const bytes = Buffer.from(`${JSON.stringify(line)}\n`, 'utf8');
+  let fd: number;
+  let size: number;
   try {
     mkdirSync(dirname(path), {recursive: true});
-    appendFileSync(path, `${JSON.stringify(line)}\n`);
-    return {kind: 'written', path};
+    // 'a+': J2 reads the last bytes before it appends.
+    fd = openSync(path, 'a+');
   } catch (error) {
     return {error: errorText(error), kind: 'failed', path};
+  }
+  try {
+    let cutFragment: string | null = null;
+    try {
+      size = io.size(fd);
+      // J2 (home-base-9uobg.10, S2): a last byte that is not a newline is a
+      // fragment (a write that never returned success, so nothing was
+      // signalled for it). Cut back to just after the last newline first, so
+      // this line never makes it a broken middle line.
+      const keep = size === 0 ? 0 : lastLineEnd(fd, size);
+      if (keep < size) {
+        if (lock !== 'held') {
+          return {
+            error: `the record ends in a fragment of ${size - keep} bytes, which only a command holding the lock may cut off, so nothing was written`,
+            kind: 'failed',
+            path,
+          };
+        }
+        const before = io.size(fd);
+        if (before !== size) {
+          return {
+            error: `the record grew from ${size} to ${before} bytes while this append looked at its fragment, so nothing was cut or written`,
+            kind: 'failed',
+            path,
+          };
+        }
+        io.truncate(fd, keep);
+        cutFragment = `cut off a fragment of ${size - keep} bytes at the end of the record first`;
+        size = keep;
+      }
+    } catch (error) {
+      // Nothing written yet: a fragment that could not be cut, or no size to
+      // cut back to, means write nothing.
+      return {error: errorText(error), kind: 'failed', path};
+    }
+    let written = 0;
+    try {
+      while (written < bytes.length) {
+        const count = io.write(fd, bytes.subarray(written));
+        if (!(count > 0)) throw new Error(`write returned ${String(count)}`);
+        written += count;
+      }
+      return cutFragment == null
+        ? {kind: 'written', path}
+        : {cut: cutFragment, kind: 'written', path};
+    } catch (error) {
+      if (written === 0) {
+        return {error: errorText(error), kind: 'failed', path};
+      }
+      let cut: string;
+      try {
+        const now = io.size(fd);
+        if (now === size + written) {
+          io.truncate(fd, size);
+          cut = `the ${written} bytes it wrote were cut off again`;
+        } else {
+          cut = `the ${written} bytes it wrote were left, because the file grew by ${now - size - written} other bytes meanwhile`;
+        }
+      } catch (truncateError) {
+        cut = `and the ${written} bytes it wrote could not be cut off again: ${errorText(truncateError)}`;
+      }
+      return {error: `${errorText(error)}; ${cut}`, kind: 'failed', path};
+    }
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // The result above already says whether the line was written.
+    }
   }
 }
 

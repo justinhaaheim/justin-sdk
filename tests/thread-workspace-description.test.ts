@@ -1539,6 +1539,7 @@ describe('What to mark asks for a short label', () => {
       beads: {
         problems: [],
         questions: [],
+        records: [],
         requests: requests.map((entry) => ({
           children: [],
           questions: [],

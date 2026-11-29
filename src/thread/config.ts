@@ -43,6 +43,7 @@ import {
   THREAD_DEFAULT_CHAIN_NAMES,
   THREAD_DEFAULT_COMPACT_QUESTIONS,
   THREAD_DEFAULT_DASHBOARD_UI,
+  THREAD_DEFAULT_DONE_CLOSES_CARRIED,
   THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
   THREAD_DEFAULT_EMOJI_HEADER,
   THREAD_DEFAULT_ENABLED,
@@ -151,6 +152,14 @@ export interface ResolvedThreadConfig {
   /** Which layer decided `dashboardUi`. */
   dashboardUiSource: ThreadConfigSource;
   /**
+   * home-base-qx61b.5: `thread done` / `thread archive` on the newest session
+   * of a handoff chain close or release what it carried from the sessions
+   * before it. Off by default.
+   */
+  doneClosesCarried: boolean;
+  /** Which layer decided `doneClosesCarried`. */
+  doneClosesCarriedSource: ThreadConfigSource;
+  /**
    * home-base-fmf1n D7: the hook `thread drafts hook` starts the unsent-drafts
    * scan at most once a wall-clock hour. Off by default.
    */
@@ -234,17 +243,17 @@ export interface ResolvedThreadConfig {
    */
   quota: ResolvedQuotaConfig;
   /**
-   * The configured threads repo, or null for "no layer said" — which is a
-   * DISTINCT answer from a path, and is what lets `paths.ts` fall through to
-   * its own default instead of treating a missing key as an empty directory.
-   */
-  /**
    * home-base-qx61b.2 R4: the `records.md` rule (file `thread reply` and
    * `thread fyi`) is installed in this repo. Off by default.
    */
   records: boolean;
   /** Which layer decided `records`. */
   recordsSource: ThreadConfigSource;
+  /**
+   * The configured threads repo, or null for "no layer said" — which is a
+   * DISTINCT answer from a path, and is what lets `paths.ts` fall through to
+   * its own default instead of treating a missing key as an empty directory.
+   */
   repoDir: string | null;
   /** Which layer decided `repoDir`. */
   repoDirSource: ThreadConfigSource;
@@ -418,6 +427,10 @@ export function resolveThreadConfig(
     THREAD_DEFAULT_REQUEST_MESSAGE,
   );
   const trimGuard = resolveFlag('trimGuard', THREAD_DEFAULT_TRIM_GUARD);
+  const doneClosesCarried = resolveFlag(
+    'doneClosesCarried',
+    THREAD_DEFAULT_DONE_CLOSES_CARRIED,
+  );
   const compactQuestions = resolveFlag(
     'compactQuestions',
     THREAD_DEFAULT_COMPACT_QUESTIONS,
@@ -671,6 +684,8 @@ export function resolveThreadConfig(
     compactQuestionsSource: compactQuestions.source,
     dashboardUi,
     dashboardUiSource,
+    doneClosesCarried: doneClosesCarried.value,
+    doneClosesCarriedSource: doneClosesCarried.source,
     draftsScanHook: draftsScanHook.value,
     draftsScanHookSource: draftsScanHook.source,
     emojiHeader,

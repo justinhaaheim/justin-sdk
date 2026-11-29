@@ -581,7 +581,10 @@ describe('after the mark (stopAfterMark, runSessionClose)', () => {
     over: Partial<Extract<CloseSessionOutcome, {kind: 'closed'}>> = {},
   ): CloseSessionOutcome => ({
     alreadyClosed: false,
+    chainLeft: [],
+    chainProblems: [],
     closed: [],
+    closesCarried: false,
     failures: [],
     kind: 'closed',
     leftOpen: [],

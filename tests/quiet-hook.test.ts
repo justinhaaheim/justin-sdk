@@ -31,14 +31,26 @@ import {
   runQuietHook,
 } from '../src/quiet/hook';
 import {
-  appendPausedLine,
+  appendPausedLine as appendPausedLineWithLock,
   isClaudeProcess,
   OVERDUE_GRACE_MS,
   quietPaths,
   sessionMarkerPath,
   writeQuietState,
 } from '../src/quiet/state';
-import {readWatchdogAlive} from '../src/quiet/watchdog-alive';
+import {
+  parseWakeTime,
+  readWakeTime,
+  readWatchdogAlive,
+} from '../src/quiet/watchdog-alive';
+
+/** Fixture lines, written as `quiet on` and `quiet off` write them: holding the lock (K1). */
+function appendPausedLine(
+  env: Record<string, string>,
+  line: PausedLine,
+): ReturnType<typeof appendPausedLineWithLock> {
+  return appendPausedLineWithLock(env, line, 'held');
+}
 
 const SRC = resolve(import.meta.dir, '..', 'src');
 const made: string[] = [];
@@ -210,6 +222,8 @@ async function run(
     readStdin: () => over.stdin ?? payload(),
     selfPid: 900,
     timeZone: 'UTC',
+    // H3: no wake time unless a test says so; never the real sysctl.
+    wakeTime: () => null,
     // E10: no watchdog is running unless a test says so.
     watchdogAlive: () => false,
     writeStderr: (text) => {
@@ -461,12 +475,184 @@ describe('past the deadline and still on (D21)', () => {
       only(await run(other, {now: woke, watchdogAlive: () => null})),
     ).toContain('its automatic resume did not run');
   });
+
+  test('[NC-H3-hook] a live watchdog, the deadline 20 minutes ago, a wake 1 minute ago: silent; with the wake time unreadable: "has not finished", as before', async () => {
+    const env = freshEnv();
+    writeQuietState(env, ON_STATE);
+    only(await run(env));
+    const late = new Date('2026-11-28T16:24:00.000Z');
+    let asked = 0;
+    const wake = (): number => {
+      asked += 1;
+      return late.getTime() - 60_000;
+    };
+    const quiet = await run(env, {
+      now: () => late,
+      wakeTime: wake,
+      watchdogAlive: () => true,
+    });
+    silent(quiet);
+    expect(asked).toBe(1);
+    expect(
+      existsSync(sessionMarkerPath(env, EPISODE, 'sid-1', 'overdue')),
+    ).toBe(false);
+    expect(
+      only(
+        await run(env, {
+          now: () => late,
+          wakeTime: () => null,
+          watchdogAlive: () => true,
+        }),
+      ),
+    ).toContain('its automatic resume has not finished');
+  });
+
+  test('[NC-H3-parse] parseWakeTime reads sec and usec of the measured sysctl form; anything else, or sec 0, is null', () => {
+    expect(
+      parseWakeTime(
+        '{ sec = 1795856310, usec = 149655 } Sat Nov 28 00:58:30 2026\n',
+      ),
+    ).toBe(1_795_856_310_149);
+    expect(
+      parseWakeTime('{ sec = 0, usec = 0 } Thu Jan  1 00:00:00 1970'),
+    ).toBe(null);
+    expect(parseWakeTime('')).toBeNull();
+    expect(parseWakeTime('sysctl: unknown oid')).toBeNull();
+    expect(
+      readWakeTime(() => ({
+        error: null,
+        signal: null,
+        status: 1,
+        stdout: '{ sec = 1795856310, usec = 1 }',
+      })),
+    ).toBeNull();
+  });
+});
+
+describe('[NC-H1-hook] the state file is missing while the record owes a resume (H1)', () => {
+  test('each session is told once; a record that owes nothing says nothing; never used still reads one missing file and one missing stat', async () => {
+    const env = freshEnv();
+    const owed = pause(103, null);
+    appendPausedLine(env, owed);
+    appendPausedLine(env, after(owed, 'stopped'));
+    const text = only(await run(env));
+    expect(text).toBe(
+      "Quiet mode's state file is missing, but its record shows processes that may still be paused. Tell Justin to run `quiet off`.",
+    );
+    expect(
+      existsSync(
+        // J6: keyed by the record's last episode.
+        sessionMarkerPath(
+          env,
+          `state-missing-${owed.episode}`,
+          'sid-1',
+          'missing',
+        ),
+      ),
+    ).toBe(true);
+    silent(await run(env));
+    // Another session is told too.
+    expect(
+      only(await run(env, {stdin: payload({session_id: 'sid-2'})})),
+    ).toContain('state file is missing');
+    // Nothing owed: silent.
+    const done = freshEnv();
+    appendPausedLine(done, owed);
+    appendPausedLine(done, after(owed, 'resumed'));
+    silent(await run(done));
+    // An unreadable record with no state: told, with why.
+    const broken = freshEnv();
+    mkdirSync(quietPaths(broken).dir, {recursive: true});
+    writeFileSync(quietPaths(broken).paused, 'not json\n');
+    expect(only(await run(broken))).toContain(
+      'its record of paused processes cannot be read',
+    );
+  });
+
+  test('[NC-J6-marker] a second incident (another episode) in the same session is told again (S7)', async () => {
+    const env = freshEnv();
+    const first = pause(103, null);
+    appendPausedLine(env, first);
+    expect(only(await run(env))).toContain('state file is missing');
+    silent(await run(env));
+    const second = pause(104, null, {episode: '2026-11-28T16:00:00.000Z'});
+    appendPausedLine(env, second);
+    expect(only(await run(env))).toContain('state file is missing');
+  });
+});
+
+describe('[NC-J8] the ended notice for a session told quiet was on (S8, S1 b)', () => {
+  test('owed entries that are not this session’s, or a missing record: "may still be stopped"; nothing owed: the plain line', async () => {
+    const owedEnv = freshEnv();
+    writeQuietState(owedEnv, ON_STATE);
+    // Justin's own tab job: no owner, still owed a resume.
+    const tab = pause(101, null);
+    appendPausedLine(owedEnv, tab);
+    appendPausedLine(owedEnv, after(tab, 'stopped'));
+    only(await run(owedEnv));
+    writeQuietState(owedEnv, ENDED_STATE);
+    expect(only(await run(owedEnv, {now: () => AFTER}))).toBe(
+      'Quiet mode ended at 2:40pm. Some commands quiet mode paused may still be stopped. Tell Justin to run `quiet off`.',
+    );
+    // The record deleted (S1 b): never a plain "Quiet mode ended".
+    const lost = freshEnv();
+    writeQuietState(lost, ON_STATE);
+    writeFileSync(quietPaths(lost).paused, '');
+    only(await run(lost));
+    rmSync(quietPaths(lost).paused);
+    writeQuietState(lost, ENDED_STATE);
+    expect(only(await run(lost, {now: () => AFTER}))).toContain(
+      'may still be stopped',
+    );
+    // Everything resumed: the plain line.
+    const done = freshEnv();
+    writeQuietState(done, ON_STATE);
+    appendPausedLine(done, tab);
+    appendPausedLine(done, after(tab, 'resumed'));
+    only(await run(done));
+    writeQuietState(done, ENDED_STATE);
+    expect(only(await run(done, {now: () => AFTER}))).toBe(
+      'Quiet mode ended at 2:40pm.',
+    );
+  });
 });
 
 describe('ended (D20)', () => {
+  test('[NC-H4] ownership unknown while an entry is owed a resume, or the record cannot be read: "may still be paused"; everything resumed: not said', async () => {
+    const failing = (): ProcessListing => ({
+      kind: 'failed',
+      why: 'ps exited 1',
+    });
+    const env = freshEnv();
+    writeQuietState(env, ENDED_STATE);
+    const line = pause(103, {...MINE, pid: 701});
+    appendPausedLine(env, line);
+    appendPausedLine(env, after(line, 'stopped'));
+    expect(
+      only(await run(env, {listProcesses: failing, now: () => AFTER})),
+    ).toContain(
+      'Some of the commands it paused may still be paused. Tell Justin to run `quiet off`.',
+    );
+    const done = freshEnv();
+    writeQuietState(done, ENDED_STATE);
+    appendPausedLine(done, line);
+    appendPausedLine(done, after(line, 'resumed'));
+    expect(
+      only(await run(done, {listProcesses: failing, now: () => AFTER})),
+    ).not.toContain('may still be paused');
+    const broken = freshEnv();
+    writeQuietState(broken, ENDED_STATE);
+    writeFileSync(quietPaths(broken).paused, 'not json\n');
+    expect(only(await run(broken, {now: () => AFTER}))).toContain(
+      'may still be paused',
+    );
+  });
+
   test('a session told it was on, owning nothing: one line, once', async () => {
     const env = freshEnv();
     writeQuietState(env, ON_STATE);
+    // J1: quiet on creates the record before it writes the state on.
+    writeFileSync(quietPaths(env).paused, '');
     only(await run(env));
     writeQuietState(env, ENDED_STATE);
     const result = await run(env, {now: () => AFTER});
@@ -572,13 +758,16 @@ describe('ended (D20)', () => {
         }),
       ),
     ).toBe(
-      "Quiet mode ended at 2:40pm. This hook could not tell whether any of the commands it paused were yours (ps exited 1). A command that ran into Claude Code's time limit while paused was stopped: rerun it.",
+      // H4: its one entry has no outcome, so it is owed a resume.
+      "Quiet mode ended at 2:40pm. This hook could not tell whether any of the commands it paused were yours (ps exited 1). Some of the commands it paused may still be paused. Tell Justin to run `quiet off`. A command that ran into Claude Code's time limit while paused was stopped: rerun it.",
     );
   });
 
   test('the 6-hour window: told at 6 h, silent after, with no payload read', async () => {
     const env = freshEnv();
     writeQuietState(env, ON_STATE);
+    // J1: quiet on creates the record before it writes the state on.
+    writeFileSync(quietPaths(env).paused, '');
     only(await run(env));
     writeQuietState(env, ENDED_STATE);
     const late = await run(env, {

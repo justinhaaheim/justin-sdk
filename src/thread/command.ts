@@ -234,7 +234,7 @@ TABS (--tab, home-base-v8z8d.2.1). A handed-off session and its successor usuall
 
   When the session's tab is the only tab in its workspace, the whole-workspace checks run and the workspace closes, and the output says so. The record, the re-check right before each close, SIGTERM only with 15 s to exit, and the kept-open tab when Claude does not exit are as above. cmux answering OK to a close is not taken as proof: after the closes the cmux tree is read until each closed tab has left it, for up to 5 s. A tab cmux still lists then, or whose leaving could not be seen because the tree could not be read, is listed under Failed (step verify), never as closed; closes.jsonl gets one more line for it, failed: verify, after its closed line; and the run exits 1. A session no live process holds is listed under "Not found", and the command's own tab (CMUX_SURFACE_ID) is kept, as is the only tab of the command's own workspace (CMUX_WORKSPACE_ID); none of these refuses the run. Run inside a cmux workspace (CMUX_WORKSPACE_ID set) without CMUX_SURFACE_ID, --tab cannot tell its own tab apart, so it refuses the run and touches nothing.
 
-HANDED OFF (--handed-off). Reads the session beads of the repo it runs in that carry the handed-off label, closed beads included, and selects each whose bead also has a continued-by: label (a successor picked it up), names exactly one session (sid:), and whose session a live Claude process holds. Each is added as if named with --session, and every check still applies. The selection is printed, with each bead id, title and successor bead, and why the others were not selected. Use it with --tab: without --tab, each selected session's whole workspace is the target, as with --session.
+HANDED OFF (--handed-off). For each session a live Claude process holds, reads that session's own session bead, in every repo, through the sessions index (the way the inbox does): the index names the bead and its beads database, and the bead is read from the beads export of that database and of every other one the index names for the session, closed beads included. It selects each session whose bead has the handed-off label, a continued-by: label (a successor picked it up), and exactly one sid: label naming that session. Each is added as if named with --session, and every check still applies. A session whose bead cannot be read (no index entry, a corrupt index line, an export that cannot be read, the bead missing from its export) is kept, never selected; an unreadable sessions index refuses the run. The selection is printed with each bead id, title, repo and successor bead, and every live session not selected is listed with its tab and why. Use it with --tab: without --tab, each selected session's whole workspace is the target, as with --session.
 
 LIMITS (measured 2026-10-22 on Claude Code 2.1.308, and read in its code back to 2.1.289):
   - The screen is read as plain text, without colours. Claude Code can draw a suggested next prompt, dimmed, in an EMPTY input box after a turn ("❯ push main"); pressing Enter on it sends nothing. On screen it looks exactly like typed text. Check 1 tells them apart only by the line under the box: while nothing is typed, Claude Code ends it with "← N agents", and drops it as soon as anything is typed. A box whose text has that line under it passes check 1, and nothing is stored for it.
@@ -1639,7 +1639,7 @@ export const threadCommand: CommandModule = {
             .option('handed-off', {
               default: false,
               describe:
-                'Add every live session whose session bead (in this repo) has the handed-off label and a continued-by: label, as if each were named with --session; the selection is printed. A handed-off session no successor picked up is not selected',
+                'Add every live session whose own session bead (in any repo, read through the sessions index) has the handed-off label and a continued-by: label, as if each were named with --session; the selection and every live session not selected are printed. A handed-off session no successor picked up is not selected',
               type: 'boolean' as const,
             })
             .option('all-except', {
@@ -2062,26 +2062,38 @@ export const threadCommand: CommandModule = {
             }),
         async (argv) => {
           const {runThreadAsk} = await import('./ask');
+          const {flagText, repeatedFlags} = await import('./flag-values');
+          const flags = argv as Record<string, unknown>;
           const runFlag: unknown = argv.run;
           const timeoutFlag: unknown = argv.timeout;
           process.exit(
             await runThreadAsk({
               approve: argv.approve === true,
               context: repeated(argv.context),
-              default: argv.default ?? null,
+              default: flagText(flags.default),
               do: argv.do === true,
-              header: argv.header ?? null,
+              header: flagText(flags.header),
               options: repeated(argv.option),
-              priority: argv.priority ?? null,
+              priority: flagText(flags.priority),
               question: positionalWords(argv.question).join(' '),
-              recommend: argv.recommend ?? null,
+              recommend: flagText(flags.recommend),
+              // home-base-qx61b.2.3 F8: --run and --timeout keep their own
+              // refusals below; every other one-value flag is checked here.
+              repeatedFlags: repeatedFlags(flags, [
+                'priority',
+                'header',
+                'recommend',
+                'default',
+                'to',
+                'session',
+              ]),
               riskyDefault: argv['risky-default'] === true,
               run: typeof runFlag === 'string' ? runFlag : null,
               runRepeated: Array.isArray(runFlag),
-              sessionId: argv.session ?? null,
+              sessionId: flagText(flags.session),
               timeout: typeof timeoutFlag === 'string' ? timeoutFlag : null,
               timeoutRepeated: Array.isArray(timeoutFlag),
-              to: argv.to ?? null,
+              to: flagText(flags.to),
             }),
           );
         },
@@ -2091,7 +2103,7 @@ export const threadCommand: CommandModule = {
         // `[text..]`, not `<text..>`: a missing text reaches validateRecord and
         // exits 2 with one line, where yargs would print the help and exit 1.
         'fyi [text..]',
-        'File one thing Justin should know as a light record, as well as writing it in your message: a bead of type docs, labels fyi + sid:<id>, with NO parent, open until Justin archives it. It never blocks and has no default. --to links it to a request (default: the session’s only in-progress request). Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed or unknown --to · 2 no text.',
+        'File one thing Justin should know as a light record, as well as writing it in your message: a bead of type docs, labels fyi + sid:<id>, with NO parent, open until Justin archives it. It never blocks and has no default. --to links it to a request (default: the session’s only in-progress request); --no-to links none. Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed, unknown --to or --context-file unreadable · 2 no text, an empty --context-file, a flag given twice, or two flags that conflict.',
         (yy) =>
           yy
             .positional('text', {
@@ -2101,12 +2113,17 @@ export const threadCommand: CommandModule = {
             })
             .option('context', {
               describe:
-                'A line of detail, free text. Optional; repeat for more.',
+                'A line of detail, free text. Optional; repeat for more. Not with --context-file.',
+              type: 'string' as const,
+            })
+            .option('context-file', {
+              describe:
+                'Read the detail from this file instead, kept as written: for long or multi-line detail. Not with --context. Unreadable: exit 1, nothing filed; empty: exit 2.',
               type: 'string' as const,
             })
             .option('to', {
               describe:
-                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s.',
+                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s. --no-to: no to: label at all; not with --to.',
               type: 'string' as const,
             })
             .option('session', {
@@ -2115,22 +2132,31 @@ export const threadCommand: CommandModule = {
               type: 'string' as const,
             }),
         async (argv) => {
-          const {runThreadRecord} = await import('./records');
+          const {recordToFlag, runThreadRecord} = await import('./records');
+          const {flagText, repeatedFlags} = await import('./flag-values');
+          const flags = argv as Record<string, unknown>;
+          const to = recordToFlag(flags.to);
           process.exit(
             await runThreadRecord({
               answer: null,
               context: repeated(argv.context),
+              contextFile: flagText(flags['context-file']),
               kind: 'fyi',
-              sessionId: argv.session ?? null,
+              noTo: to.noTo,
+              repeated: [
+                ...(to.repeated ? ['to'] : []),
+                ...repeatedFlags(flags, ['context-file', 'session']),
+              ],
+              sessionId: flagText(flags.session),
               text: positionalWords(argv.text).join(' '),
-              to: argv.to ?? null,
+              to: to.to,
             }),
           );
         },
       )
       .command(
         'reply [question..]',
-        'File your answer to a question Justin asked as a light record, as well as writing it in your message: a bead of type docs, labels reply + sid:<id>, with NO parent, titled with his question, the answer as free text. Open until Justin archives it; it never blocks. --to links it to a request (default: the session’s only in-progress request). Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed or unknown --to · 2 no question or no --answer.',
+        'File your answer to a question Justin asked as a light record, as well as writing it in your message: a bead of type docs, labels reply + sid:<id>, with NO parent, titled with his question, the answer as free text. Open until Justin archives it; it never blocks. --to links it to a request (default: the session’s only in-progress request); --no-to links none. Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session, br failed, unknown --to or --answer-file unreadable · 2 no question, no answer, an empty --answer-file, a flag given twice, or two flags that conflict.',
         (yy) =>
           yy
             .positional('question', {
@@ -2139,12 +2165,18 @@ export const threadCommand: CommandModule = {
               type: 'string' as const,
             })
             .option('answer', {
-              describe: 'REQUIRED. Your answer, free text, no required parts.',
+              describe:
+                'Your answer, free text, no required parts. This or --answer-file is required.',
+              type: 'string' as const,
+            })
+            .option('answer-file', {
+              describe:
+                'Read the answer from this file instead, kept as written: for a long or multi-line answer. Not with --answer. Unreadable: exit 1, nothing filed; empty: exit 2.',
               type: 'string' as const,
             })
             .option('to', {
               describe:
-                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s.',
+                'The request it is about (default: the session’s only in-progress request). A to: label, never a parent. Looked up in the session’s DB, then the current directory’s. --no-to: no to: label at all; not with --to.',
               type: 'string' as const,
             })
             .option('session', {
@@ -2153,15 +2185,24 @@ export const threadCommand: CommandModule = {
               type: 'string' as const,
             }),
         async (argv) => {
-          const {runThreadRecord} = await import('./records');
+          const {recordToFlag, runThreadRecord} = await import('./records');
+          const {flagText, repeatedFlags} = await import('./flag-values');
+          const flags = argv as Record<string, unknown>;
+          const to = recordToFlag(flags.to);
           process.exit(
             await runThreadRecord({
-              answer: argv.answer ?? null,
+              answer: flagText(flags.answer),
+              answerFile: flagText(flags['answer-file']),
               context: [],
               kind: 'reply',
-              sessionId: argv.session ?? null,
+              noTo: to.noTo,
+              repeated: [
+                ...(to.repeated ? ['to'] : []),
+                ...repeatedFlags(flags, ['answer', 'answer-file', 'session']),
+              ],
+              sessionId: flagText(flags.session),
               text: positionalWords(argv.question).join(' '),
-              to: argv.to ?? null,
+              to: to.to,
             }),
           );
         },
@@ -2778,7 +2819,7 @@ export const threadCommand: CommandModule = {
             .option('days', {
               default: 30,
               describe:
-                'Knob on: sessions with activity in the last N days (an undated tracked session is always listed; an untracked one is in the window when its transcript was last written inside it). Some older sessions are always shown — waiting on you, unsent text, export behind, unknown, could not be loaded — and they are listed last, under headings such as "Older than 5 days, waiting on you (34)", except a session with unsent text, which is listed with the other unsent text (first, under ✍️, with --by-status) and counted on the ✍️ line of the summary; in --json each says why in `olderShown`, and `olderShownCounts` counts those sessions per reason (0 for a reason with none)',
+                'Knob on: sessions with activity in the last N days (an undated tracked session is always listed; an untracked one is in the window when its transcript was last written inside it). Some older sessions are always shown — waiting on you, unsent text, export behind, unknown, could not be loaded, with an FYI or answer you have not archived — and they are listed last, under headings such as "Older than 5 days, waiting on you (34)", except a session with unsent text, which is listed with the other unsent text (first, under ✍️, with --by-status) and counted on the ✍️ line of the summary; in --json each says why in `olderShown`, and `olderShownCounts` counts those sessions per reason (0 for a reason with none)',
               type: 'number' as const,
             })
             .option('idle-for', {

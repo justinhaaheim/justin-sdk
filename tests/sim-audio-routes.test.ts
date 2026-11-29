@@ -27,11 +27,14 @@ import {join} from 'node:path';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {
   type DeviceRecord,
+  deviceRecordSchema,
   ensureProbe,
+  parseProbeOutput,
   probeBinaryPath,
   probeCacheDir,
   type ProbeResult,
   silentDeviceProblem,
+  silentInputProblem,
 } from '../src/sim-audio/probe';
 import {
   appendUndoRecord,
@@ -113,6 +116,7 @@ function devicesProbe(
     problem,
     records: devices.map((d, index) => ({
       defaultOutput: false,
+      inputStreams: 1,
       kind: 'device',
       name: 'device',
       object: index + 1,
@@ -1184,5 +1188,537 @@ describe('renderStatus', () => {
       'not read (shut down: it is stale until the next boot)',
     );
     expect(text).toMatch(/simulators:\s+2/);
+  });
+});
+
+// ── silence --input (home-base-be4eh.12) ────────────────────────────────────────
+
+describe('silence --input (home-base-be4eh.12)', () => {
+  const ALL_SILENT_ROUTE = {
+    sim_input_device_uid: SILENT,
+    sim_output_device_uid: SILENT,
+    useHostDefaultInputDevice: false,
+    useHostDefaultOutputDevice: false,
+  };
+  const OUTPUT_ONLY_SILENT_ROUTE = {
+    ...HOST_DEFAULT_ROUTE,
+    sim_output_device_uid: SILENT,
+    useHostDefaultOutputDevice: false,
+  };
+  const withInput = {
+    allowReboot: false,
+    input: 'silent',
+    silentUid: SILENT,
+  } as const;
+  const rebootWithInput = {...withInput, allowReboot: true} as const;
+
+  /**
+   * CoreSimulator at boot for a route whose input is pinned: a known input UID with
+   * `useHostDefaultInputDevice = false` is kept, like a pinned output. Measured for the
+   * route file on 2026-11-28 (Audio Journal's A58B4F75 recorded with input on BlackHole);
+   * that the APPLIED copy then names BlackHole for input is assumed here, and is what
+   * acceptance criterion 7 measures on a real simulator.
+   */
+  function bootKeepingInput(w: World): (sim: FakeSim) => void {
+    return (sim) => {
+      const file = routeFilePath(w.devicesRoot, sim.udid);
+      const route = plistValues(file);
+      const inputKept =
+        route.useHostDefaultInputDevice === false &&
+        [SILENT, MIC].includes(String(route.sim_input_device_uid));
+      const outputKept =
+        typeof route.sim_input_device_uid === 'string' &&
+        route.useHostDefaultOutputDevice === false &&
+        [SILENT, SPEAKER].includes(String(route.sim_output_device_uid));
+      const next = {
+        sim_input_device_uid: inputKept ? route.sim_input_device_uid : MIC,
+        sim_output_device_uid: outputKept
+          ? route.sim_output_device_uid
+          : SPEAKER,
+        useHostDefaultInputDevice: !inputKept,
+        useHostDefaultOutputDevice: !outputKept,
+      };
+      writePlist(file, next);
+      writePlist(appliedFilePath(w.devicesRoot, sim.udid), {
+        sim_input_device_uid: next.sim_input_device_uid,
+        sim_output_device_uid: next.sim_output_device_uid,
+        sim_ringer_state: 1,
+        sim_volume: 60,
+      });
+    };
+  }
+
+  test('AC 1: a shut-down simulator on the speakers and the microphone: output AND input move to the silent UID, no other key changes, one undo line', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    const prior = {...HOST_DEFAULT_ROUTE, unrelated_key: 'kept'};
+    writePlist(file, prior);
+    const code = silence(w.ctx, UDID_A, withInput);
+    expect(plistValues(file)).toEqual({
+      ...ALL_SILENT_ROUTE,
+      unrelated_key: 'kept',
+    });
+    expect(code).toBe(0);
+    expect(simctlVerbs(w)).toEqual(['list', 'list']);
+    expect(w.sims.get(UDID_A)?.state).toBe('Shutdown');
+    const log = readUndoLog(w.stateDir);
+    if ('problem' in log) throw new Error(log.problem);
+    expect(log.records).toHaveLength(1);
+    expect(log.records[0]).toMatchObject({
+      by: 'silence',
+      kind: 'route-change',
+      new: ALL_SILENT_ROUTE,
+      prior,
+      priorFile: 'present',
+    });
+  });
+
+  test('AC 1: the undo line comes first: when it cannot be appended, nothing is written', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    writePlist(file, HOST_DEFAULT_ROUTE);
+    const before = readFileSync(file);
+    mkdirSync(join(w.stateDir, '..'), {recursive: true});
+    writeFileSync(w.stateDir, 'a file where the state dir should be');
+    const out = writeSilentRoute(w.ctx, UDID_A, SILENT, 'test', 'silent');
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(out.ok ? '' : out.problem).toContain(
+      'could not append to the undo record',
+    );
+  });
+
+  test('AC 1: no route file: a complete file with output and input on the silent UID, and restore removes it', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(plistValues(file)).toEqual(ALL_SILENT_ROUTE);
+    expect(simctlVerbs(w)).not.toContain('bootstatus');
+    const log = readUndoLog(w.stateDir);
+    if ('problem' in log) throw new Error(log.problem);
+    expect(log.records[0]).toMatchObject({
+      new: ALL_SILENT_ROUTE,
+      prior: null,
+      priorFile: 'absent',
+    });
+    expect(restore(w.ctx, UDID_A)).toBe(0);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test('AC 2: the input guard: no input stream, or a count that cannot be read, is refused', () => {
+    const noInput = devicesProbe([{inputStreams: 0, uid: SILENT}]);
+    expect(silentInputProblem(noInput, SILENT)).toContain(
+      'has no input streams',
+    );
+    expect(
+      silentInputProblem(
+        devicesProbe([{inputStreams: null, uid: SILENT}]),
+        SILENT,
+      ),
+    ).toContain('could not be read');
+    expect(
+      silentInputProblem(
+        {...devicesProbe([{inputStreams: null, uid: SILENT}]), unreadable: 1},
+        SILENT,
+      ),
+    ).toContain('could not be confirmed');
+    expect(silentInputProblem(HOST_WITH_BLACKHOLE, SILENT)).toBeNull();
+    // The output guard does not read inputStreams: without --input nothing changes (I7).
+    expect(silentDeviceProblem(noInput, SILENT)).toBeNull();
+  });
+
+  test('AC 2: silence --input with no input stream or an unreadable count: exit 1, no simctl call, nothing written, no undo line', () => {
+    const probes: ProbeResult<DeviceRecord>[] = [
+      devicesProbe([{inputStreams: 0, uid: SILENT}]),
+      devicesProbe([{inputStreams: null, uid: SILENT}]),
+      {...devicesProbe([{inputStreams: null, uid: SILENT}]), unreadable: 1},
+    ];
+    for (const probe of probes) {
+      const w = world({probe, sims: [shutdownSim()]});
+      const file = routeFilePath(w.devicesRoot, UDID_A);
+      writePlist(file, HOST_DEFAULT_ROUTE);
+      const before = readFileSync(file);
+      const code = silence(w.ctx, UDID_A, rebootWithInput);
+      expect(readFileSync(file).equals(before)).toBe(true);
+      expect(undoLines(w)).toEqual([]);
+      expect(w.calls).toEqual([]);
+      expect(code).toBe(1);
+      // A count the probe's summary counted as unreadable is refused by the strict
+      // output guard already; an uncounted null, or 0, by the input guard.
+      expect(w.logs.find((line) => line.startsWith('FAIL:'))).toMatch(
+        /input streams|could not be confirmed/,
+      );
+    }
+    // The same host without --input: the output route is written, as in v0.79.0 (I7).
+    const plain = world({
+      probe: devicesProbe([{inputStreams: 0, uid: SILENT}]),
+      sims: [shutdownSim()],
+    });
+    writePlist(routeFilePath(plain.devicesRoot, UDID_A), HOST_DEFAULT_ROUTE);
+    expect(
+      silence(plain.ctx, UDID_A, {allowReboot: false, silentUid: SILENT}),
+    ).toBe(0);
+  });
+
+  test('AC 3: a shut-down route silent for output only is NOT already silent with --input: it is rewritten', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    writePlist(file, OUTPUT_ONLY_SILENT_ROUTE);
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(w.logs.join('\n')).not.toContain('already silent');
+    expect(plistValues(file)).toEqual(ALL_SILENT_ROUTE);
+    expect(undoLines(w)).toHaveLength(1);
+    // Without --input the same file is already silent and untouched (I7).
+    const plain = world({sims: [shutdownSim()]});
+    writePlist(
+      routeFilePath(plain.devicesRoot, UDID_A),
+      OUTPUT_ONLY_SILENT_ROUTE,
+    );
+    expect(
+      silence(plain.ctx, UDID_A, {allowReboot: false, silentUid: SILENT}),
+    ).toBe(0);
+    expect(plain.logs.join('\n')).toContain('already silent');
+    expect(undoLines(plain)).toEqual([]);
+  });
+
+  test('AC 3: booted, the route file all silent but the applied copy taking input from the microphone: not already silent, so refused without --allow-reboot', () => {
+    const w = world({sims: [bootedSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    writePlist(file, ALL_SILENT_ROUTE);
+    writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+      sim_input_device_uid: MIC,
+      sim_output_device_uid: SILENT,
+    });
+    const before = readFileSync(file);
+    const code = silence(w.ctx, UDID_A, withInput);
+    expect(w.logs.join('\n')).not.toContain('already silent');
+    expect(simctlVerbs(w)).not.toContain('shutdown');
+    expect(code).toBe(1);
+    expect(w.logs.join('\n')).toContain('Pass --allow-reboot only');
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(undoLines(w)).toEqual([]);
+  });
+
+  test('AC 3: booted with both files on the silent UID for output and input: a no-op that touches nothing', () => {
+    const w = world({sims: [bootedSim()]});
+    writePlist(routeFilePath(w.devicesRoot, UDID_A), ALL_SILENT_ROUTE);
+    writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+      sim_input_device_uid: SILENT,
+      sim_output_device_uid: SILENT,
+    });
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(w.logs.join('\n')).toContain('already silent');
+    expect(simctlVerbs(w)).toEqual(['list']);
+    expect(undoLines(w)).toEqual([]);
+  });
+
+  test('I4: booted with --allow-reboot: shut down, rewritten, booted, and both files read back with input on the silent UID', () => {
+    const w = world({sims: [bootedSim()]});
+    w.onBoot = bootKeepingInput(w);
+    writePlist(routeFilePath(w.devicesRoot, UDID_A), HOST_DEFAULT_ROUTE);
+    writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+      sim_input_device_uid: MIC,
+      sim_output_device_uid: SPEAKER,
+    });
+    expect(silence(w.ctx, UDID_A, rebootWithInput)).toBe(0);
+    expect(simctlVerbs(w)).toEqual(['list', 'shutdown', 'list', 'bootstatus']);
+    expect(w.logs.at(-1)).toContain('for output and input');
+    expect(plistValues(appliedFilePath(w.devicesRoot, UDID_A))).toMatchObject({
+      sim_input_device_uid: SILENT,
+      sim_output_device_uid: SILENT,
+    });
+  });
+
+  /** F5: a boot after which exactly one of the two files has its input on the microphone. */
+  function bootWithMicIn(
+    w: World,
+    where: 'applied' | 'route',
+  ): (sim: FakeSim) => void {
+    return (sim) => {
+      writePlist(routeFilePath(w.devicesRoot, sim.udid), {
+        ...ALL_SILENT_ROUTE,
+        ...(where === 'route'
+          ? {sim_input_device_uid: MIC, useHostDefaultInputDevice: true}
+          : {}),
+      });
+      writePlist(appliedFilePath(w.devicesRoot, sim.udid), {
+        sim_input_device_uid: where === 'applied' ? MIC : SILENT,
+        sim_output_device_uid: SILENT,
+      });
+    };
+  }
+
+  function rebootIntoMic(where: 'applied' | 'route'): World {
+    const w = world({sims: [bootedSim()]});
+    w.onBoot = bootWithMicIn(w, where);
+    writePlist(routeFilePath(w.devicesRoot, UDID_A), HOST_DEFAULT_ROUTE);
+    writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+      sim_output_device_uid: SPEAKER,
+    });
+    return w;
+  }
+
+  test('F5: after the reboot, an APPLIED copy taking its input from the microphone FAILS the read-back (the route file is all silent)', () => {
+    const w = rebootIntoMic('applied');
+    expect(silence(w.ctx, UDID_A, rebootWithInput)).toBe(1);
+    expect(w.logs.join('\n')).toContain(
+      'is NOT using BlackHole2ch_UID for output and input',
+    );
+    expect(plistValues(routeFilePath(w.devicesRoot, UDID_A))).toEqual(
+      ALL_SILENT_ROUTE,
+    );
+  });
+
+  test('F5: after the reboot, a ROUTE FILE with its input back on the microphone FAILS the read-back (the applied copy is all silent)', () => {
+    const w = rebootIntoMic('route');
+    expect(silence(w.ctx, UDID_A, rebootWithInput)).toBe(1);
+    expect(w.logs.join('\n')).toContain(
+      'is NOT using BlackHole2ch_UID for output and input',
+    );
+    expect(plistValues(appliedFilePath(w.devicesRoot, UDID_A))).toEqual({
+      sim_input_device_uid: SILENT,
+      sim_output_device_uid: SILENT,
+    });
+  });
+
+  test('F1: a second --input write over a file that already holds every value writes no undo line, so restore still puts the microphone back', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    writePlist(file, HOST_DEFAULT_ROUTE);
+    // Record 1: a shut-down simulator on the microphone.
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(undoLines(w)).toHaveLength(1);
+    // Later: booted, the route file all silent, the applied copy's input on the mic.
+    const sim = w.sims.get(UDID_A);
+    if (sim == null) throw new Error('lost the fake simulator');
+    sim.state = 'Booted';
+    writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+      sim_input_device_uid: MIC,
+      sim_output_device_uid: SILENT,
+    });
+    w.onBoot = bootKeepingInput(w);
+    expect(silence(w.ctx, UDID_A, rebootWithInput)).toBe(0);
+    expect(simctlVerbs(w)).toContain('shutdown');
+    expect(w.logs.join('\n')).toContain(
+      'already holds every value --input writes',
+    );
+    sim.state = 'Shutdown';
+    const restored = restore(w.ctx, UDID_A);
+    expect(plistValues(file)).toEqual(HOST_DEFAULT_ROUTE);
+    expect(restored).toBe(0);
+    expect(
+      undoLines(w).map((line) => (JSON.parse(line) as {kind: string}).kind),
+    ).toEqual(['route-change', 'restore']);
+    expect(w.logs.join('\n')).toContain(
+      `input keys   put back: sim_input_device_uid=${MIC} useHostDefaultInputDevice=true`,
+    );
+    expect(w.logs.join('\n')).not.toContain('WARNING');
+  });
+
+  test('F1: restore of a --input change whose prior input was already the silent device says so', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    // A hand edit put the input on BlackHole before the tool's first --input write.
+    const handEdited = {
+      ...ALL_SILENT_ROUTE,
+      sim_output_device_uid: SPEAKER,
+      useHostDefaultOutputDevice: true,
+    };
+    writePlist(file, handEdited);
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(restore(w.ctx, UDID_A)).toBe(0);
+    expect(plistValues(file)).toEqual(handEdited);
+    expect(w.logs.find((line) => line.startsWith('WARNING:')) ?? '').toContain(
+      `the prior sim_input_device_uid is ${SILENT}, the silent device this change routed the input to`,
+    );
+  });
+
+  test('F7: a prior input key restore could not write back refuses --input: exit 1, nothing written, no undo line, no shutdown', () => {
+    const cases: {route: Record<string, unknown>; sim: FakeSim}[] = [
+      {
+        route: {...HOST_DEFAULT_ROUTE, sim_input_device_uid: 7},
+        sim: shutdownSim(),
+      },
+      {
+        route: {...HOST_DEFAULT_ROUTE, useHostDefaultInputDevice: 'yes'},
+        sim: bootedSim(),
+      },
+    ];
+    for (const {route, sim} of cases) {
+      const w = world({sims: [sim]});
+      const file = routeFilePath(w.devicesRoot, UDID_A);
+      writePlist(file, route);
+      writePlist(appliedFilePath(w.devicesRoot, UDID_A), {
+        sim_output_device_uid: SPEAKER,
+      });
+      const before = readFileSync(file);
+      const code = silence(w.ctx, UDID_A, rebootWithInput);
+      expect(simctlVerbs(w)).not.toContain('shutdown');
+      expect(readFileSync(file).equals(before)).toBe(true);
+      expect(undoLines(w)).toEqual([]);
+      expect(code).toBe(1);
+      expect(w.logs.join('\n')).toContain('so restore could not put it back');
+    }
+  });
+
+  test('F7: the writer refuses such a file on its own read too', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    writePlist(file, {...HOST_DEFAULT_ROUTE, sim_input_device_uid: 7});
+    const before = readFileSync(file);
+    const out = writeSilentRoute(w.ctx, UDID_A, SILENT, 'test', 'silent');
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(undoLines(w)).toEqual([]);
+    expect(out.ok ? '' : out.problem).toContain('not a string');
+  });
+
+  test('F8: with --input and the output already silent, the log says only the input is off the silent device', () => {
+    const shut = world({sims: [shutdownSim()]});
+    writePlist(
+      routeFilePath(shut.devicesRoot, UDID_A),
+      OUTPUT_ONLY_SILENT_ROUTE,
+    );
+    expect(silence(shut.ctx, UDID_A, withInput)).toBe(0);
+    expect(shut.logs.join('\n')).toContain(
+      `output silent; input NOT on ${SILENT} (--input) — rewriting the route`,
+    );
+    expect(shut.logs.join('\n')).not.toContain('NOT silent');
+    const booted = world({sims: [bootedSim()]});
+    writePlist(
+      routeFilePath(booted.devicesRoot, UDID_A),
+      OUTPUT_ONLY_SILENT_ROUTE,
+    );
+    writePlist(appliedFilePath(booted.devicesRoot, UDID_A), {
+      sim_input_device_uid: MIC,
+      sim_output_device_uid: SILENT,
+    });
+    expect(silence(booted.ctx, UDID_A, withInput)).toBe(1);
+    const failLine = booted.logs.find((line) => line.startsWith('FAIL:')) ?? '';
+    expect(failLine).toContain(
+      `is Booted with its output silent; input NOT on ${SILENT} (--input)`,
+    );
+    expect(failLine).not.toContain('not silent');
+    expect(failLine).toContain('Pass --allow-reboot only');
+  });
+
+  test('F4: a real device line from the probe parses; BlackHole passes both guards', () => {
+    const probe = parseProbeOutput(
+      {
+        exitCode: 0,
+        stderr: '',
+        stdout:
+          '{"defaultOutput":false,"inputStreams":1,"kind":"device","name":"BlackHole 2ch","object":117,"outputStreams":1,"runningSomewhere":false,"uid":"BlackHole2ch_UID"}\n' +
+          '{"kind":"summary","mode":"devices","objects":1,"unknown":0}\n',
+      },
+      deviceRecordSchema,
+    );
+    expect(probe.problem).toBeNull();
+    expect(probe.records).toHaveLength(1);
+    expect(silentDeviceProblem(probe, SILENT)).toBeNull();
+    expect(silentInputProblem(probe, SILENT)).toBeNull();
+  });
+
+  test('F4: an uncounted null inputStreams (exit 0, unknown 0) passes the output guard and is refused by the input guard', () => {
+    const probe = parseProbeOutput(
+      {
+        exitCode: 0,
+        stderr: '',
+        stdout:
+          '{"defaultOutput":false,"inputStreams":null,"kind":"device","name":"BlackHole 2ch","object":117,"outputStreams":1,"runningSomewhere":false,"uid":"BlackHole2ch_UID"}\n' +
+          '{"kind":"summary","mode":"devices","objects":1,"unknown":0}\n',
+      },
+      deviceRecordSchema,
+    );
+    expect(probe.problem).toBeNull();
+    expect(probe.records[0]?.inputStreams).toBeNull();
+    expect(silentDeviceProblem(probe, SILENT)).toBeNull();
+    expect(silentInputProblem(probe, SILENT)).toContain('could not be read');
+  });
+
+  test('AC 4 (mayor H24): restore after --input on a file whose input was the microphone puts back exactly those input values and the prior output values', () => {
+    const w = world({sims: [shutdownSim()]});
+    w.onBoot = bootKeepingInput(w);
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    const prior = {
+      sim_input_device_uid: MIC,
+      sim_output_device_uid: `${SPEAKER}:output`,
+      useHostDefaultInputDevice: true,
+      useHostDefaultOutputDevice: true,
+    };
+    writePlist(file, prior);
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(plistValues(file)).toEqual(ALL_SILENT_ROUTE);
+    // One boot and a shutdown, as acceptance criterion 7 does on a real simulator:
+    // CoreSimulator rewrites the route file (binary) and keeps its values.
+    const sim = w.sims.get(UDID_A);
+    if (sim == null) throw new Error('lost the fake simulator');
+    w.onBoot(sim);
+    expect(plistValues(file)).toEqual(ALL_SILENT_ROUTE);
+    const restored = restore(w.ctx, UDID_A);
+    expect(plistValues(file)).toEqual(prior);
+    expect(restored).toBe(0);
+    const log = readUndoLog(w.stateDir);
+    if ('problem' in log) throw new Error(log.problem);
+    expect(log.records.map((r) => r.kind)).toEqual(['route-change', 'restore']);
+    expect(log.records[1]).toMatchObject({new: prior, priorFile: 'present'});
+    expect(w.logs.at(-1)).toContain(
+      'sim_input_device_uid, useHostDefaultInputDevice are back',
+    );
+  });
+
+  test('AC 4: --input on a file without input keys: restore removes both input keys again', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    const twoKey = {
+      sim_output_device_uid: SPEAKER,
+      useHostDefaultOutputDevice: true,
+    };
+    writePlist(file, twoKey);
+    expect(silence(w.ctx, UDID_A, withInput)).toBe(0);
+    expect(plistValues(file)).toEqual(ALL_SILENT_ROUTE);
+    expect(restore(w.ctx, UDID_A)).toBe(0);
+    expect(plistValues(file)).toEqual(twoKey);
+  });
+
+  test('I5: an undo line written by v0.79.0 (output keys only in `new`) restores exactly as before: the input keys are left as they are', () => {
+    const w = world({sims: [shutdownSim()]});
+    const file = routeFilePath(w.devicesRoot, UDID_A);
+    // The input is on the silent UID now (by a hand edit, say); a v0.79.0 change never
+    // wrote the input keys, so its restore must not touch them.
+    writePlist(file, ALL_SILENT_ROUTE);
+    // The exact shape v0.79.0's writer appended for a 4-key file (D4).
+    expect(
+      appendUndoRecord(w.stateDir, {
+        by: 'silence',
+        devicesRoot: w.devicesRoot,
+        kind: 'route-change',
+        name: 'iPhone A',
+        new: {sim_output_device_uid: SILENT, useHostDefaultOutputDevice: false},
+        prior: HOST_DEFAULT_ROUTE,
+        priorFile: 'present',
+        routeFile: file,
+        time: '2026-11-28T10:00:00.000Z',
+        udid: UDID_A,
+      }),
+    ).toBeNull();
+    expect(restore(w.ctx, UDID_A)).toBe(0);
+    expect(plistValues(file)).toEqual({
+      sim_input_device_uid: SILENT,
+      sim_output_device_uid: SPEAKER,
+      useHostDefaultInputDevice: false,
+      useHostDefaultOutputDevice: true,
+    });
+    const lines = undoLines(w);
+    const restoreLine = JSON.parse(lines.at(-1) ?? '{}') as {
+      new: Record<string, unknown>;
+    };
+    expect(JSON.stringify(restoreLine.new)).toBe(
+      JSON.stringify({
+        sim_output_device_uid: SPEAKER,
+        useHostDefaultOutputDevice: true,
+      }),
+    );
+    expect(w.logs.at(-1)).toBe(
+      'DONE — the prior output route is back; the simulator stays shut down',
+    );
   });
 });
