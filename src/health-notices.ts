@@ -290,6 +290,9 @@ export const ALL_COMMANDS = [
   'worktree-new',
   'worktree-retire',
   'worktree-salvage',
+  // Tier 4, like signing-guard: it runs in front of a build, once per build
+  // (home-base-qxz04.30.1).
+  'xcode-derived-data',
 ] as const;
 
 /**

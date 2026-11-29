@@ -87,6 +87,7 @@ import {worktreeNew} from './worktree-new';
 // handler on demand (home-base-us739 D1).
 import {worktreeRetireCommand} from './worktree-retire/command';
 import {worktreeSalvageCommand} from './worktree-salvage/command';
+import {xcodeDerivedDataCommand} from './xcode-derived-data/command';
 
 // Handled before yargs: `--skill` is a bare flag, and `demandCommand(1)` would
 // reject it. Mirrors the `tt --skill` convention.
@@ -1329,6 +1330,7 @@ void yargs(ARGV)
   .command(fileAuditCommand)
   .command(quietCommand)
   .command(simAudioCommand)
+  .command(xcodeDerivedDataCommand)
   .demandCommand(1, 'Please specify a command')
   .strict()
   // The CLI reports its OWN failures (uxwc.5 F1). Without this, yargs' default
