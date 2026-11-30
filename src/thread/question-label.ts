@@ -10,7 +10,8 @@
  * found in its source database by the relay's own lookup, `locateRelaySource`
  * (question-relay.ts, imported unchanged). The question is then read again at
  * its source, last thing before the write. `thread item archive` (item-archive.ts)
- * uses the same lookup.
+ * uses the same lookup through `findArchivableAtSource`, which also accepts a
+ * record by its bead id (home-base-qzftf.6.4); this command never does.
  *
  * THE LABEL is stored the way stars are stored on session beads:
  * `mark:<code points>` (session-flags.ts `encodeFlag`, reused, not copied). So
@@ -33,7 +34,12 @@ import type {EnvLike} from './paths';
 
 import {brShow, brUpdate, describeBrFailed} from '../beads/br';
 import {writeStdout} from '../write-stdout';
-import {QUESTION_BEAD_TYPE} from './ask-format';
+import {
+  FYI_LABEL,
+  QUESTION_BEAD_TYPE,
+  RECORD_BEAD_TYPE,
+  REPLY_LABEL,
+} from './ask-format';
 import {
   EXPORT_MAY_TRAIL,
   locatedWords,
@@ -52,7 +58,12 @@ import {decodeFlagLabel, encodeFlag} from './session-flags';
 // The lookup, shared with item-archive.ts
 // ---------------------------------------------------------------------------
 
-/** What a lookup established before it stopped; null is "not established". */
+/**
+ * What a lookup established before it stopped; null is "not established".
+ * `questionBead` holds a record's bead id too (home-base-qzftf.6.4 AR-4): the
+ * name is kept because `thread item --json` prints these keys and home-base's
+ * `triage` (src/triage/bead-marks.ts) reads `questionBead`.
+ */
 export interface QuestionKnown {
   database: null | string;
   questionBead: null | string;
@@ -61,17 +72,94 @@ export interface QuestionKnown {
   title: null | string;
 }
 
-export type QuestionAtSource =
+/** One bead found at its source, as `Item` (what the lookup accepted it as). */
+export type BeadAtSource<Item extends string> =
   | {
       /** The source database. */
       database: string;
       /** The fresh read at the source, the last read before any write. */
       issue: BrIssue;
+      /** What the bead is, as the lookup's acceptance named it. */
+      item: Item;
       kind: 'found';
       known: QuestionKnown;
       repo: string;
     }
   | {exitCode: 1 | 2; kind: 'refused'; known: QuestionKnown; reason: string};
+
+export type QuestionAtSource = BeadAtSource<'question'>;
+
+/**
+ * What `thread item` archives (home-base-qzftf.6.4 AR-1): a question, or one
+ * of Justin's light records, an fyi or a reply (records.ts).
+ */
+export type ArchivableItem = 'fyi' | 'question' | 'reply';
+
+export type ArchivableAtSource = BeadAtSource<ArchivableItem>;
+
+/**
+ * Whether the fresh read is a bead this lookup accepts, and as what. `id` is
+ * the bead id it was looked up by; `short` says whether a `Q<n>` was typed (a
+ * bead id was typed when false).
+ */
+type Acceptance<Item extends string> = (
+  issue: BrIssue,
+  typed: {id: string; short: boolean},
+) => {item: Item; kind: 'accepted'} | {kind: 'refused'; reason: string};
+
+/** The question rule, unchanged since home-base-qzftf.4: a question only. */
+function questionOnly(
+  issue: BrIssue,
+  typed: {id: string},
+): {item: 'question'; kind: 'accepted'} | {kind: 'refused'; reason: string} {
+  return issue.issueType === QUESTION_BEAD_TYPE
+    ? {item: 'question', kind: 'accepted'}
+    : {
+        kind: 'refused',
+        reason: `${typed.id} is a ${issue.issueType}, not a question`,
+      };
+}
+
+/**
+ * A light record's kind: a bead of type `RECORD_BEAD_TYPE` (docs) carrying
+ * `REPLY_LABEL` or `FYI_LABEL`, else null. A bead carrying both is never filed
+ * by the commands; `reply` wins, as in `thread inbox --json` (inbox-records.ts
+ * `recordJson`), so both tools call it the same thing.
+ */
+export function recordKindOf(issue: {
+  issueType: string;
+  labels: readonly string[];
+}): 'fyi' | 'reply' | null {
+  if (issue.issueType !== RECORD_BEAD_TYPE) return null;
+  if (issue.labels.includes(REPLY_LABEL)) return 'reply';
+  if (issue.labels.includes(FYI_LABEL)) return 'fyi';
+  return null;
+}
+
+/**
+ * `thread item`'s rule (home-base-qzftf.6.4 AR-1): a question, or, named by
+ * its bead id, a record. A typed `Q<n>` keeps the question-only rule: records
+ * have no Q id. Every other bead is refused, naming what it is.
+ */
+function questionOrRecord(
+  issue: BrIssue,
+  typed: {id: string; short: boolean},
+):
+  | {item: ArchivableItem; kind: 'accepted'}
+  | {kind: 'refused'; reason: string} {
+  if (typed.short || issue.issueType === QUESTION_BEAD_TYPE) {
+    return questionOnly(issue, typed);
+  }
+  const record = recordKindOf(issue);
+  if (record != null) return {item: record, kind: 'accepted'};
+  return {
+    kind: 'refused',
+    reason:
+      issue.issueType === RECORD_BEAD_TYPE
+        ? `${typed.id} is a ${RECORD_BEAD_TYPE} bead without the label ${FYI_LABEL} or ${REPLY_LABEL}, so it is neither a question nor a record (an FYI or an answer)`
+        : `${typed.id} is a ${issue.issueType}, neither a question nor a record (an FYI or an answer)`,
+  };
+}
 
 function shownIdOf(labels: readonly string[]): null | string {
   const read = questionIdOf(labels);
@@ -79,17 +167,14 @@ function shownIdOf(labels: readonly string[]): null | string {
 }
 
 /**
- * The one question bead `typed` (a `Q<n>`, a `BD<n>` or a bead id) names, read
- * fresh at its source database, or why not. Refuses a list position (`Q7`), a
- * `Q<n>` that no question or two questions hold, a bead the relay lookup
- * cannot place, a bead that is not a question, a deleted one, and one that no
- * longer holds the `Q<n>` that was typed. Writes nothing; never throws on a br
- * failure (critical rule 7: a read that failed is never "not there").
+ * The lookup `findQuestionAtSource` and `findArchivableAtSource` (below)
+ * share; only what each accepts differs. Their docs say what it refuses.
  */
-export function findQuestionAtSource(
+function findAtSource<Item extends string>(
   typed: string,
   env: EnvLike,
-): QuestionAtSource {
+  rule: {accept: Acceptance<Item>; nothingTyped: string},
+): BeadAtSource<Item> {
   const known: QuestionKnown = {
     database: null,
     questionBead: null,
@@ -97,14 +182,17 @@ export function findQuestionAtSource(
     shownId: null,
     title: null,
   };
-  const refused = (reason: string, exitCode: 1 | 2 = 1): QuestionAtSource => ({
+  const refused = (
+    reason: string,
+    exitCode: 1 | 2 = 1,
+  ): BeadAtSource<Item> => ({
     exitCode,
     kind: 'refused',
     known: {...known},
     reason,
   });
   const text = typed.trim();
-  if (text === '') return refused('name a question: its Q id or bead id', 2);
+  if (text === '') return refused(rule.nothingTyped, 2);
   const short = parseShortId(text);
   if (short?.kind === 'listPosition') {
     return refused(listPositionRefusal(short.text));
@@ -155,9 +243,10 @@ export function findQuestionAtSource(
   const {issue} = fresh;
   known.shownId = shownIdOf(issue.labels);
   known.title = issue.title;
-  if (issue.issueType !== QUESTION_BEAD_TYPE) {
-    return refused(`${id} is a ${issue.issueType}, not a question`);
-  }
+  const accepted = rule.accept(issue, {id, short: short != null});
+  if (accepted.kind === 'refused') return refused(accepted.reason);
+  // AR-4: a record has no Q id, whatever labels it was given by hand.
+  if (accepted.item !== 'question') known.shownId = null;
   if (issue.status === 'tombstone') {
     return refused(`${id} is deleted at its source (tombstone)`);
   }
@@ -169,10 +258,49 @@ export function findQuestionAtSource(
   return {
     database: source.candidate.db,
     issue,
+    item: accepted.item,
     kind: 'found',
     known: {...known},
     repo: source.candidate.repo,
   };
+}
+
+/**
+ * The one question bead `typed` (a `Q<n>`, a `BD<n>` or a bead id) names, read
+ * fresh at its source database, or why not. Refuses a list position (`Q7`), a
+ * `Q<n>` that no question or two questions hold, a bead the relay lookup
+ * cannot place, a bead that is not a question, a deleted one, and one that no
+ * longer holds the `Q<n>` that was typed. Writes nothing; never throws on a br
+ * failure (critical rule 7: a read that failed is never "not there").
+ *
+ * `thread label` uses it, and must keep refusing a record (home-base-qzftf.6.4
+ * AR-2); only `findArchivableAtSource` accepts one.
+ */
+export function findQuestionAtSource(
+  typed: string,
+  env: EnvLike,
+): QuestionAtSource {
+  return findAtSource(typed, env, {
+    accept: questionOnly,
+    nothingTyped: 'name a question: its Q id or bead id',
+  });
+}
+
+/**
+ * `findQuestionAtSource` for `thread item archive|unarchive` (home-base-qzftf.6.4
+ * AR-1, AR-2): the same lookup, the same source database, the same refusals,
+ * and it also accepts a record (an fyi or a reply, by `recordKindOf`) named by
+ * its bead id. A record's `shownId` is null: records have no Q id.
+ */
+export function findArchivableAtSource(
+  typed: string,
+  env: EnvLike,
+): ArchivableAtSource {
+  return findAtSource(typed, env, {
+    accept: questionOrRecord,
+    nothingTyped:
+      'name a question by its Q id or bead id, or a record by its bead id',
+  });
 }
 
 // ---------------------------------------------------------------------------

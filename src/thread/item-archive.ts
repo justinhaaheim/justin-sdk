@@ -2,8 +2,17 @@
  * `thread item archive|unarchive <id> [--dry-run] [--json] [--confirm-blocking]
  * [--by <name>]` (home-base-qzftf.4, the SDK half of Justin's answer A5 on epic
  * home-base-qzftf: "E needs to "archive" the email, which in beads terms
- * probably means marking it as completed?"). Question beads only for now
- * (notes D4-7); FYI and reply records are home-base-qx61b.2's follow-up.
+ * probably means marking it as completed?"). A question bead, or one of
+ * Justin's light records (home-base-qzftf.6.4): an fyi or a reply that
+ * `thread fyi` / `thread reply` filed (records.ts), named by its bead id.
+ *
+ * A RECORD (AR-1 to AR-4) is archived and unarchived exactly as a question is:
+ * the same label, the same close reason, the same refusals. It needs no
+ * --confirm-blocking, since a record is filed at P4 and `blockingWhy` returns
+ * null for it. Its `--json` keeps every key: `questionBead` holds the record's
+ * bead id (home-base's triage reads that key, so it is not renamed) and
+ * `shownId` is null. Any other bead that is not a question, a docs bead
+ * without the fyi or reply label included, is refused, naming what it is.
  *
  * ARCHIVE means "archived, no answer": the question is closed at its source
  * with the close reason `archived: by <name>; no answer was given`
@@ -28,9 +37,10 @@
  * the first write says what was written; running the same command again
  * finishes it.
  *
- * The lookup is `findQuestionAtSource` (question-label.ts), which uses the
- * relay's own `locateRelaySource`. A dry run does every read and stops before
- * the first write.
+ * The lookup is `findArchivableAtSource` (question-label.ts), the sibling of
+ * `findQuestionAtSource` that `thread label` uses: both use the relay's own
+ * `locateRelaySource`, and only this one accepts a record (AR-2). A dry run
+ * does every read and stops before the first write.
  *
  * Exit: 0 written, or a clean dry run · 1 refused or not written (why is
  * printed) · 2 usage.
@@ -45,7 +55,7 @@ import {
   ARCHIVED_PREFIX,
   RISKY_DEFAULT_LABEL,
 } from './ask-format';
-import {findQuestionAtSource} from './question-label';
+import {type ArchivableItem, findArchivableAtSource} from './question-label';
 
 export type ItemOp = 'archive' | 'unarchive';
 
@@ -67,6 +77,11 @@ export interface ItemJson {
   closeReason: null | string;
   database: null | string;
   labels: null | string[];
+  /**
+   * The bead archived: a question's, or a record's (home-base-qzftf.6.4
+   * AR-4). Not renamed for records: home-base's triage reads this key
+   * (src/triage/bead-marks.ts).
+   */
   questionBead: null | string;
   /** Why nothing (or not everything) was written; null otherwise. */
   reason: null | string;
@@ -96,7 +111,17 @@ function sorted(labels: readonly string[]): string[] {
   return [...labels].sort();
 }
 
-/** Why `archive` needs --confirm-blocking for this question, or null. */
+/**
+ * The bead's line in what is printed: `Question:` for a question, `Record:`
+ * with its kind for a record (AR-3). A reply record is shown as an answer,
+ * the word Justin's triage inbox uses for it.
+ */
+function itemLine(item: ArchivableItem, who: string, title: string): string {
+  if (item === 'question') return `  Question:     ${who} ${title}`;
+  return `  Record:       ${who} (${item === 'fyi' ? 'fyi' : 'answer'}) ${title}`;
+}
+
+/** Why `archive` needs --confirm-blocking for this bead, or null. */
 function blockingWhy(priority: null | number, labels: string[]): null | string {
   if (priority === 0) return 'a P0 (its session is stopped until you answer)';
   if (priority === 1) return 'a P1 (blocking: its session waits for you)';
@@ -131,7 +156,7 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
       lines: [`${command}: ${reason}`],
     };
   }
-  const found = findQuestionAtSource(options.id, env);
+  const found = findArchivableAtSource(options.id, env);
   if (found.kind === 'refused') {
     const reason = `${found.reason}. Nothing was written.`;
     return {
@@ -157,8 +182,9 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
       lines: [`${command}: ${reason}`],
     };
   };
+  const noun = found.item === 'question' ? 'question' : 'record';
   const where = [
-    `  Question:     ${who} ${issue.title}`,
+    itemLine(found.item, who, issue.title),
     `  Repo:         ${found.repo} (${found.database})`,
   ];
   const hasLabel = issue.labels.includes(ARCHIVED_LABEL);
@@ -203,7 +229,7 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
     }
     const closed = brClose(target, issue.id, reason);
     if (closed.kind === 'failed') {
-      const why = `${who} got the label ${ARCHIVED_LABEL} but was NOT closed in ${found.repo} (${found.database}): ${describeBrFailed(closed)}. The question is still open; run the same command again to finish it`;
+      const why = `${who} got the label ${ARCHIVED_LABEL} but was NOT closed in ${found.repo} (${found.database}): ${describeBrFailed(closed)}. The ${noun} is still open; run the same command again to finish it`;
       return {
         exitCode: 1,
         json: {...json, labels: labelsAfter, reason: why, refused: true},
@@ -214,7 +240,9 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
       exitCode: 0,
       json: {...json, closeReason: reason, labels: labelsAfter, written: true},
       lines: [
-        `✓ ${who} archived at its source: closed, no answer given`,
+        found.item === 'question'
+          ? `✓ ${who} archived at its source: closed, no answer given`
+          : `✓ ${who} archived at its source: closed`,
         ...where,
         `  Close reason: ${reason}`,
       ],

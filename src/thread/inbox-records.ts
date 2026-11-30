@@ -24,12 +24,22 @@ import {REPLY_LABEL} from './ask-format';
 import {requestIdOfToLabel, TO_LABEL_PREFIX} from './session-bead';
 import {isOpen} from './session-status';
 
-/** One open record, as `thread inbox --json` lists it. */
+/**
+ * One open record, as `thread inbox --json` lists it. The bead's description
+ * is a reply's `answer` or an fyi's `detail`, never both (`validateRecord` in
+ * records.ts writes the answer, or the `--context` lines joined by newlines).
+ */
 export interface InboxRecordJson {
   /** A reply's answer (the bead's description); null for an fyi. */
   answer: string | null;
   /** When it was filed (br's `created_at`); null when br gave none. */
   createdAt: string | null;
+  /**
+   * An fyi's detail: its `--context` lines (the bead's description), trimmed.
+   * Null when blank, and always null for a reply, whose description is its
+   * `answer` (home-base-qzftf.6.1 R-4).
+   */
+  detail: string | null;
   id: string;
   kind: RecordKind;
   /** The bead its `to:` label links (a request, usually); null for none. */
@@ -53,9 +63,11 @@ export function recordJson(issue: TreeIssue): InboxRecordJson {
   const link =
     issue.labels.find((label) => label.startsWith(TO_LABEL_PREFIX)) ?? null;
   const description = issue.description ?? '';
+  const trimmed = description.trim();
   return {
-    answer: kind === 'reply' && description.trim() !== '' ? description : null,
+    answer: kind === 'reply' && trimmed !== '' ? description : null,
     createdAt: issue.createdAt,
+    detail: kind === 'fyi' && trimmed !== '' ? trimmed : null,
     id: issue.id,
     kind,
     request: link == null ? null : requestIdOfToLabel(link),

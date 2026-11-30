@@ -78,6 +78,7 @@ import {readBeadFromDb} from './export-behind';
 import {
   PICKUP_DONE_LINE,
   pickupNotDoneWords,
+  pickupQuestionsWords,
   pickupRefusedText,
   pickupRunningWords,
   pickupState,
@@ -267,6 +268,11 @@ export type ReportLoad =
       overarching: Measured<OverarchingFacts> | null;
       /** home-base-npbse.1.2 item 5, home-base-jm5kg.11.2. */
       pickup: PickupState;
+      /**
+       * home-base-5erbf: why Questions for you may lack questions the handoff
+       * pickup carries here (`pickupQuestionsWords`); null when it is whole.
+       */
+      questionsIncomplete: null | string;
       /**
        * home-base-l2ejg.5 (D7): each request's state line, by request id,
        * following the handoff chain when this session has a successor.
@@ -515,19 +521,49 @@ async function loadForReport(input: {
   asIfYielded: boolean;
   cwd: string;
   env: EnvLike;
+  /** How the session is read; default `loadSession`. Tests pass a wrapper. */
+  loadSession?: typeof loadSession;
   now: Date;
   selector: string | null;
   sessionId: string | null;
 }): Promise<ReportLoad> {
   const knob = await knobOn(input.cwd, input.env);
   if (!knob.ok) return {kind: 'disabled', reason: knob.reason};
-  const loaded = await loadSession({
+  const readSession = input.loadSession ?? loadSession;
+  const sessionInput = {
     cwd: input.cwd,
     env: input.env,
     selector: input.selector,
     sessionIdOption: input.sessionId,
-  });
+  };
+  let loaded = await readSession(sessionInput);
   if (loaded.kind !== 'loaded') return loaded;
+  const pickupOf = (read: SessionModel): PickupState =>
+    pickupState({
+      autoPickup: knob.autoPickup,
+      env: input.env,
+      exportLabels: read.beads.session?.labels ?? null,
+      // home-base-ttztr: while an attempt holds the lock, What to mark says so
+      // instead of offering a command that would wait on it.
+      lockHolder: () => readCaptureLockHolder(read.sessionId, input.env),
+      ownSession: input.env.CLAUDE_CODE_SESSION_ID === read.sessionId,
+      readLabels: () => readModelBeadFromDb(read, input.env),
+      sessionId: read.sessionId,
+    });
+  let pickup = pickupOf(loaded.model);
+  // home-base-5erbf: the questions came from the export, read BEFORE the
+  // database said `picked-up`. A pickup that finished in between (the capture
+  // child carries one question per br write while the session's first `thread
+  // status` runs) left them short. br flushes each write, so a second read
+  // normally holds them all; if it still lacks the label, Questions for you
+  // says the list may be incomplete.
+  if (pickup.kind === 'done' && pickup.via === 'database') {
+    const again = await readSession(sessionInput);
+    if (again.kind === 'loaded') {
+      loaded = again;
+      pickup = pickupOf(again.model);
+    }
+  }
   const {model} = loaded;
   // home-base-1vcgs.1 F2: with two or more successors, the newest.
   const facts = withNewestSuccessor(
@@ -608,17 +644,8 @@ async function loadForReport(input: {
     model,
     optional: optionalLine(counts, model.sessionBeadId),
     overarching: knob.titleSummary ? overarchingFactsOf(model, input) : null,
-    pickup: pickupState({
-      autoPickup: knob.autoPickup,
-      env: input.env,
-      exportLabels: model.beads.session?.labels ?? null,
-      // home-base-ttztr: while an attempt holds the lock, What to mark says so
-      // instead of offering a command that would wait on it.
-      lockHolder: () => readCaptureLockHolder(model.sessionId, input.env),
-      ownSession: input.env.CLAUDE_CODE_SESSION_ID === model.sessionId,
-      readLabels: () => readModelBeadFromDb(model, input.env),
-      sessionId: model.sessionId,
-    }),
+    pickup,
+    questionsIncomplete: pickupQuestionsWords(pickup),
     requestStates: requestStatesOf({
       lookup,
       session: chainSessionOf(model, status, {
@@ -1251,6 +1278,7 @@ function statusPartOneView(
     now: options.now,
     optional: load.optional,
     questionIdProblems: options.questionIdProblems ?? [],
+    questionsIncomplete: load.questionsIncomplete,
     requestStates: load.requestStates,
     status: load.status,
     timeZone: options.timeZone,
@@ -1792,6 +1820,7 @@ export function renderSessionShow(
       model,
       now,
       optional: load.optional,
+      questionsIncomplete: load.questionsIncomplete,
       requestStates: load.requestStates,
       status: load.status,
       timeZone,
@@ -1974,6 +2003,8 @@ export async function loadSessionReport(input: {
   asIfYielded: boolean;
   cwd: string;
   env: EnvLike;
+  /** How the session is read; default `loadSession` (home-base-5erbf tests). */
+  loadSession?: typeof loadSession;
   now: Date;
   selector: string | null;
   sessionId: string | null;

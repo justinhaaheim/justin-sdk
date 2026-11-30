@@ -27,7 +27,7 @@ import {brShow, runBr} from '../src/beads/br';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {messageLogPath} from '../src/thread/archive';
 import {fileAsk} from '../src/thread/ask';
-import {sessionRecordsJson} from '../src/thread/inbox-records';
+import {recordJson, sessionRecordsJson} from '../src/thread/inbox-records';
 import {serializeMessageLine} from '../src/thread/message-log';
 import {fileRecord, type RecordKind} from '../src/thread/records';
 import {fileRequest} from '../src/thread/request';
@@ -252,6 +252,8 @@ describe('thread inbox --json: records (home-base-qx61b.2.2)', () => {
         {
           answer: null,
           createdAt: createdAt(w, fyi),
+          // home-base-qzftf.6.1 R-4: its --context line, the bead's description.
+          detail: 'It saves a minute.',
           id: fyi,
           kind: 'fyi' as const,
           request: request.id,
@@ -260,6 +262,7 @@ describe('thread inbox --json: records (home-base-qx61b.2.2)', () => {
         {
           answer: 'Postgres, because it already runs.',
           createdAt: createdAt(w, reply),
+          detail: null,
           id: reply,
           kind: 'reply' as const,
           request: request.id,
@@ -282,6 +285,7 @@ describe('thread inbox --json: records (home-base-qx61b.2.2)', () => {
         {
           answer: 'Yes.\n\nBoth parts merged.',
           createdAt: createdAt(w, replyB),
+          detail: null,
           id: replyB,
           kind: 'reply',
           request: null,
@@ -465,6 +469,8 @@ describe('thread inbox: an open record keeps its session past the --days window 
         {
           answer: null,
           createdAt: createdAt(w, fyi),
+          // No --context: null, never ''.
+          detail: null,
           id: fyi,
           kind: 'fyi',
           request: null,
@@ -562,6 +568,7 @@ describe('keptByOpenRecords: only an open record read with no problems keeps a s
   const open = {
     answer: null,
     createdAt: null,
+    detail: null,
     id: 't-1',
     kind: 'fyi' as const,
     request: null,
@@ -619,5 +626,46 @@ describe('sessionRecordsJson: a session that did not load is unknown, never "no 
       kind: 'unknown',
       reason: 'the session has no session bead, so no records were read for it',
     });
+  });
+});
+
+/** A record bead as the session tree holds it, with the description given. */
+function recordIssue(label: 'fyi' | 'reply', description: string | null) {
+  return {
+    beadsDir: '/x/.beads',
+    closeReason: null,
+    closedAt: null,
+    createdAt: '2030-01-01T00:00:00.000Z',
+    description,
+    id: 't-9',
+    issueType: 'docs',
+    labels: [label, 'sid:a11c0000'],
+    notes: null,
+    parentIds: [],
+    priority: 4,
+    status: 'open',
+    title: 'One line',
+    updatedAt: null,
+  };
+}
+
+describe('recordJson: an fyi carries its detail, a reply never does (home-base-qzftf.6.1 R-4)', () => {
+  test('an fyi with --context lines: detail is the description, trimmed', () => {
+    const json = recordJson(
+      recordIssue('fyi', '  It saves a minute.\nThe old one took two.\n\n'),
+    );
+    expect(json.detail).toBe('It saves a minute.\nThe old one took two.');
+    expect(json.answer).toBeNull();
+  });
+
+  test('an fyi with no description, or a blank one: detail null, never ""', () => {
+    expect(recordJson(recordIssue('fyi', null)).detail).toBeNull();
+    expect(recordJson(recordIssue('fyi', ' \n ')).detail).toBeNull();
+  });
+
+  test('a reply: its description is the answer, and detail is null', () => {
+    const json = recordJson(recordIssue('reply', 'Postgres.'));
+    expect(json.answer).toBe('Postgres.');
+    expect(json.detail).toBeNull();
   });
 });

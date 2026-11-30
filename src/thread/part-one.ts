@@ -321,6 +321,11 @@ export interface PartOneView {
   questionShown: ReadonlyMap<string, QuestionShown>;
   /** The OPEN questions; `renderAsks` orders them, P0 first. */
   questions: TreeIssue[];
+  /**
+   * home-base-5erbf: the line before the questions saying the list may be
+   * incomplete, and why; null or absent when it is whole.
+   */
+  questionsIncomplete?: null | string;
   /** home-base-1rxt0.4 D3: the line after the questions, or null. */
   questionsNote: string | null;
   requests: RequestView[];
@@ -625,6 +630,12 @@ export interface PartOneInput {
    * `thread status`; absent or empty when every one has one.
    */
   questionIdProblems?: readonly string[];
+  /**
+   * home-base-5erbf: why the open questions may be fewer than the handoff
+   * pickup carries here (`pickupQuestionsWords`). Shown first in Questions for
+   * you, which then prints even with no question. Null or absent: none.
+   */
+  questionsIncomplete?: null | string;
   /**
    * home-base-l2ejg.5: each request's state line by request id, computed by
    * the caller through the handoff chain (session-report.ts). Absent: from
@@ -1298,6 +1309,10 @@ export function partOneView(input: PartOneInput): PartOneView {
     ),
     questionShown: shownById,
     questions: changes?.keptQuestions ?? openQuestions(model),
+    questionsIncomplete:
+      input.questionsIncomplete == null
+        ? null
+        : tildeText(input.questionsIncomplete),
     questionsNote: compactQuestionsNote(compactNumbers),
     requests: changes?.keptRequests ?? requests,
     resume: tilded(resume),
@@ -1461,6 +1476,7 @@ function markdownProgress(view: PartOneView): string {
 function questionsSectionShows(view: PartOneView): boolean {
   return (
     view.questions.length > 0 ||
+    view.questionsIncomplete != null ||
     view.changes?.questionsUnchanged != null ||
     view.changes?.answered != null
   );
@@ -1592,6 +1608,9 @@ function renderMarkdown(view: PartOneView): string {
     ? ''
     : spacedList([
         `## ${QUESTIONS_HEADING}`,
+        view.questionsIncomplete == null
+          ? ''
+          : `**${view.questionsIncomplete}**`,
         renderAsks(view.questions, {
           ids: view.questionIds,
           itemGap: 2,
@@ -1866,6 +1885,12 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
     ? ''
     : spacedList([
         sectionHeader(QUESTIONS_HEADING, {color: style.color, emoji: '🙋'}),
+        view.questionsIncomplete == null
+          ? ''
+          : wrapHanging(
+              paint(view.questionsIncomplete, ['bold'], style.color),
+              {hang: BODY_COLUMN, indent: BODY_COLUMN, width: style.width},
+            ),
         renderAsks(view.questions, {
           ids: view.questionIds,
           ...(changes == null ? {} : {numbers: changes.questionNumbers}),

@@ -222,6 +222,36 @@ export function pickupRefusedText(reason: string): string {
 export const PICKUP_DONE_LINE =
   'Handoff pickup: done. The database has it; the bead export has not caught up.';
 
+/**
+ * home-base-5erbf: the line at the top of Questions for you when the list may
+ * lack questions the handoff pickup carries to this session. The list is read
+ * from the bead export; the pickup writes the database, one question at a
+ * time, and the export holds each write only once br has flushed it. Null: the
+ * pickup is settled in the export, or none is owed, so the list is whole.
+ *
+ * Measured 2026-11-30 (home-base-a9dip): `thread status` read the export while
+ * the capture child was carrying 10 questions, saw the 4 written by then, and
+ * later read `picked-up` from the database, so it said "done" over 4 of 10.
+ */
+export function pickupQuestionsWords(state: PickupState): string | null {
+  const prefix = '⚠️ This list may be incomplete:';
+  switch (state.kind) {
+    case 'done':
+      return state.via === 'export'
+        ? null
+        : `${prefix} the handoff pickup is done in the beads database, but the bead export this list is read from does not show it yet, so questions it carried over from the session before may be missing here. Run thread status again after the next bead write.`;
+    case 'running':
+      return `${prefix} the handoff pickup is still running (process ${state.pid}), and the questions it has not carried over from the session before yet are not in it. Run thread status again in a minute.`;
+    case 'notDone':
+      return `${prefix} the handoff pickup has not finished (${state.reason}), so questions of the session before that it has not carried over yet are not in it.`;
+    case 'couldNotCheck':
+      return `${prefix} whether the handoff pickup finished could not be checked (${state.reason}), so questions it carries over from the session before may be missing here.`;
+    case 'notOwed':
+    case 'refused':
+      return null;
+  }
+}
+
 /** The session bead's labels in the database, as `pickupState` needs them. */
 export type PickupLabelsRead =
   | {kind: 'absent'; reason: string}

@@ -1885,14 +1885,19 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'item <op> <id>',
-        'Archive a question at its source, or unarchive it (home-base-qzftf.4). archive closes it with the close reason `archived: by <--by>; no answer was given` and adds the label `archived`: no answer is given, its session must not do what it asked, nothing restarts it, and no default is taken. A question already closed is refused, naming how. A P0, a P1 or a risky-default question needs --confirm-blocking. unarchive reopens a question closed as archived and removes the label; one closed any other way (an answered one) is refused and stays closed. <id> is its Q id or bead id. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, closeReason, labels. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.',
+        'Archive a question or a record at its source, or unarchive it (home-base-qzftf.4, home-base-qzftf.6.4). A record is an FYI or an answer that `thread fyi` or `thread reply` filed. archive closes it with the close reason `archived: by <--by>; no answer was given` and adds the label `archived`: for a question, no answer is given, its session must not do what it asked, nothing restarts it, and no default is taken. One already closed is refused, naming how. A P0, a P1 or a risky-default question needs --confirm-blocking; a record never does. unarchive reopens a question or a record closed as archived and removes the label; one closed any other way (an answered question) is refused and stays closed. <id> is a question’s Q id or bead id, or a record’s bead id; any other bead is refused. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead (a record’s bead id too), shownId (null for a record), title, closeReason, labels. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.',
         (yy) =>
           yy
             .positional('op', {
               choices: ['archive', 'unarchive'] as const,
               demandOption: true,
             })
-            .positional('id', {demandOption: true, type: 'string' as const})
+            .positional('id', {
+              demandOption: true,
+              describe:
+                'A question’s Q id or bead id, or a record’s (an FYI or an answer) bead id',
+              type: 'string' as const,
+            })
             .option('by', {
               default: 'Justin',
               describe: 'Who archived, for the close reason',
