@@ -32,7 +32,7 @@
 import type {OutputStyle} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
-import type {PickupLabelsRead, PickupState} from './handoff-auto-pickup';
+import type {PickupState} from './handoff-auto-pickup';
 import type {ChainReaders} from './handoff-chain';
 import type {MessageLine} from './message-log';
 import type {MessageQuestions} from './message-questions';
@@ -70,18 +70,15 @@ import {SDK_HANDOFF_CALL, sdkRun} from '../sdk-invocation';
 import {readVitals, vitalsNotice} from '../vitals';
 import {writeStdout} from '../write-stdout';
 import {parseInstant} from './answer-store';
-import {readCaptureLockHolder} from './capture-lock';
 import {registryChainNamer} from './chain-names';
 import {successorsOf} from './chain-step';
 import {realChainWalkReaders} from './chain-walk';
-import {readBeadFromDb} from './export-behind';
 import {
   PICKUP_DONE_LINE,
   pickupNotDoneWords,
   pickupQuestionsWords,
   pickupRefusedText,
   pickupRunningWords,
-  pickupState,
 } from './handoff-auto-pickup';
 import {realChainReaders, walkUnattendedChain} from './handoff-chain';
 import {walkedSessionMarks} from './handoff-marks';
@@ -146,7 +143,7 @@ import {
   realHandoffNumberReaders,
   realSuccessorBeadReader,
 } from './session-handoff';
-import {readSessionIndex, sessionBeadSighting} from './session-index';
+import {readSessionIndex} from './session-index';
 import {
   lastAssistantLine,
   loadSession,
@@ -154,6 +151,7 @@ import {
   userLines,
 } from './session-model';
 import {NO_MARKS, SESSION_NAME_LIMIT, type SessionMarks} from './session-name';
+import {sessionPickupState} from './session-pickup';
 import {repairMissingSessionBead, repairRefusalNote} from './session-repair';
 import {sessionIdFrom} from './session-select';
 import {
@@ -498,25 +496,6 @@ function overarchingFactsOf(
   };
 }
 
-/** The session bead's labels in the database, read once if the model has them. */
-function readModelBeadFromDb(
-  model: SessionModel,
-  env: EnvLike,
-): PickupLabelsRead {
-  if (model.exportBehind != null) {
-    return {kind: 'read', labels: model.exportBehind.labels};
-  }
-  const sighting = sessionBeadSighting(model.sightings);
-  if (sighting == null) {
-    return {kind: 'failed', reason: 'the sessions index names no session bead'};
-  }
-  return readBeadFromDb({
-    beadId: sighting.beadId,
-    beadsDir: sighting.beadsDir,
-    env,
-  });
-}
-
 async function loadForReport(input: {
   asIfYielded: boolean;
   cwd: string;
@@ -538,18 +517,11 @@ async function loadForReport(input: {
   };
   let loaded = await readSession(sessionInput);
   if (loaded.kind !== 'loaded') return loaded;
+  // home-base-ttztr: while an attempt holds the lock, What to mark says so
+  // instead of offering a command that would wait on it. home-base-j2k6m: the
+  // inbox reads the same state through the same function.
   const pickupOf = (read: SessionModel): PickupState =>
-    pickupState({
-      autoPickup: knob.autoPickup,
-      env: input.env,
-      exportLabels: read.beads.session?.labels ?? null,
-      // home-base-ttztr: while an attempt holds the lock, What to mark says so
-      // instead of offering a command that would wait on it.
-      lockHolder: () => readCaptureLockHolder(read.sessionId, input.env),
-      ownSession: input.env.CLAUDE_CODE_SESSION_ID === read.sessionId,
-      readLabels: () => readModelBeadFromDb(read, input.env),
-      sessionId: read.sessionId,
-    });
+    sessionPickupState(read, {autoPickup: knob.autoPickup, env: input.env});
   let pickup = pickupOf(loaded.model);
   // home-base-5erbf: the questions came from the export, read BEFORE the
   // database said `picked-up`. A pickup that finished in between (the capture

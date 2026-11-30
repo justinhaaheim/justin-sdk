@@ -597,6 +597,13 @@ export interface SessionCard {
    * is not live or not known. Absent: a card built by hand (tests).
    */
   paneNames?: PaneNames | null;
+  /**
+   * home-base-j2k6m: why the questions this card counts may be fewer than the
+   * session has, while its handoff pickup carries them over
+   * (`pickupQuestionsWords`). Every card builder sets it; null when the list is
+   * whole or the session has none. Absent: a card built by hand (tests).
+   */
+  questionsIncomplete?: null | string;
   repo: string | null;
   /**
    * The tag the heading's "[TAG] <title>" starts with, resolved from this
@@ -1144,6 +1151,11 @@ export interface CardInput {
   /** The run's live pane lookup (j8q3e.7 D6). */
   panes: PaneLookup;
   /**
+   * home-base-j2k6m: `pickupQuestionsWords` for this session's handoff
+   * pickup; null or absent: its question list is whole.
+   */
+  questionsIncomplete?: null | string;
+  /**
    * home-base-l2ejg.5: each request's state line by request id
    * (`requestStatesOf`, which follows the handoff chain); null or absent:
    * the card's requests carry none.
@@ -1180,6 +1192,10 @@ export function buildCard(input: CardInput): SessionCard {
     pane: paneCommandOf(paneFact),
     paneFact,
     paneNames: paneNamesOf(input.panes, model.sessionId),
+    questionsIncomplete:
+      input.questionsIncomplete == null
+        ? null
+        : tildeText(input.questionsIncomplete),
     repo: model.repo,
     repoTag: model.repoTag,
     resume: `claude --resume ${model.sessionId}`,
@@ -1270,6 +1286,7 @@ export function unreadableCard(input: {
     pane: paneCommandOf(paneFact),
     paneFact,
     paneNames: paneNamesOf(input.panes, input.sessionId),
+    questionsIncomplete: null,
     repo: input.repo,
     repoTag: input.repoTag,
     resume: `claude --resume ${input.sessionId}`,

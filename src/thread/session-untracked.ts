@@ -578,6 +578,7 @@ export function untrackedCard(
     pane: paneCommandOf(paneFact),
     paneFact,
     paneNames: paneNamesOf(panes, session.sessionId),
+    questionsIncomplete: null,
     repo: session.repo,
     repoTag: session.repoTag,
     resume: session.resume,

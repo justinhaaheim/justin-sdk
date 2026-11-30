@@ -78,6 +78,7 @@ import type {
 } from './session-card';
 import type {SessionSighting} from './session-index';
 import type {SessionModel, UncommittedDirt} from './session-model';
+import type {readModelBeadFromDb} from './session-pickup';
 import type {SessionStatus, StatusCounts, StatusFacts} from './session-status';
 import type {
   UnattributedDirt,
@@ -85,6 +86,8 @@ import type {
   UntrackedSession,
   UntrackedVerdict,
 } from './session-untracked';
+
+import {existsSync} from 'node:fs';
 
 import {
   BODY_COLUMN,
@@ -112,6 +115,7 @@ import {
 import {chainNamesKnob, registryChainNamer} from './chain-names';
 import {resolveRepoTag, resolveThreadConfig} from './config';
 import {dropUnusedFileMemo, fileMemoMark} from './file-memo';
+import {pickupQuestionsWords} from './handoff-auto-pickup';
 import {inboxChainReaders, walkedSessionMarks} from './handoff-marks';
 import {handoffStopOf} from './handoff-view';
 import {
@@ -150,7 +154,11 @@ import {
   chainSessionOf,
   requestStatesOf,
 } from './request-state';
-import {CONTINUES_LABEL_PREFIX} from './session-bead';
+import {
+  CONTINUES_LABEL_PREFIX,
+  NOT_A_SUCCESSOR_LABEL,
+  PICKED_UP_LABEL,
+} from './session-bead';
 import {
   buildCard,
   CARD_REQUESTS_SHOWN,
@@ -176,6 +184,7 @@ import {
   newestLogAt,
 } from './session-model';
 import {sessionDisplayName} from './session-name';
+import {sessionPickupState} from './session-pickup';
 import {
   deriveStatus,
   statusCounts,
@@ -208,6 +217,13 @@ import {
 } from './transcript-ending';
 
 export const INBOX_DEFAULT_DAYS = 30;
+
+/**
+ * home-base-j2k6m F1: a card says its question list may be incomplete during a
+ * handoff pickup only while its session is younger than this, counted from
+ * its first message. A pickup runs at the first prompt and takes seconds.
+ */
+export const PICKUP_WINDOW_MS = 60 * 60_000;
 
 /** Why a card's pane is unknown when the caller ran no lookup (j8q3e.7 D6). */
 export const PANES_NOT_LOOKED_UP = 'the pane lookup was not run';
@@ -851,6 +867,12 @@ async function readInboxOnce(input: {
    */
   lookupPanes?: () => Promise<PaneLookup>;
   now: Date;
+  /**
+   * home-base-j2k6m: the database read of a session bead's labels, made only
+   * for a marked successor whose export lacks `picked-up`; default
+   * `readModelBeadFromDb`. Tests pass a wrapper that counts the reads.
+   */
+  readPickupLabels?: typeof readModelBeadFromDb;
   repo: string | null;
   /**
    * home-base-kwand.22: read only these sessions (lowercase ids) of the
@@ -1130,6 +1152,51 @@ async function readInboxOnce(input: {
     chainSessions.set(beadId, session);
     return {kind: 'found', session};
   };
+  // home-base-j2k6m: while a successor's handoff pickup carries questions over
+  // (one br write each), its card says its question list may be incomplete,
+  // from the state `thread status` reads (sessionPickupState). The old card is
+  // no chain head by then: the link is written first. A bead whose export
+  // says `picked-up` or `not-a-successor` is settled and reads nothing more;
+  // the knob is read once per checkout, and br only for a marked successor.
+  // F1 of the fix round: only a session that started less than
+  // PICKUP_WINDOW_MS ago is asked at all (a pickup runs at the first prompt
+  // and takes seconds), from `startedAt`, which loadSession already holds (the
+  // first user line of the message log, else the bead's Started line). An
+  // older one is null with nothing read: on 2026-11-30 the live inbox marked 8
+  // cards 23 to 27 days old with a "not finished" that never clears. A start
+  // that is not known is asked, never taken as old.
+  const autoPickupByDir = new Map<string, boolean>();
+  const pickupQuestionsOf = (model: SessionModel): string | null => {
+    const startedMs = model.startedAt.ok
+      ? parseInstant(model.startedAt.value)
+      : null;
+    if (startedMs != null && now.getTime() - startedMs >= PICKUP_WINDOW_MS) {
+      return null;
+    }
+    const labels = model.beads.session?.labels ?? [];
+    if (
+      labels.includes(PICKED_UP_LABEL) ||
+      labels.includes(NOT_A_SUCCESSOR_LABEL)
+    ) {
+      return null;
+    }
+    const dir = existsSync(model.git.checkout) ? model.git.checkout : cwd;
+    let autoPickup = autoPickupByDir.get(dir);
+    if (autoPickup == null) {
+      autoPickup = resolveThreadConfig({cwd: dir, env}).handoff.autoPickup;
+      autoPickupByDir.set(dir, autoPickup);
+    }
+    return pickupQuestionsWords(
+      sessionPickupState(model, {
+        autoPickup,
+        env,
+        ...(input.readPickupLabels == null
+          ? {}
+          : {readLabels: input.readPickupLabels}),
+      }),
+      'thread inbox',
+    );
+  };
   for (const [position, candidate] of candidates.entries()) {
     const {activity, indexed, lastAssistantAt, old, sighting} = candidate;
     const loaded = loads[position];
@@ -1253,6 +1320,7 @@ async function readInboxOnce(input: {
         model,
         neighbors,
         panes,
+        questionsIncomplete: pickupQuestionsOf(model),
         requestStates: requestStatesOf({
           lookup: chainLookup,
           session: chainSessionOf(model, status, {
@@ -1842,6 +1910,10 @@ function markdownCard(
       `- **Optional:** ${card.optional.text} \`${card.optional.command}\``,
     );
   }
+  // home-base-j2k6m: a handoff pickup is still carrying questions over.
+  if (card.questionsIncomplete != null) {
+    lines.push(`- **Questions:** **${card.questionsIncomplete}**`);
+  }
   lines.push(`- **Resume:** \`${card.resume}\``);
   // j8q3e.7 D7: every card says where its pane is, or why that is unknown.
   const pane = paneLineParts(card.paneFact, paneSummaryReason);
@@ -1867,6 +1939,7 @@ const CARD_LABELS: readonly Field[] = [
   'Where it is',
   'You need to',
   'Optional',
+  'Questions',
   'Resume',
   'Pane',
 ].map((label) => ({label, value: ''}));
@@ -1925,6 +1998,13 @@ function ansiCard(
     fields.push({
       label: 'Optional',
       value: `${card.optional.text} ${code(card.optional.command)}`,
+    });
+  }
+  // home-base-j2k6m: a handoff pickup is still carrying questions over.
+  if (card.questionsIncomplete != null) {
+    fields.push({
+      label: 'Questions',
+      value: paint(card.questionsIncomplete, ['bold'], color),
     });
   }
   fields.push({label: 'Resume', value: code(card.resume)});

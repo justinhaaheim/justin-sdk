@@ -22,10 +22,21 @@ import {dirname, join} from 'path';
 import {runBr} from '../src/beads/br';
 import {captureLockPath, messageLogPath} from '../src/thread/archive';
 import {fileAsk} from '../src/thread/ask';
+import {isUnfinishedHeadOf} from '../src/thread/chain-fold';
 import {runAutoPickup} from '../src/thread/handoff-auto-pickup-run';
 import {serializeMessageLine} from '../src/thread/message-log';
+import {QUESTION_LIST_INCOMPLETE} from '../src/thread/part-one';
+import {kickoffText} from '../src/thread/respawn';
 import {ensureSessionBead} from '../src/thread/session-bead';
+import {
+  type InboxJson,
+  inboxJson,
+  PICKUP_WINDOW_MS,
+  readInbox,
+  renderInbox,
+} from '../src/thread/session-inbox';
 import {loadSession} from '../src/thread/session-model';
+import {readModelBeadFromDb} from '../src/thread/session-pickup';
 import {
   loadSessionReport,
   renderThreadStatus,
@@ -45,6 +56,8 @@ const QUESTIONS = [
   'Should the old column stay for a week?',
   'Do I run the backfill tonight?',
 ] as const;
+/** Five minutes before NOW: a successor whose pickup may still be running. */
+const FRESH_START = '2030-01-01T11:55:00.000Z';
 /** A live process that is not this one: the lock holder of a running pickup. */
 const RUNNING_PID = process.ppid;
 
@@ -297,5 +310,268 @@ describe('thread status right after a handoff pickup (home-base-5erbf)', () => {
     for (const question of QUESTIONS) expect(section).toContain(question);
     expect(text).not.toContain(INCOMPLETE);
     expect(text).not.toContain(DONE_LINE);
+  });
+});
+
+/** The one line of Part 1 that carries `label`, as printed. */
+function partLine(text: string, label: string): string {
+  const lines = text
+    .split('\n')
+    .filter((line) => line.replaceAll('*', '').trimStart().startsWith(label));
+  if (lines.length !== 1) {
+    throw new Error(`${lines.length} lines start with ${label}:\n${text}`);
+  }
+  return lines[0] ?? '';
+}
+
+describe('the Status and You need to lines during a handoff pickup (home-base-pcy3m)', () => {
+  test('the export behind the database: neither line gives its count as whole', async () => {
+    const w = await world();
+    await pickUp(w);
+    writeFileSync(
+      exportPath(w),
+      midPickupExport(w, readFileSync(exportPath(w), 'utf8')),
+    );
+
+    const text = await status(w);
+
+    expect(partLine(text, 'Status:')).toContain(
+      `(1 optional question; ${QUESTION_LIST_INCOMPLETE})`,
+    );
+    expect(partLine(text, 'You need to:')).toContain(
+      `(${QUESTION_LIST_INCOMPLETE})`,
+    );
+    // F2: the Optional line counts the same short list.
+    expect(partLine(text, 'Optional:')).toContain(
+      `(${QUESTION_LIST_INCOMPLETE})`,
+    );
+  });
+
+  test('a pickup still running with nothing carried yet: the lines say so instead of a count of none', async () => {
+    const w = await world();
+    const lock = captureLockPath(NEW, w.env);
+    mkdirSync(dirname(lock), {recursive: true});
+    writeFileSync(lock, String(RUNNING_PID));
+
+    const text = await status(w);
+
+    expect(partLine(text, 'Status:')).toContain(
+      `(${QUESTION_LIST_INCOMPLETE})`,
+    );
+    expect(partLine(text, 'You need to:')).toContain(
+      `(${QUESTION_LIST_INCOMPLETE})`,
+    );
+  });
+
+  test('control: a pickup the export shows leaves both lines as they were', async () => {
+    const w = await world();
+    await pickUp(w);
+
+    const text = await status(w);
+    const statusLine = partLine(text, 'Status:');
+    const needLine = partLine(text, 'You need to:');
+
+    expect(statusLine).toMatch(/\(3 optional questions\)$/u);
+    expect(statusLine).not.toContain(QUESTION_LIST_INCOMPLETE);
+    expect(needLine).not.toContain(QUESTION_LIST_INCOMPLETE);
+    // The action's own words, then its command, and nothing after it.
+    expect(needLine).toMatch(/`bun run justin-sdk thread show [^`]+`$/u);
+    expect(partLine(text, 'Optional:')).not.toContain(QUESTION_LIST_INCOMPLETE);
+  });
+});
+
+/**
+ * The successor's first user line as `thread handoff` types it: the inbox
+ * runs in another session's environment, so it sees a successor by this line.
+ */
+function startAsSuccessor(w: World, at: string = FRESH_START): void {
+  writeFileSync(
+    messageLogPath(NEW, w.env),
+    serializeMessageLine({
+      at,
+      cwd: w.repo,
+      event: 'UserPromptSubmit',
+      role: 'user',
+      text: kickoffText('the handoff block', bead(w, OLD), null, {
+        autoPickup: true,
+      }),
+    }),
+  );
+}
+
+interface InboxRun {
+  /** The JSON as `thread inbox --json --all` prints it, parsed back. */
+  json: InboxJson;
+  /** Each session whose bead labels were read from the database, per read. */
+  labelReads: string[];
+  /** The printed inbox, every session shown. */
+  text: string;
+}
+
+/** The inbox over the two sessions, read by the real reader. */
+async function inbox(w: World): Promise<InboxRun> {
+  const labelReads: string[] = [];
+  const read = await readInbox({
+    beforeRestart: null,
+    chainNamer: null,
+    cwd: w.repo,
+    days: 3650,
+    env: w.env,
+    now: NOW,
+    readPickupLabels: (model, env) => {
+      labelReads.push(model.sessionId);
+      return readModelBeadFromDb(model, env);
+    },
+    repo: null,
+    sessionIds: new Set([OLD, NEW]),
+  });
+  if (read.kind !== 'read') throw new Error(read.reason);
+  return {
+    json: JSON.parse(JSON.stringify(inboxJson(read.read))) as InboxJson,
+    labelReads,
+    text: renderInbox(read.read, {
+      all: true,
+      days: 3650,
+      now: NOW,
+      order: 'status',
+      style: {color: false, width: null},
+      timeZone: 'UTC',
+    }),
+  };
+}
+
+/**
+ * One card's lines in the printed inbox (no color, so markdown): the block,
+ * between empty lines, that holds the session's own Resume line.
+ */
+function printedCard(text: string, session: string): string {
+  const resume = text.indexOf(`- **Resume:** \`claude --resume ${session}\``);
+  if (resume === -1) throw new Error(`no printed card for ${session}`);
+  const start = text.lastIndexOf('\n\n', resume);
+  const end = text.indexOf('\n\n', resume);
+  return text.slice(start === -1 ? 0 : start, end === -1 ? undefined : end);
+}
+
+function row(json: InboxJson, session: string): InboxJson['sessions'][number] {
+  const found = json.sessions.find((entry) => entry.sessionId === session);
+  if (found == null) throw new Error(`no inbox row for ${session}`);
+  return found;
+}
+
+function rowQuestionIds(json: InboxJson, session: string): string[] {
+  return (row(json, session).model?.beads.questions ?? []).map((q) => q.id);
+}
+
+/** Whether a reader that lists questions of chain heads only lists this row's. */
+function isHead(json: InboxJson, session: string): boolean {
+  const entry = row(json, session);
+  return isUnfinishedHeadOf({
+    labels: entry.model?.beads.session?.labels ?? null,
+    section: entry.section,
+  });
+}
+
+describe('thread inbox during a handoff pickup (home-base-j2k6m)', () => {
+  test('check: a question not yet carried is on the old card only, and the old card is no chain head', async () => {
+    const w = await world();
+    await pickUp(w);
+    writeFileSync(
+      exportPath(w),
+      midPickupExport(w, readFileSync(exportPath(w), 'utf8')),
+    );
+
+    const {json} = await inbox(w);
+    const [first, ...late] = w.questionIds;
+
+    // The old session's card still holds every question (a carried one keeps
+    // its old sid: label) ...
+    expect(rowQuestionIds(json, OLD).sort()).toEqual([...w.questionIds].sort());
+    // ... the new one only the question carried so far ...
+    expect(rowQuestionIds(json, NEW)).toEqual([first ?? '']);
+    // ... and the link, written before any question is carried, has made the
+    // old session no chain head, so `rankedQuestions` (the dashboard and
+    // `triage items`) and `thread inbox --unfinished` read only the new one.
+    expect(isHead(json, OLD)).toBe(false);
+    expect(isHead(json, NEW)).toBe(true);
+    for (const id of late) {
+      expect(rowQuestionIds(json, NEW)).not.toContain(id);
+    }
+  });
+
+  test('the export behind the database: the successor card says its question list may be incomplete, in the text and the JSON', async () => {
+    const w = await world();
+    startAsSuccessor(w);
+    await pickUp(w);
+    writeFileSync(
+      exportPath(w),
+      midPickupExport(w, readFileSync(exportPath(w), 'utf8')),
+    );
+
+    const run = await inbox(w);
+    const words = row(run.json, NEW).card.questionsIncomplete ?? '';
+
+    expect(words).toContain(INCOMPLETE);
+    expect(words).toContain(
+      'the handoff pickup is done in the beads database, but the bead export this list is read from does not show it yet',
+    );
+    expect(words).toContain('Run thread inbox again');
+    expect(printedCard(run.text, NEW)).toContain(
+      `- **Questions:** **${INCOMPLETE}`,
+    );
+    expect(row(run.json, OLD).card.questionsIncomplete).toBeNull();
+    // The old card still counts all three, the new one the one carried.
+    expect(printedCard(run.text, OLD)).toContain('3 optional questions');
+    expect(printedCard(run.text, NEW)).toContain('1 optional question;');
+    expect(printedCard(run.text, OLD)).not.toContain(INCOMPLETE);
+    // br is asked about the marked successor only, never the old session.
+    expect(run.labelReads).toEqual([NEW]);
+  });
+
+  test('a pickup still running: the successor card says so before any question is carried', async () => {
+    const w = await world();
+    startAsSuccessor(w);
+    const lock = captureLockPath(NEW, w.env);
+    mkdirSync(dirname(lock), {recursive: true});
+    writeFileSync(lock, String(RUNNING_PID));
+
+    const run = await inbox(w);
+
+    expect(row(run.json, NEW).card.questionsIncomplete ?? '').toContain(
+      `the handoff pickup is still running (process ${RUNNING_PID})`,
+    );
+    expect(printedCard(run.text, NEW)).toContain(INCOMPLETE);
+    expect(rowQuestionIds(run.json, NEW)).toEqual([]);
+  });
+
+  test('F1: a successor older than the pickup window, its pickup not done, gets no mark and nothing is read', async () => {
+    const w = await world();
+    // Started three hours before NOW, never picked up: the state is "not
+    // done", which the live inbox showed on cards 23 to 27 days old.
+    startAsSuccessor(w, '2030-01-01T09:00:00.000Z');
+    expect(NOW.getTime() - Date.parse('2030-01-01T09:00:00.000Z')).toBe(
+      3 * PICKUP_WINDOW_MS,
+    );
+
+    const run = await inbox(w);
+
+    expect(row(run.json, NEW).card.questionsIncomplete).toBeNull();
+    expect(run.text).not.toContain(INCOMPLETE);
+    expect(run.labelReads).toEqual([]);
+  });
+
+  test('control: a pickup the export shows is settled, so no card says anything and br is not asked', async () => {
+    const w = await world();
+    startAsSuccessor(w);
+    await pickUp(w);
+
+    const run = await inbox(w);
+
+    expect(row(run.json, NEW).card.questionsIncomplete).toBeNull();
+    expect(row(run.json, OLD).card.questionsIncomplete).toBeNull();
+    expect(run.text).not.toContain(INCOMPLETE);
+    expect(rowQuestionIds(run.json, NEW).sort()).toEqual(
+      [...w.questionIds].sort(),
+    );
+    expect(run.labelReads).toEqual([]);
   });
 });

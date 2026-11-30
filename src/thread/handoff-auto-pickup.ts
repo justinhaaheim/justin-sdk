@@ -232,16 +232,22 @@ export const PICKUP_DONE_LINE =
  * Measured 2026-11-30 (home-base-a9dip): `thread status` read the export while
  * the capture child was carrying 10 questions, saw the 4 written by then, and
  * later read `picked-up` from the database, so it said "done" over 4 of 10.
+ *
+ * `rerun`: the command the words tell him to run again (home-base-j2k6m: the
+ * inbox card says `thread inbox`).
  */
-export function pickupQuestionsWords(state: PickupState): string | null {
+export function pickupQuestionsWords(
+  state: PickupState,
+  rerun = 'thread status',
+): string | null {
   const prefix = '⚠️ This list may be incomplete:';
   switch (state.kind) {
     case 'done':
       return state.via === 'export'
         ? null
-        : `${prefix} the handoff pickup is done in the beads database, but the bead export this list is read from does not show it yet, so questions it carried over from the session before may be missing here. Run thread status again after the next bead write.`;
+        : `${prefix} the handoff pickup is done in the beads database, but the bead export this list is read from does not show it yet, so questions it carried over from the session before may be missing here. Run ${rerun} again after the next bead write.`;
     case 'running':
-      return `${prefix} the handoff pickup is still running (process ${state.pid}), and the questions it has not carried over from the session before yet are not in it. Run thread status again in a minute.`;
+      return `${prefix} the handoff pickup is still running (process ${state.pid}), and the questions it has not carried over from the session before yet are not in it. Run ${rerun} again in a minute.`;
     case 'notDone':
       return `${prefix} the handoff pickup has not finished (${state.reason}), so questions of the session before that it has not carried over yet are not in it.`;
     case 'couldNotCheck':

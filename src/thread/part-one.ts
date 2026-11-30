@@ -410,6 +410,14 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/**
+ * home-base-pcy3m: what the Status and You need to lines of `thread status`
+ * and `thread show` add while the handoff pickup may not have carried every
+ * question here (`questionsIncomplete`).
+ */
+export const QUESTION_LIST_INCOMPLETE =
+  '⚠️ the question list may be incomplete: see Questions for you';
+
 /** The counts beside the status, e.g. "1 blocking question, 2 optional questions". */
 export function countsWords(counts: StatusCounts): string | null {
   const parts: string[] = [];
@@ -934,19 +942,36 @@ export function partOneView(input: PartOneInput): PartOneView {
   ];
 
   // ---- Status / You need to / Optional ----
+  // home-base-pcy3m: while the handoff pickup may not have carried every
+  // question here (Questions for you opens with why), neither line states its
+  // count, or "no blocker", as if the list were whole. The inbox and the
+  // dashboard print the same words from the same model and are unchanged.
+  const incomplete = input.questionsIncomplete != null;
   const countText = countsWords(counts);
+  const statusCount = incomplete
+    ? `${countText == null ? '' : `${countText}; `}${QUESTION_LIST_INCOMPLETE}`
+    : countText;
   const state: PartField[] = [
     field(
       'Status',
-      `${statusWords(status)}${countText == null ? '' : ` (${countText})`}`,
+      `${statusWords(status)}${statusCount == null ? '' : ` (${statusCount})`}`,
     ),
-    field('You need to', ...youNeedTo(input.action)),
+    field(
+      'You need to',
+      ...youNeedTo(input.action),
+      ...(incomplete ? [` (${QUESTION_LIST_INCOMPLETE})`] : []),
+    ),
   ];
   if (input.optional != null) {
     state.push(
-      field('Optional', input.optional.text, ' ', {
-        code: input.optional.command,
-      }),
+      field(
+        'Optional',
+        input.optional.text,
+        ' ',
+        {code: input.optional.command},
+        // home-base-pcy3m F2: its count is as short as the Status line's.
+        ...(incomplete ? [` (${QUESTION_LIST_INCOMPLETE})`] : []),
+      ),
     );
   }
   // home-base-1rxt0.10 D5: one line, near the top, while a recurring job on
