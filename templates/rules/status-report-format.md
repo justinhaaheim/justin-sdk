@@ -9,10 +9,10 @@ Rewritten 2026-10-11 for status report v4. Why it has this shape, in Justin's wo
 
 ## The report has two parts
 
-1. **Part 1 is generated.** Before you yield, run `bun run justin-sdk thread status` again: the same command that decided the branch at the start of the turn (below), not a second decision. Paste the block it prints, from the 🛑 line through the line of ♒ that ends it, verbatim at the top of your final message. Read its whole output, because a filter such as `sed`, `head` or `tail` hides the questions. Never type or edit any of it: the tool builds it from beads, git, the message log and the transcript. Keep its empty lines exactly as printed; it puts two between list items on purpose (see the writing rules below).
+1. **Part 1 is generated.** Before you yield, `bun run justin-sdk thread status` prints it: the same command that decided the branch at the start of the turn (below), not a second decision. Send the report (below) says how to run it at the end of the turn. Your final message is the block it prints, from the 🛑 line through the line of ♒ that ends it, pasted verbatim. Read its whole output, because a filter such as `sed`, `head` or `tail` hides the questions. Never type or edit any of it: the tool builds it from beads, git, the message log and the transcript. Keep its empty lines exactly as printed; it puts two between list items on purpose (see the writing rules below).
    - In the block, 🆕 marks a request or question new since your last report and 🔄 one that changed. An unchanged P2 to P4 question takes one line, and a line after the questions names those. That is the tool's doing: paste it as printed.
    - When Justin asks for the full report, run `bun run justin-sdk thread status --full` and paste its block the same way. It prints every question in full.
-2. **Part 2 is your own message**, below that line. When the prime directive requires its `Prime directive check:` paragraph in this reply, that paragraph comes first in Part 2, above the headings (prime-directive.md). Write it under the Know-your-reader rule: bullets, short, for a reader who does not remember this session. Use these headings, in this order. Deviations appears on every work turn; the others appear only when they have content.
+2. **Part 2 is your own message.** You write it to a file, and the tool puts it inside the block, under "From Claude" (Send the report, below). When the prime directive requires its `Prime directive check:` paragraph in this reply, that paragraph comes first in Part 2, above the headings (prime-directive.md). Write it under the Know-your-reader rule: bullets, short, for a reader who does not remember this session. Use these headings, in this order. Deviations appears on every work turn; the others appear only when they have content.
    - **Answers** — restate each question he asked, then answer it.
    - **Things you should know** — what he needs in order to decide or act, and nothing more.
    - **Deviations** — anything that departs from what he asked for or from the spec. "none" is a claim that you checked.
@@ -23,6 +23,28 @@ No JSON, no form, no progress percent. Do not repeat what Part 1 already shows: 
 **One exception: a turn that ends in a handoff.** When a handoff prints its short summary, headed `🤝 **Handed off**`, that summary is your final message in place of both parts. The handoff rule, where this repo has one, says what goes with it. Justin, 2026-11-09: "a much more abbreviated status report", with the full report one command away.
 
 **Decide the branch once, at the start of a work turn.** Run `bun run justin-sdk thread status`. Where that says `Script not found`, the repo is not enrolled in justin-sdk: run `justin-sdk-latest thread status`. If its first line is `SESSION BEADS: ENABLED`, follow the checklist below. If it prints anything else (`SESSION BEADS: DISABLED`, a help screen, an unknown-command or not-found error), this repo is legacy: skip the checklist, put your asks in the report, and use the Legacy section at the end of this file. If it fails in any other way (for example, it finds no session bead for this session), use the Legacy section too, and quote its error in your report.
+
+## Send the report
+
+Justin gets the full report as a file at the end of every work turn, as he does from mayor sessions. In his words (2026-11-30), about that protocol: "I want my other sessions to do that." Do this on the `SESSION BEADS: ENABLED` branch, after checklist step 4. It does not apply to a turn where you only answered a question, to a turn that ends in a handoff, or to a legacy repo.
+
+1. Write Part 2 to a file in your scratchpad, as markdown. Name every question by its id, such as `Q131`. The tool shows each question you name in full in the report, from any session or repo, so never copy a question's text into the file.
+
+2. Run:
+
+   ```
+   bun run justin-sdk thread status --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md
+   ```
+
+   Type the date and time into the path yourself, never `$(date)`, and run it bare, with nothing before it such as `cd … &&`.
+
+3. Your final message is the block it prints, from the 🛑 line through the ♒ line, pasted unchanged. Your file's text is inside it, under "From Claude". The lines after ♒ ("What to mark", "If you stop now") are for you: act on them, never send them. If acting on them changes anything, run the same command again and paste its block.
+
+4. Send the report file with SendUserFile. It is the full report: every request and question in full, with the new and changed ones marked. If SendUserFile is not in your tools, load it with ToolSearch. If it cannot be loaded, add one line after the block that gives the file's absolute path.
+
+When the command exits non-zero, its output says why: exit 2 means your file was refused (it is empty, or holds a line made only of 🛑, of ♒ or of 🕉), and exit 1 that no session bead was found or the report file was not written. Fix what it names and run it again. If you cannot, paste what it printed and say so. Never build the report or the file by hand.
+
+Mayor sessions follow the mayor skill's form of these steps, which adds `--changes`.
 
 ## Every turn: the whole checklist
 
@@ -36,7 +58,7 @@ No JSON, no form, no progress percent. Do not repeat what Part 1 already shows: 
 
    A request stays open because its work does not exist yet, never because your question to him is unanswered: anything below P0 is optional by design and may never be answered. (2026-10-12: the first real v4 session yielded three times with answered requests still open, because its questions were filed as their child beads and br refused to close them. 2026-10-17: two sessions closed a "think through" and a "propose" request once they had answered, so his inbox read "all done" while the change he wanted was unbuilt.)
 
-4. **Before you yield on a work turn.** Run `bun run justin-sdk thread status` and act on what it prints:
+4. **Before you yield on a work turn.** Run `bun run justin-sdk thread status` and act on what it prints, then send the report (Send the report, above):
    - **What to mark** lists only what the tool cannot work out itself, each with the command that fixes it. Run that command, or skip an item that does not apply.
    - **Keep the overarching request current.** It is the one request whose title says the whole of the work in this session and the sessions it continues, done and open; its title is the session title, which names his inbox entry and the cmux workspace. File it with `bun run justin-sdk thread request --overarching "<title>"`, or mark one already filed with `--overarching --bead <id>`. When What to mark asks whether it still fits, confirm it with `--overarching --bead <id>`, retitle it with `bun run justin-sdk thread title "<title>"` when the work has grown, or file a new one with `--overarching` when the work has changed direction. A successor shares its predecessor's: never file a copy.
    - **If you stop now the inbox will say:** is the status Justin will see. "Open work, no blocker" tells him to resume this session and say continue. Before you stop on it, settle each open request: close it if its work is done; keep working if you can, acting on the default of any P1 to P3 question he has not answered; or, if it cannot move without his answer, file that question as a P0. A turn where he asked you a question is no exception: put the answer in your final message and keep working on the default until something blocks. In his words (2026-10-24): "You shouldn't yield back to me if there are not blockers." Handing off to a new session is not a way to stop.

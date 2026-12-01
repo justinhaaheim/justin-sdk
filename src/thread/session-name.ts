@@ -215,10 +215,12 @@ const TAG_SOURCE = String.raw`${regExpSource(UNKNOWN_REPO_TAG)}|[^\s\[\]\p{Ll}]+
 const NUMBER_SOURCE = String.raw`[1-9]\d*|\?`;
 const MAYOR_SOURCE = regExpSource(MAYOR_MARK);
 /**
- * A chain name's shape (chain-name.ts): it holds lower-case letters, so it can
- * never read as a tag. Only a pool name counts; parseSessionName checks that.
+ * A chain name's shape (chain-name.ts): one or two capitalised words joined
+ * (`Moe`, `LunarWhale`, home-base-13h2s.9), then an optional generation. It
+ * holds lower-case letters, so it can never read as a tag. Only a pool name
+ * counts; parseSessionName checks that.
  */
-const CHAIN_SOURCE = String.raw`[A-Z][a-z]+(?: [IVXLCDM]+)?`;
+const CHAIN_SOURCE = String.raw`[A-Z][a-z]+(?:[A-Z][a-z]+)?(?: [IVXLCDM]+)?`;
 
 /**
  * "[MAYOR][TAG][#7] text" or "[MAYOR][TAG][Moe-7] text": the builder's

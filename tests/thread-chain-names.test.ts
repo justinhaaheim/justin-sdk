@@ -29,13 +29,19 @@ import {
   parseChainName,
   romanNumeral,
 } from '../src/thread/chain-name';
-import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
+import {
+  CHAIN_NAME_POOL,
+  KNOWN_CHAIN_NAMES,
+  SIMPSONS_CHAIN_NAMES,
+} from '../src/thread/chain-name-pool';
+import {FINAL_FANTASY_CHAIN_NAMES} from '../src/thread/chain-name-pool-final-fantasy';
 import {
   chainEntryNamed,
   chainNameForRoot,
   chainNameInRegistry,
   chainNamesPath,
   claimChainNameReservation,
+  firstPoolChainNamesPath,
   holdChainNameReservation,
   readChainNames,
   registryChainNamer,
@@ -66,27 +72,16 @@ function stateEnv(): Record<string, string | undefined> {
 const SMALL_POOL = ['Ann', 'Bob', 'Cat'];
 const first = () => 0;
 
-describe('the pool', () => {
+describe('the Simpsons pool (no longer drawn from)', () => {
   const source = readFileSync(
     join(import.meta.dirname, '..', 'src', 'thread', 'chain-name-pool.ts'),
     'utf8',
   );
 
   test('at least 80 names, each one word of letters, a capital first, at most 8 characters', () => {
-    expect(CHAIN_NAME_POOL.length).toBeGreaterThanOrEqual(80);
-    for (const name of CHAIN_NAME_POOL) {
+    expect(SIMPSONS_CHAIN_NAMES.length).toBeGreaterThanOrEqual(80);
+    for (const name of SIMPSONS_CHAIN_NAMES) {
       expect(name).toMatch(/^[A-Z][a-z]{1,7}$/u);
-    }
-  });
-
-  test('no two names share their first three letters', () => {
-    const starts = new Map<string, string>();
-    for (const name of CHAIN_NAME_POOL) {
-      const start = name.slice(0, 3).toLowerCase();
-      expect(
-        `${name} shares "${start}" with ${starts.get(start) ?? 'none'}`,
-      ).toBe(`${name} shares "${start}" with none`);
-      starts.set(start, name);
     }
   });
 
@@ -94,15 +89,76 @@ describe('the pool', () => {
     const entries = source
       .split('\n')
       .filter((line) => /^\s*'[A-Za-z]+',/u.test(line));
-    expect(entries).toHaveLength(CHAIN_NAME_POOL.length);
+    expect(entries).toHaveLength(SIMPSONS_CHAIN_NAMES.length);
     for (const line of entries) {
       expect(line).toMatch(/\/\/ .*season [1-9], ".+"$/u);
     }
   });
 
-  test('every name reads back as itself, and as the tool`s', () => {
-    for (const name of CHAIN_NAME_POOL) {
+  test('every name still reads back as itself, and as the tool`s', () => {
+    for (const name of SIMPSONS_CHAIN_NAMES) {
       expect(parseChainName(name)).toEqual({base: name, generation: 1});
+    }
+  });
+});
+
+// home-base-13h2s.9: new chains draw from Final Fantasy IV, VI and VII.
+describe('the Final Fantasy pool (new chains draw from it)', () => {
+  const source = readFileSync(
+    join(
+      import.meta.dirname,
+      '..',
+      'src',
+      'thread',
+      'chain-name-pool-final-fantasy.ts',
+    ),
+    'utf8',
+  );
+
+  test('it is the pool new names come from; both pools are recognised', () => {
+    expect(CHAIN_NAME_POOL).toBe(FINAL_FANTASY_CHAIN_NAMES);
+    expect(KNOWN_CHAIN_NAMES).toEqual([
+      ...SIMPSONS_CHAIN_NAMES,
+      ...FINAL_FANTASY_CHAIN_NAMES,
+    ]);
+  });
+
+  test('at least 250 names: one word or two joined, each capitalised, 3 to 10 letters', () => {
+    expect(FINAL_FANTASY_CHAIN_NAMES.length).toBeGreaterThanOrEqual(250);
+    for (const name of FINAL_FANTASY_CHAIN_NAMES) {
+      expect(name).toMatch(/^[A-Z][a-z]+(?:[A-Z][a-z]+)?$/u);
+      expect(`${name}: ${name.length}`).toMatch(/: ([3-9]|10)$/u);
+    }
+  });
+
+  test('every entry names its game and what it is, in a comment', () => {
+    const entries = source
+      .split('\n')
+      .filter((line) => /^\s*'[A-Za-z]+',/u.test(line));
+    expect(entries).toHaveLength(FINAL_FANTASY_CHAIN_NAMES.length);
+    for (const line of entries) {
+      expect(line).toMatch(
+        /\/\/ FF (IV|VI|VII), (character|place|vehicle|weapon|item|magic|materia|summon|boss|monster|ability|job|group|thing|word)\b.*: .+$/u,
+      );
+    }
+  });
+
+  test('every name reads back as itself, and as the tool`s', () => {
+    for (const name of FINAL_FANTASY_CHAIN_NAMES) {
+      expect(parseChainName(name)).toEqual({base: name, generation: 1});
+    }
+  });
+});
+
+describe('both pools together', () => {
+  test('no two names share their first three letters, across both pools', () => {
+    const starts = new Map<string, string>();
+    for (const name of KNOWN_CHAIN_NAMES) {
+      const start = name.slice(0, 3).toLowerCase();
+      expect(
+        `${name} shares "${start}" with ${starts.get(start) ?? 'none'}`,
+      ).toBe(`${name} shares "${start}" with none`);
+      starts.set(start, name);
     }
   });
 });
@@ -131,8 +187,38 @@ describe('the spellings', () => {
     }
   });
 
+  // home-base-13h2s.9: two words joined, each with its capital.
+  test('a two-word name parses in both spellings, and only as written', () => {
+    expect(parseChainName('LunarWhale')).toEqual({
+      base: 'LunarWhale',
+      generation: 1,
+    });
+    expect(parseChainName('CaitSith IV')).toEqual({
+      base: 'CaitSith',
+      generation: 4,
+    });
+    expect(parseChainName('LunarWhale_XIV')).toEqual({
+      base: 'LunarWhale',
+      generation: 14,
+    });
+    expect(chainNameLabel({base: 'LunarWhale', generation: 2})).toBe(
+      'chain:LunarWhale_II',
+    );
+    for (const text of [
+      'Lunarwhale',
+      'lunarWhale',
+      'LunarWhaleIi',
+      'LunarWhale I',
+      'Lunar Whale',
+      'NotesTwo',
+      'CaitSithIV',
+    ]) {
+      expect(parseChainName(text)).toBeNull();
+    }
+  });
+
   test('a label stays inside br`s limit: 50 characters of [A-Za-z0-9_:-]', () => {
-    for (const base of CHAIN_NAME_POOL) {
+    for (const base of KNOWN_CHAIN_NAMES) {
       const label = chainNameLabel({base, generation: 388});
       expect(label).toMatch(/^[A-Za-z0-9_:-]{1,50}$/u);
     }
@@ -215,6 +301,146 @@ describe('the registry', () => {
       kind: 'found',
       name: given.name,
     });
+  });
+});
+
+// home-base-13h2s.9: one registry file per pool. Every SDK on the Mac shares
+// the registry, and an older SDK fails its whole read on a name it does not
+// know, so the Final Fantasy names never go in chain-names.jsonl.
+describe('two registry files: new names in their own, the Simpsons file left to older SDKs', () => {
+  const linesOf = (path: string) =>
+    readFileSync(path, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const writeFirstPool = (
+    env: Record<string, string | undefined>,
+    lines: Record<string, string>[],
+  ) => {
+    mkdirSync(env.JUSTIN_THREADS_STATE_DIR ?? '', {recursive: true});
+    writeFileSync(
+      firstPoolChainNamesPath(env),
+      lines.map((line) => `${JSON.stringify(line)}\n`).join(''),
+    );
+  };
+  /**
+   * What an SDK from before home-base-13h2s.9 does with each line of
+   * chain-names.jsonl: it reads the name with only the Simpsons names known,
+   * and a line it cannot read fails its whole read.
+   */
+  const olderSdkReads = (path: string): boolean =>
+    linesOf(path).every(
+      (line) =>
+        typeof line.name === 'string' &&
+        parseChainName(line.name, new Set(SIMPSONS_CHAIN_NAMES)) != null,
+    );
+
+  test('a new chain gets a Final Fantasy name, in the new file; the Simpsons file is untouched', () => {
+    const env = stateEnv();
+    writeFirstPool(env, [{assignedAt: '', name: 'Moe', root: 't-old'}]);
+    const before = readFileSync(firstPoolChainNamesPath(env), 'utf8');
+    for (const root of ['t-a', 't-b', 't-c']) {
+      const outcome = chainNameForRoot({env, root});
+      if (outcome.kind !== 'assigned') throw new Error(JSON.stringify(outcome));
+      expect(FINAL_FANTASY_CHAIN_NAMES).toContain(outcome.name.base);
+    }
+    expect(chainNamesPath(env)).toEndWith('chain-names-final-fantasy.jsonl');
+    expect(linesOf(chainNamesPath(env))).toHaveLength(3);
+    // Negative control: an older SDK still reads its file, so it still names
+    // chains. A Final Fantasy name in that file would fail its whole read.
+    expect(readFileSync(firstPoolChainNamesPath(env), 'utf8')).toBe(before);
+    expect(olderSdkReads(firstPoolChainNamesPath(env))).toBe(true);
+    expect(olderSdkReads(chainNamesPath(env))).toBe(false);
+  });
+
+  test('a chain an older SDK named keeps its Simpsons name, and nothing is appended', () => {
+    const env = stateEnv();
+    writeFirstPool(env, [{assignedAt: '', name: 'Moe II', root: 't-a'}]);
+    expect(chainNameForRoot({env, root: 't-a'})).toEqual({
+      kind: 'found',
+      name: {base: 'Moe', generation: 2},
+    });
+    expect(existsSync(chainNamesPath(env))).toBe(false);
+    expect(registryChainNamer(env, {assign: false}).nameFor('t-a')).toEqual({
+      kind: 'found',
+      name: {base: 'Moe', generation: 2},
+    });
+    const read = readChainNames(env);
+    if (read.kind !== 'read') throw new Error(read.reason);
+    expect(chainEntryNamed(read.entries, 'moe ii')).toMatchObject({
+      root: 't-a',
+    });
+  });
+
+  test('a root in both files: the new file`s line wins, as it was written first', () => {
+    const env = stateEnv();
+    const kefka = chainNameForRoot({env, random: first, root: 't-a'});
+    if (kefka.kind !== 'assigned') throw new Error(JSON.stringify(kefka));
+    // An older SDK, which cannot see the new file, names the same root later.
+    writeFirstPool(env, [{assignedAt: '', name: 'Moe', root: 't-a'}]);
+    const read = readChainNames(env);
+    if (read.kind !== 'read') throw new Error(read.reason);
+    expect(chainNameInRegistry(read.entries, 't-a')).toEqual(kefka.name);
+    expect(chainNameForRoot({env, root: 't-a'})).toEqual({
+      kind: 'found',
+      name: kefka.name,
+    });
+    expect(registryChainNamer(env).nameFor('t-a')).toEqual({
+      kind: 'found',
+      name: kefka.name,
+    });
+  });
+
+  test('a reservation an older SDK made is held and claimed in its own file, where older SDKs read', () => {
+    const env = stateEnv();
+    const ID = '20261128T210405Z-1a2b3c4d';
+    const S1 = '5e551011-aaaa-4bbb-8ccc-000000000001';
+    writeFirstPool(env, [
+      {assignedAt: '', name: 'Apu', root: `reservation:${ID}`},
+    ]);
+    expect(
+      holdChainNameReservation({env, reservation: ID, sessionId: S1}),
+    ).toEqual({
+      before: false,
+      kind: 'held',
+      name: {base: 'Apu', generation: 1},
+    });
+    expect(
+      claimChainNameReservation({
+        env,
+        reservation: ID,
+        root: 't-a',
+        sessionId: S1,
+      }),
+    ).toEqual({kind: 'claimed', name: {base: 'Apu', generation: 1}});
+    expect(existsSync(chainNamesPath(env))).toBe(false);
+    expect(linesOf(firstPoolChainNamesPath(env))).toMatchObject([
+      {name: 'Apu', root: `reservation:${ID}`},
+      {claims: ID, name: 'Apu', root: `reservation:${ID}:session:${S1}`},
+      {claims: ID, name: 'Apu', root: 't-a'},
+    ]);
+    expect(olderSdkReads(firstPoolChainNamesPath(env))).toBe(true);
+  });
+
+  test('a reservation this SDK makes is a Final Fantasy name in the new file', () => {
+    const env = stateEnv();
+    const reserved = reserveChainName({env, id: '20261130T210405Z-00000001'});
+    if (reserved.kind !== 'reserved') throw new Error(reserved.reason);
+    expect(FINAL_FANTASY_CHAIN_NAMES).toContain(reserved.name.base);
+    expect(linesOf(chainNamesPath(env))).toHaveLength(1);
+    expect(existsSync(firstPoolChainNamesPath(env))).toBe(false);
+  });
+
+  test('a line that does not parse in the Simpsons file fails the read too: it could hold a name', () => {
+    const env = stateEnv();
+    mkdirSync(env.JUSTIN_THREADS_STATE_DIR ?? '', {recursive: true});
+    writeFileSync(firstPoolChainNamesPath(env), '{"root": "t-b", "na\n');
+    const outcome = chainNameForRoot({env, root: 't-c'});
+    expect(outcome).toMatchObject({kind: 'failed'});
+    expect(outcome.kind === 'failed' ? outcome.reason : '').toContain(
+      'chain-names.jsonl line 1 is not JSON',
+    );
+    expect(existsSync(chainNamesPath(env))).toBe(false);
   });
 });
 
@@ -762,7 +988,35 @@ describe('the name in a title: [TAG][Name-N]', () => {
   test('a bracket that only looks like a name is not the tool`s', () => {
     expect(parseSessionName('[HOME][Notes] fix it')).toBeNull();
     expect(parseSessionName('[HOME][Moe I-2] fix it')).toBeNull();
+    expect(parseSessionName('[HOME][NotesTwo-2] fix it')).toBeNull();
     expect(carriesSessionMarks('[HOME][Notes] fix it')).toBe(false);
+  });
+
+  // home-base-13h2s.9: Final Fantasy names, one word or two joined, and the
+  // Simpsons names of chains named before them.
+  test('a Final Fantasy name, a two-word one, and a Simpsons one all read back', () => {
+    for (const marks of [
+      {chain: 'Kefka', handoff: 2, mayor: false},
+      {chain: 'LunarWhale II', handoff: 12, mayor: true},
+      {chain: 'CaitSith', handoff: null, mayor: false},
+      {chain: 'Scorpio III', handoff: 'unknown' as const, mayor: false},
+    ]) {
+      const name = sessionDisplayName('HOME', 'fix it', marks);
+      expect(parseSessionName(name)).toEqual({
+        marks,
+        repoTag: 'HOME',
+        spelling: 'current',
+        text: 'fix it',
+      });
+      expect(carriesSessionMarks(name)).toBe(true);
+    }
+    expect(
+      sessionDisplayName('HOME', 'x', {
+        chain: 'LunarWhale II',
+        handoff: 3,
+        mayor: false,
+      }),
+    ).toBe('[HOME][LunarWhale II-3] x');
   });
 });
 

@@ -13,11 +13,14 @@
  *   mark   `[Moe II-4]`    in a session name (session-name.ts builds it)
  */
 
-import {CHAIN_NAME_POOL} from './chain-name-pool';
+import {KNOWN_CHAIN_NAMES} from './chain-name-pool';
 import {CHAIN_NAME_LABEL_PREFIX} from './session-bead';
 
 export interface ChainName {
-  /** A pool name: a capital, then lower-case letters. */
+  /**
+   * A pool name: a capital, then lower-case letters (`Moe`), or two such
+   * words joined (`LunarWhale`, home-base-13h2s.9).
+   */
   base: string;
   /** 1 for the name alone, 2 for `II`, and so on. */
   generation: number;
@@ -78,10 +81,18 @@ export function chainNameLabel(name: ChainName): string {
   return `${CHAIN_NAME_LABEL_PREFIX}${chainNameText(name).replace(' ', '_')}`;
 }
 
-/** The pool names, for the parser's membership check. */
-const POOL = new Set(CHAIN_NAME_POOL);
+/**
+ * The names of every pool, for the parser's membership check: a name from the
+ * first pool must still read as one (home-base-13h2s.9).
+ */
+const POOL = new Set(KNOWN_CHAIN_NAMES);
 
-const NAME_SHAPE = /^([A-Z][a-z]+)(?:[ _]([IVXLCDM]+))?$/u;
+/**
+ * One or two capitalised words, then an optional generation. The generation
+ * is always after a space or `_`, so a second word that starts with a Roman
+ * letter (`LunarWhale`, `CaitSith`) is never read as one.
+ */
+const NAME_SHAPE = /^([A-Z][a-z]+(?:[A-Z][a-z]+)?)(?:[ _]([IVXLCDM]+))?$/u;
 
 /**
  * A name in its text (`Moe II`) or label-value (`Moe_II`) spelling, or null.

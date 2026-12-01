@@ -1,5 +1,24 @@
+import {FINAL_FANTASY_CHAIN_NAMES} from './chain-name-pool-final-fantasy';
+
 /**
- * The pool of chain names (home-base-l2ejg.11, D5 in home-base-l2ejg.3).
+ * The pools of chain names. Two exist:
+ *
+ *   SIMPSONS_CHAIN_NAMES       the first pool, 2026-11-14 to 2026-11-30. No
+ *                              new chain draws from it; it stays so that
+ *                              chains already named keep their names, and old
+ *                              titles and labels are still recognised.
+ *   FINAL_FANTASY_CHAIN_NAMES  the pool new chains draw from since
+ *                              home-base-13h2s.9 (its own file).
+ *
+ * Each pool has its own registry file (chain-names.ts), because an older SDK
+ * fails its whole read on a name it does not know.
+ */
+
+/** The pool new chains draw their names from. */
+export const CHAIN_NAME_POOL: readonly string[] = FINAL_FANTASY_CHAIN_NAMES;
+
+/**
+ * The first pool (home-base-l2ejg.11, D5 in home-base-l2ejg.3).
  * Justin, 2026-11-14: names from a pool, "Simpsons characters", "seasons 1-
  * ~9ish".
  *
@@ -16,11 +35,12 @@
  * Marge, Herman with Herb, Bobo with Bob, Stacy with Stampy, Marvin Monroe
  * with Mona).
  *
- * Appending a name is safe. Removing or renaming one is not: the parser reads
- * a name in a session's title as the tool's only when it is in this pool
- * (session-name.ts), so a removed name stops being recognised in old titles.
+ * Removing or renaming a name is not safe: the parser reads a name in a
+ * session's title as the tool's only when it is in a pool (session-name.ts),
+ * so a removed name stops being recognised in old titles. Appending one is no
+ * longer useful: no new chain draws from this pool.
  */
-export const CHAIN_NAME_POOL: readonly string[] = [
+export const SIMPSONS_CHAIN_NAMES: readonly string[] = [
   'Homer', // season 1, "Simpsons Roasting on an Open Fire"
   'Marge', // season 1, "Simpsons Roasting on an Open Fire"
   'Bart', // season 1, "Simpsons Roasting on an Open Fire"
@@ -116,4 +136,14 @@ export const CHAIN_NAME_POOL: readonly string[] = [
   'Gary', // season 5, "Homer Goes to College"
   'Lloyd', // the bartender; season 6, "Treehouse of Horror V"
   'Pryor', // Dr. J. Loren Pryor; season 1, "Bart the Genius"
+];
+
+/**
+ * Every name the tool recognises as a chain name: both pools. The parser
+ * (chain-name.ts) and the registry reader use it; only CHAIN_NAME_POOL hands
+ * names out.
+ */
+export const KNOWN_CHAIN_NAMES: readonly string[] = [
+  ...SIMPSONS_CHAIN_NAMES,
+  ...FINAL_FANTASY_CHAIN_NAMES,
 ];

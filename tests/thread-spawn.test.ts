@@ -28,7 +28,11 @@ import {
   probeChainNameClaim,
 } from '../src/thread/chain-name-claim';
 import {CHAIN_NAME_POOL} from '../src/thread/chain-name-pool';
-import {captureNamesChains, chainNamesPath} from '../src/thread/chain-names';
+import {
+  captureNamesChains,
+  CHAIN_NAMES_FILE,
+  chainNamesPath,
+} from '../src/thread/chain-names';
 import {resolveThreadConfig} from '../src/thread/config';
 import {SPAWN_DEFAULTS} from '../src/thread/defaults';
 import {
@@ -1575,17 +1579,37 @@ describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
    * symlink at node_modules/@justinhaaheim/justin-sdk, the way home-base
    * links its workspace member. `current` is this very package; `old` is a
    * copy of its defining file without the variable (only a comment names
-   * it); `unreadable` has a directory where that file should be.
+   * it); `unreadable` has a directory where that file should be; `prepool`
+   * (home-base-13h2s.9) claims reservations but its chain-names.ts names no
+   * Final Fantasy registry file (only a comment does).
    */
   function installSdk(
     w: World,
-    sdk: 'current' | 'none' | 'old' | 'unreadable',
+    sdk: 'current' | 'none' | 'old' | 'prepool' | 'unreadable',
   ): void {
     if (sdk === 'none') return;
     const scope = join(w.tagged, 'node_modules', '@justinhaaheim');
     mkdirSync(scope, {recursive: true});
     let target = join(import.meta.dir, '..');
-    if (sdk !== 'current') {
+    if (sdk === 'prepool') {
+      target = join(w.root, 'prepool-sdk');
+      const thread = join(target, 'src', 'thread');
+      mkdirSync(thread, {recursive: true});
+      const real = (name: string) =>
+        readFileSync(
+          join(import.meta.dir, '..', 'src', 'thread', name),
+          'utf8',
+        );
+      writeFileSync(join(thread, 'session-bead.ts'), real('session-bead.ts'));
+      const old = real('chain-names.ts')
+        .split('\n')
+        .filter((line) => !line.includes(`'${CHAIN_NAMES_FILE}'`))
+        .join('\n');
+      writeFileSync(
+        join(thread, 'chain-names.ts'),
+        `${old}\n// ${CHAIN_NAMES_FILE} in a comment does not count\n`,
+      );
+    } else if (sdk !== 'current') {
       target = join(w.root, `${sdk}-sdk`);
       const file = join(target, 'src', 'thread', 'session-bead.ts');
       if (sdk === 'unreadable') {
@@ -1618,7 +1642,7 @@ describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
   function claimingRepo(
     w: World,
     chainNames?: boolean,
-    sdk: 'current' | 'none' | 'old' | 'unreadable' = 'current',
+    sdk: 'current' | 'none' | 'old' | 'prepool' | 'unreadable' = 'current',
   ): void {
     const thread = {
       nameWorkspaces: true,
@@ -1841,6 +1865,25 @@ describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
     );
     expect(quiet.exitCode).toBe(0);
     expect(flat(quiet.lines)).not.toContain('Chain name');
+  });
+
+  // home-base-13h2s.9: such an SDK reads only chain-names.jsonl, so it would
+  // never find a name reserved in the Final Fantasy file.
+  test('an SDK that claims reservations but predates the Final Fantasy file: cannot, and nothing is reserved', async () => {
+    const w = world();
+    claimingRepo(w, undefined, 'prepool');
+    const why = `does not read ${CHAIN_NAMES_FILE}, where the name would be reserved`;
+    const verdict = chainNameClaimVerdict(w.tagged, w.env);
+    expect(verdict.kind).toBe('cannot');
+    expect(verdict.kind === 'cannot' ? verdict.reason : '').toContain(why);
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {remoteControl: true}), cmux);
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(chainNamesPath(w.env))).toBe(false);
+    expect(
+      reservationOf(argAfter(newWorkspace(cmux.calls), '--command') ?? ''),
+    ).toBeNull();
+    expect(flat(result.lines)).toContain(why);
   });
 
   test('an SDK that can claim: the probe follows the symlink to it, and the dry run names it', async () => {

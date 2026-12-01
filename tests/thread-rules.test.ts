@@ -212,6 +212,33 @@ describe('the templates', () => {
     expect(text).toContain('bun run justin-sdk thread status --full');
     expect(text).toContain(SDK_COMMAND_MARKER);
   });
+
+  test('the status report rule sends the full report as a file, as the mayor skill does (home-base-13h2s.8)', () => {
+    const text = template('status-report-format.md');
+    expect(text).toContain('## Send the report');
+    expect(text).toContain(
+      'bun run justin-sdk thread status --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md',
+    );
+    expect(text).toContain('Send the report file with SendUserFile.');
+    expect(text).toContain('load it with ToolSearch');
+    expect(text).toContain('Never build the report or the file by hand.');
+    // The rule ships with the SDK it names: this SDK's thread status must
+    // take both flags, or every session following the rule exits 1.
+    const help = Bun.spawnSync({
+      cmd: [
+        'bun',
+        join(import.meta.dir, '..', 'src', 'cli.ts'),
+        'thread',
+        'status',
+        '--help',
+      ],
+      env: {...process.env, JUSTIN_SDK_HEALTH_NOTICES: 'off'},
+    });
+    expect(help.exitCode).toBe(0);
+    const flat = help.stdout.toString().replace(/\s+/g, ' ');
+    expect(flat).toContain('--report-file');
+    expect(flat).toContain('--message');
+  });
 });
 
 describe('the /full-report command file (home-base-1rxt0.14)', () => {

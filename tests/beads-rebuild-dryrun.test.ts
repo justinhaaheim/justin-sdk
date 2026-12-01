@@ -689,6 +689,13 @@ describe('the beads-rebuild-dryrun CLI', () => {
 describe('beads-rebuild-dryrun classifies WHICH SIDE holds the newer content', () => {
   const FLUSH_ADVICE = 'Recover first: `br sync --flush-only`';
   const FLUSH_REFUSAL = 'DO NOT run `br sync --flush-only`';
+  // "Later than the database's own updated_at", which the fixture stamps at
+  // run time. A fixed date stops being later once the clock passes it: the
+  // literal 2026-12-01T00:00:00Z failed both JSONL-newer tests from that
+  // moment on (home-base-13h2s.8, measured on br 0.7.6).
+  const LATER_THAN_THE_DATABASE = new Date(
+    Date.now() + 24 * 60 * 60 * 1000,
+  ).toISOString();
 
   test.skipIf(!hasBr)(
     'a STALE DATABASE (the JSONL is newer) is told NOT to flush',
@@ -696,7 +703,7 @@ describe('beads-rebuild-dryrun classifies WHICH SIDE holds the newer content', (
       const beadsDir = workspace();
       editJsonlIssue(beadsDir, requireIds().alpha, (record) => {
         record.title = 'Retitled later, in the JSONL only';
-        record.updated_at = '2026-12-01T00:00:00Z';
+        record.updated_at = LATER_THAN_THE_DATABASE;
       });
 
       const {exitCode, output} = captureOutput(() =>
@@ -739,7 +746,7 @@ describe('beads-rebuild-dryrun classifies WHICH SIDE holds the newer content', (
       // Newer in the JSONL: the same workspace, drifting the other way at once.
       editJsonlIssue(beadsDir, alpha, (record) => {
         record.title = 'Retitled later, in the JSONL only';
-        record.updated_at = '2026-12-01T00:00:00Z';
+        record.updated_at = LATER_THAN_THE_DATABASE;
       });
 
       const {exitCode, output} = captureOutput(() =>

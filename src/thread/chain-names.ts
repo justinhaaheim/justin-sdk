@@ -3,9 +3,24 @@
  * home-base-l2ejg.3). Every chain of handed-off sessions gets a name from the
  * pool (chain-name-pool.ts) that no other chain has ever had.
  *
- * THE FILE: `<threads state dir>/chain-names.jsonl`, one line per chain root,
+ * THE FILES: one per pool, in `<threads state dir>`, one line per chain root,
  * `{"root": "<first session bead id>", "name": "Moe II", "assignedAt": "<ISO>"}`.
  * Lines are only ever appended. A root's name is the first line naming it.
+ *
+ *   chain-names-final-fantasy.jsonl  CHAIN_NAMES_FILE: every name handed out
+ *                                    since home-base-13h2s.9
+ *   chain-names.jsonl                the Simpsons pool's: read, and written
+ *                                    only to claim a reservation made in it
+ *
+ * WHY TWO (home-base-13h2s.9): every SDK on this Mac shares the registry, and
+ * an SDK fails its whole read on a line whose name is not in its pool, so a
+ * Final Fantasy name in chain-names.jsonl would stop every older SDK from
+ * naming any chain. An older SDK reads only chain-names.jsonl, which holds
+ * only Simpsons names, so it goes on naming chains from its own pool. This
+ * SDK reads both files under the one lock, so it never names a root an older
+ * SDK named, and never picks a name either file holds. A root in both files
+ * was named here first (the older SDK could not see the line), so the
+ * current file's line wins: it is read first.
  *
  * THE PICK: at random among the pool names no line holds; when every one is
  * held, among their generation-II spellings (`Moe II`), then III, and so on.
@@ -74,14 +89,34 @@ import {
 import {dirname, join} from 'path';
 
 import {chainNameText, parseChainName, sameChainName} from './chain-name';
-import {CHAIN_NAME_POOL} from './chain-name-pool';
+import {CHAIN_NAME_POOL, KNOWN_CHAIN_NAMES} from './chain-name-pool';
 import {pidAlive} from './commit';
 import {resolveThreadConfig} from './config';
 import {probeErrorMessage, threadsStateDir} from './paths';
 
-/** `<threads state dir>/chain-names.jsonl`. */
+/**
+ * The file this SDK hands names out to (home-base-13h2s.9). `thread spawn`
+ * reserves a name only for a session whose SDK assigns this very string
+ * (chain-name-claim.ts), because only such an SDK finds the reservation.
+ */
+export const CHAIN_NAMES_FILE = 'chain-names-final-fantasy.jsonl';
+
+/** The Simpsons pool's file, which every older SDK reads and writes. */
+export const FIRST_POOL_CHAIN_NAMES_FILE = 'chain-names.jsonl';
+
+/** `<threads state dir>/chain-names-final-fantasy.jsonl`: where names go. */
 export function chainNamesPath(env: EnvLike = process.env): string {
-  return join(threadsStateDir(env), 'chain-names.jsonl');
+  return join(threadsStateDir(env), CHAIN_NAMES_FILE);
+}
+
+/** `<threads state dir>/chain-names.jsonl`: the Simpsons pool's file. */
+export function firstPoolChainNamesPath(env: EnvLike = process.env): string {
+  return join(threadsStateDir(env), FIRST_POOL_CHAIN_NAMES_FILE);
+}
+
+/** Every registry file, in the order a root's line is looked for. */
+function chainNamesPaths(env: EnvLike): string[] {
+  return [chainNamesPath(env), firstPoolChainNamesPath(env)];
 }
 
 function lockPath(env: EnvLike): string {
@@ -100,6 +135,11 @@ export interface ChainNameEntry {
   assignedAt: string;
   /** A claim or hold line: the reservation whose name it took; else null. */
   claims: null | string;
+  /**
+   * The registry file the line is in (home-base-13h2s.9): a claim or hold of
+   * a reservation is written to the reservation's file.
+   */
+  file: string;
   /**
    * A hold line (root `reservation:<id>:session:<session id>`,
    * home-base-9fp8c.6): the session that holds the reservation; else null.
@@ -134,16 +174,11 @@ export type ChainNamesRead =
   | {entries: ChainNameEntry[]; kind: 'read'}
   | {kind: 'failed'; reason: string};
 
-/**
- * Every line of the registry. A missing file holds none (no chain was named
- * yet); any other failure, or any line that does not parse, fails the read.
- * `pool` is the set of names a line may hold (tests pass a small one).
- */
-export function readChainNames(
-  env: EnvLike,
-  pool: readonly string[] = CHAIN_NAME_POOL,
+/** One registry file's lines; see readChainNames. */
+function readRegistryFile(
+  path: string,
+  known: ReadonlySet<string>,
 ): ChainNamesRead {
-  const path = chainNamesPath(env);
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
@@ -154,7 +189,6 @@ export function readChainNames(
       reason: `${path} could not be read: ${probeErrorMessage(error)}`,
     };
   }
-  const known = new Set(pool);
   const entries: ChainNameEntry[] = [];
   const lines = raw.split('\n');
   for (const [index, line] of lines.entries()) {
@@ -193,11 +227,33 @@ export function readChainNames(
     entries.push({
       assignedAt: typeof assignedAt === 'string' ? assignedAt : '',
       claims: typeof claims === 'string' ? claims : null,
+      file: path,
       heldBy,
       name: chainName,
       reservation: heldBy == null ? reserved : null,
       root,
     });
+  }
+  return {entries, kind: 'read'};
+}
+
+/**
+ * Every line of the registry: the current file's, then the Simpsons pool's
+ * (home-base-13h2s.9). A missing file holds none (no chain was named there
+ * yet); any other failure, or any line that does not parse, in either file,
+ * fails the read. `pool` is the set of names a line may hold (tests pass a
+ * small one); by default every pool's names.
+ */
+export function readChainNames(
+  env: EnvLike,
+  pool: readonly string[] = KNOWN_CHAIN_NAMES,
+): ChainNamesRead {
+  const known = new Set(pool);
+  const entries: ChainNameEntry[] = [];
+  for (const path of chainNamesPaths(env)) {
+    const read = readRegistryFile(path, known);
+    if (read.kind === 'failed') return read;
+    entries.push(...read.entries);
   }
   return {entries, kind: 'read'};
 }
@@ -383,9 +439,11 @@ interface NameForRootInput extends ChainNameForRootInput {
   claimOnly?: boolean;
 }
 
-/** Append one line to the registry: null, or why it failed. */
-function appendLine(env: EnvLike, line: Record<string, string>): null | string {
-  const path = chainNamesPath(env);
+/**
+ * Append one line to the registry file `path`: null, or why it failed. A new
+ * name goes to chainNamesPath; a claim or hold goes to its reservation's file.
+ */
+function appendLine(path: string, line: Record<string, string>): null | string {
   try {
     appendFileSync(path, `${JSON.stringify(line)}\n`);
     return null;
@@ -406,7 +464,7 @@ function claimable(
   reservation: string,
   sessionId: null | string = null,
 ):
-  | {held: boolean; kind: 'free'; name: ChainName}
+  | {file: string; held: boolean; kind: 'free'; name: ChainName}
   | {kind: 'not'; reason: string} {
   if (!isReservationId(reservation)) {
     return {
@@ -423,10 +481,13 @@ function claimable(
   }
   const claims = entries.filter((entry) => entry.claims === reservation);
   const [first] = claims;
-  if (first == null) return {held: false, kind: 'free', name: reserved.name};
+  const file = reserved.file;
+  if (first == null) {
+    return {file, held: false, kind: 'free', name: reserved.name};
+  }
   const byBead = claims.find((entry) => entry.heldBy == null);
   if (byBead == null && first.heldBy != null && first.heldBy === sessionId) {
-    return {held: true, kind: 'free', name: reserved.name};
+    return {file, held: true, kind: 'free', name: reserved.name};
   }
   const by =
     byBead != null ? byBead.root : `session ${first.heldBy ?? first.root}`;
@@ -457,6 +518,9 @@ function alreadyNamed(
 function nameForRoot(input: NameForRootInput): ChainNameForRoot {
   const {env, root} = input;
   const sessionId = input.sessionId ?? null;
+  // home-base-13h2s.9: every pool's names are read; only the current pool's
+  // are handed out. A test's small pool is both.
+  const readable = input.pool ?? KNOWN_CHAIN_NAMES;
   const pool = input.pool ?? CHAIN_NAME_POOL;
   const reservation =
     input.reservation == null || input.reservation.trim() === ''
@@ -465,7 +529,7 @@ function nameForRoot(input: NameForRootInput): ChainNameForRoot {
   if (root.trim() === '')
     return {kind: 'failed', reason: 'the chain root is empty'};
   // A name already given needs no lock: lines are only ever appended.
-  const before = readChainNames(env, pool);
+  const before = readChainNames(env, readable);
   if (before.kind === 'failed') return before;
   const known = alreadyNamed(before.entries, root, reservation);
   if (known != null) return known;
@@ -480,7 +544,7 @@ function nameForRoot(input: NameForRootInput): ChainNameForRoot {
   try {
     // Read again under the lock: another process may have named it, or taken
     // the name this one would pick, or claimed the reservation.
-    const read = readChainNames(env, pool);
+    const read = readChainNames(env, readable);
     if (read.kind === 'failed') return read;
     const raced = alreadyNamed(read.entries, root, reservation);
     if (raced != null) return raced;
@@ -498,7 +562,9 @@ function nameForRoot(input: NameForRootInput): ChainNameForRoot {
       };
     }
     if (claim?.kind === 'free' && reservation != null) {
-      const failed = appendLine(env, {
+      // home-base-13h2s.9: in the reservation's own file, so a Simpsons
+      // reservation an older SDK made is claimed where older SDKs read.
+      const failed = appendLine(claim.file, {
         assignedAt,
         claims: reservation,
         name: chainNameText(claim.name),
@@ -509,7 +575,7 @@ function nameForRoot(input: NameForRootInput): ChainNameForRoot {
     }
     const name = pickChainName(read.entries, pool, input.random ?? Math.random);
     if (input.holdMs != null && input.holdMs > 0) sleepSync(input.holdMs);
-    const failed = appendLine(env, {
+    const failed = appendLine(chainNamesPath(env), {
       assignedAt,
       name: chainNameText(name),
       root,
@@ -546,6 +612,7 @@ export function reserveChainName(input: {
   random?: () => number;
 }): ChainNameReservation {
   const {env, id} = input;
+  const readable = input.pool ?? KNOWN_CHAIN_NAMES;
   const pool = input.pool ?? CHAIN_NAME_POOL;
   if (!isReservationId(id)) {
     return {kind: 'failed', reason: `"${id}" is not a reservation id`};
@@ -559,7 +626,7 @@ export function reserveChainName(input: {
       };
     }
     try {
-      const read = readChainNames(env, pool);
+      const read = readChainNames(env, readable);
       if (read.kind === 'failed') return read;
       if (read.entries.some((entry) => entry.reservation === id)) {
         return {
@@ -573,7 +640,7 @@ export function reserveChainName(input: {
         input.random ?? Math.random,
       );
       if (input.holdMs != null && input.holdMs > 0) sleepSync(input.holdMs);
-      const failed = appendLine(env, {
+      const failed = appendLine(chainNamesPath(env), {
         assignedAt: (input.now ?? new Date()).toISOString(),
         name: chainNameText(name),
         root: `${RESERVATION_ROOT_PREFIX}${id}`,
@@ -614,7 +681,7 @@ export function holdChainNameReservation(input: {
   sessionId: string;
 }): ChainNameHold {
   const {env, reservation, sessionId} = input;
-  const pool = input.pool ?? CHAIN_NAME_POOL;
+  const readable = input.pool ?? KNOWN_CHAIN_NAMES;
   if (!isReservationId(reservation)) {
     return {kind: 'not', reason: `"${reservation}" is not a reservation id`};
   }
@@ -633,12 +700,13 @@ export function holdChainNameReservation(input: {
       };
     }
     try {
-      const read = readChainNames(env, pool);
+      const read = readChainNames(env, readable);
       if (read.kind === 'failed') return read;
       const claim = claimable(read.entries, reservation, sessionId);
       if (claim.kind === 'not') return claim;
       if (claim.held) return {before: true, kind: 'held', name: claim.name};
-      const failed = appendLine(env, {
+      // home-base-13h2s.9: in the reservation's own file, as the claim is.
+      const failed = appendLine(claim.file, {
         assignedAt: (input.now ?? new Date()).toISOString(),
         claims: reservation,
         name: chainNameText(claim.name),
