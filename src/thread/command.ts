@@ -27,12 +27,27 @@ import {SDK_BIN_BY_PATH, SDK_HANDOFF_CALL} from '../sdk-invocation';
 const HANDOFF_SUMMARY =
   'Hand this session on: label its bead handed-off (the inbox then says 🤝), append a dated "handed off — <note>" to its notes, and print a block for the next session (title, requests with status and stage, open questions, how to resume, and the `thread request --continues` the new session runs first). With componentConfig.thread.handoff.successor on, it also starts that next session in a new tab of this cmux workspace, or refuses and says why. Needs componentConfig.thread.sessionBeads. Exit 0 handed off (and the successor started) · 1 a step failed · 2 nothing written · 3 refused by the handoff gate · 4 deferred: cmux was too slow to decide, or the beads database stayed locked, so run the same command again.';
 
+const COMPACT_SUMMARY =
+  'Prepare a MAYOR session to continue in this same tab by compaction instead of a handoff (home-base-13h2s.7). Files a P0 question asking Justin to type /compact in this tab, appends a dated "compaction prepared — <note>" to the session bead’s notes, saves the note for the PreCompact hook, and prints the summary guidance and the handoff block. `--done`, after the compaction: answers that question "compacted", appends "continued by compaction #N (<trigger>)", and prints the fresh block and the saved note. Exit 0 done · 1 a step failed (the output names it) · 2 refused, nothing written.';
+
+const COMPACT_NARRATIVE = `
+THE KNOB. componentConfig.thread.handoff.compact, default false. It applies to MAYOR sessions only: the session bead must carry session-role:mayor. Off, out of scope, a subagent, a role that cannot be read, or no session bead: exit 2 and nothing is written; the message names the knob. \`thread handoff\` is unchanged whatever this says.
+
+WHAT IT NEVER DOES. It never starts a compaction, never types into a tab, never calls cmux and never starts claude. Only Justin starts a compaction, by typing /compact.
+
+AFTER --note. End your turn now and start nothing new. Your final message tells Justin to type /compact in this tab, with no text after it, and then to send any message.
+
+DURING. With the knob on, install writes a PreCompact hook, \`thread compact-guidance --hook\`, which gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions, under 9,000 characters. Saved state: <threads state dir>/compactions/<session id>.json (the note) and .jsonl (one line per compaction the hook saw).
+
+AFTER. session-start tells the session it continued by compaction #N. Run \`thread compact --done\` then. N and the trigger come from the transcript's compact_boundary records. With nothing prepared (an automatic compaction) it still records and prints, and says no question was pending.
+`;
+
 const HANDOFF_NARRATIVE = `
 THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-base-mbnjv D10). OFF: thread handoff labels, notes and prints the block, exactly as before, and starts nothing; --dry-run and --model are refused (exit 2). ON, it also starts the successor, in this order:
 
   1. Refuses (exit 2, nothing written) without a session bead, when this session's checkout is gone, or when --session names a session other than the one it runs in.
 
-  2. The handoff gate: the kill switch, a cmux pane, cmux reachable, usage from the hourly samples, handoffs in a row since Justin last typed, live Claude sessions on this Mac. A usage reading that is unknown (no history, a failed newest sample, or one older than usage.maxSampleAgeMinutes) does not refuse while usage.onUnknown is allow, the default: the output and the session bead say "usage unknown" instead; a reading over a ceiling still refuses, and so does a stale one whose week was over its ceiling and has not reset. A refusal still hands the session off (label, note, block printed), records "handoff refused: <reason>" on the session bead, opens nothing, and exits 3. A cmux read that times out is retried, for at most 60 s across the gate and step 3. If cmux still has not answered, nothing is decided: the same writes under the handoff-deferred label, "handoff deferred: cmuxSlow" on the session bead, exit 4. A beads database that another process holds past br's wait also exits 4, as "handoff deferred: beadsLocked", with the knob on or off; a write that met the lock did not happen. Run the same command again at once, up to 3 more times.
+  2. The handoff gate: the kill switch, a cmux pane, cmux reachable, usage from the hourly samples, handoffs in a row since Justin last typed, live Claude sessions on this Mac. A usage reading that is unknown (no history, a failed newest sample, or one older than usage.maxSampleAgeMinutes) does not refuse while usage.onUnknown is allow, the default: the output and the session bead say "usage unknown" instead; a reading over a ceiling still refuses, and so does a stale one whose week was over its ceiling and has not reset. A refusal still hands the session off (label, note, block printed and saved to <threads state dir>/handoffs/<session id>.md), records "handoff refused: <reason>" on the session bead, opens nothing, and exits 3. A cmux read that times out is retried, for at most 60 s across the gate and step 3. If cmux still has not answered, nothing is decided: the same writes under the handoff-deferred label, "handoff deferred: cmuxSlow" on the session bead, exit 4. A beads database that another process holds past br's wait also exits 4, as "handoff deferred: beadsLocked", with the knob on or off; a write that met the lock did not happen. Run the same command again at once, up to 3 more times.
 
   3. Finds this tab's pane (cmux tree, read only), hands off, and writes the block to <threads state dir>/handoffs/<session id>.md.
 
@@ -46,11 +61,13 @@ EXIT CODES, and what you do after each.
 
   0  Handed off, and the successor started. Write your final report now and end your turn. Do not keep working: the successor works in the same checkout.
 
-  1  A step failed. The output says what WAS done: whether the session was handed off, where the block is, whether a tab opened. Finish your report, quote that output for Justin, and stop. Do not run thread handoff again.
+  1  A step failed. The output says what WAS done: whether the session was handed off, where the block file is, whether a tab opened. Finish your report, quote that output for Justin, send the block file it names with SendUserFile, and stop. Do not run thread handoff again.
 
   2  Nothing was written: the message says why. Fix the call if a flag was wrong, or if it says the call ran inside the Claude Code sandbox (cmux answered Operation not permitted), and run it once more; if exit 2 comes back again, put the output in your final report and stop. Never set dangerouslyDisableSandbox for it. It is also exit 2 when a session that already continues this one is working now, or its state cannot be read: nothing was written and no tab was opened; continue in that session (the message gives its resume command), or run this again once it has stopped. A successor that has stopped does not refuse: the handoff says this session was already continued by it, and the new successor becomes the newest.
 
-  3  The gate refused. The session WAS handed off and the refusal is recorded; nothing was opened. This is final: finish your report, include the printed handoff block for Justin, and stop. Never start a session another way: no cmux command, no claude command.
+  3  The gate refused. The session WAS handed off and the refusal is recorded; nothing was opened, so no new session started and this session is still the live one. This is final: your final message is the summary the output ends with, and you send the block file it names with SendUserFile. Never paste the handoff block from the output: Claude Code cuts the middle out of a failed command's long output. Then stop. Never start a session another way: no cmux command, no claude command.
+
+  4  Deferred: nothing was decided and nothing was opened. Run the same command again at once, up to 3 more times; at the last try, end the same way as exit 3.
 
 RUN IT BARE, from the repository root, where node_modules is: ${SDK_HANDOFF_CALL} --note "<what the successor must know>". The sandbox blocks the cmux socket, so the call must run outside it, through Justin's global sandbox exclusion (doctor's HANDOFF_SANDBOX). Three things keep the whole call inside the sandbox even where that exclusion exists: starting it with bun (Claude Code never excludes a \`bun run justin-sdk …\` call, home-base-mbnjv.9), a \`cd X && …\` prefix, and a redirect or a $(…) (home-base-pp1vx.5). A backtick in the note does the same, even inside single quotes (measured, home-base-mbnjv.10); every other character tested is fine. If ${SDK_BIN_BY_PATH} is not in the current directory, run \`cd <repository root>\` as its own Bash call first. If it is missing at the root too (no bun install yet), say so in your final report and stop.
 
@@ -941,12 +958,18 @@ answers the session's QUESTION beads instead, in this terminal:
       written, and it exits 1 saying why, when the id names no question or
       more than one, a database cannot be read, or the question is already
       closed. No session is needed: the mayor relays Justin's answers this way.
+      When br is stopped during the write (killed at its deadline, killed by
+      a signal, or stopped at its output limit), it may already have written:
+      the relay says the answer may or may not be recorded, never that it was
+      not, and exits 3, which no other outcome uses. Read the question at its
+      source before answering it again.
       Add --dry-run to run every step of it, the fresh read included, and
       write nothing: it prints that nothing was written, then the database,
       the question and the close reason it would write; it needs --relay.
       Add --json to print one JSON object instead of lines (written, refused,
       reason, database, repo, sessionBead, questionBead, shownId, title,
-      closeReason; null where not known); it needs --relay too.
+      closeReason; null where not known); it needs --relay too. written is
+      null, refused false, when it may or may not be recorded (exit 3).
 Each answer is the question bead's close reason, "answer: <text>".`;
 
 /** A repeatable string flag as a list (never greedy: see the ask options). */
@@ -1364,6 +1387,102 @@ export const threadCommand: CommandModule = {
               to: argv.to ?? null,
             }),
           );
+        },
+      )
+      .command(
+        'compact',
+        COMPACT_SUMMARY,
+        (yy) =>
+          yy
+            .usage(
+              `${helpHeader('justin-sdk', dirname(import.meta.dirname))}\n\n$0 thread compact\n\n${COMPACT_SUMMARY}`,
+            )
+            .epilogue(COMPACT_NARRATIVE)
+            .option('note', {
+              describe:
+                'One line the session must keep: appended to the session bead’s notes, saved for the PreCompact hook, and printed in the block',
+              type: 'string' as const,
+            })
+            .option('done', {
+              default: false,
+              describe:
+                'Run AFTER the compaction: answer the pending question, note "continued by compaction #N (<trigger>)", print the block and the saved note',
+              type: 'boolean' as const,
+            })
+            .option('session', {
+              describe: 'Session id (default: $CLAUDE_CODE_SESSION_ID)',
+              type: 'string' as const,
+            }),
+        async (argv) => {
+          const {runThreadCompact} = await import('./compact');
+          const {writeStdout} = await import('../write-stdout');
+          const result = await runThreadCompact({
+            done: argv.done === true,
+            note: argv.note ?? null,
+            sessionId: argv.session ?? null,
+          });
+          if (result.stderr !== '') await Bun.write(Bun.stderr, result.stderr);
+          if (result.stdout !== '') await writeStdout(result.stdout);
+          process.exit(result.exitCode);
+        },
+      )
+      .command(
+        'compact-guidance',
+        'PreCompact hook (home-base-13h2s.7): print the compaction summary guidance as plain text in a mayor session where componentConfig.thread.handoff.compact is on; nothing elsewhere. Always exits 0.',
+        (yy) =>
+          yy.option('hook', {
+            default: false,
+            describe: 'Read the PreCompact payload from stdin (required)',
+            type: 'boolean' as const,
+          }),
+        async (argv) => {
+          // Exit 0 on every path: exit 2 from a PreCompact hook blocks the
+          // compaction (D4).
+          if (argv.hook !== true) process.exit(0);
+          let stdin = '';
+          try {
+            stdin = readFileSync(0, 'utf8');
+          } catch {
+            process.exit(0);
+          }
+          const {runCompactGuidanceHook} = await import('./compact');
+          const {writeStdout} = await import('../write-stdout');
+          const result = await runCompactGuidanceHook({stdin});
+          if (result.stderr !== '') await Bun.write(Bun.stderr, result.stderr);
+          if (result.stdout !== '') await writeStdout(result.stdout);
+          process.exit(0);
+        },
+      )
+      .command(
+        'compact-context',
+        'SessionStart hook, matcher compact (home-base-13h2s.7.2): after a compaction, print what session-start adds for a mayor session where componentConfig.thread.handoff.compact is on, or the trial text in a compaction trial copy (JUSTIN_SDK_COMPACT_TRIAL set); nothing elsewhere. For a settings file that does not run session-start. Writes nothing. Always exits 0.',
+        (yy) =>
+          yy.option('hook', {
+            default: false,
+            describe: 'Read the SessionStart payload from stdin (required)',
+            type: 'boolean' as const,
+          }),
+        async (argv) => {
+          if (argv.hook !== true) process.exit(0);
+          let stdin = '';
+          try {
+            stdin = readFileSync(0, 'utf8');
+          } catch {
+            process.exit(0);
+          }
+          const {runCompactContextHook} = await import('./compact');
+          const message = await runCompactContextHook({stdin});
+          if (message != null) {
+            const {emitHookOutput} = await import('../hook-output');
+            emitHookOutput({
+              event: message.event,
+              forClaude: message.forClaude,
+              ...(message.forJustin == null
+                ? {}
+                : {forJustin: message.forJustin}),
+            });
+          }
+          process.exit(0);
         },
       )
       .command(
@@ -2677,7 +2796,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'answer [threadId..]',
-        'Answer this thread’s open asks. Opens a local page where drafts autosave to disk and no key discards text; --classic walks them in the terminal instead. With componentConfig.thread.sessionBeads ON: walks the session’s open QUESTION beads in this terminal (text answers, Enter skips, d takes the default), or --ask <id> "<text>" answers one; add --relay to answer a question of any session in any repo at its source. Exit 0 recorded · 1 a write failed · 2 nothing recorded / usage.',
+        'Answer this thread’s open asks. Opens a local page where drafts autosave to disk and no key discards text; --classic walks them in the terminal instead. With componentConfig.thread.sessionBeads ON: walks the session’s open QUESTION beads in this terminal (text answers, Enter skips, d takes the default), or --ask <id> "<text>" answers one; add --relay to answer a question of any session in any repo at its source. Exit 0 recorded · 1 a write failed · 2 nothing recorded / usage · 3 (--relay only) br was stopped during the write, so it may or may not be recorded.',
         (yy) =>
           yy
             .epilogue(`${ANSWER_NARRATIVE}\n${SESSION_ANSWER_NARRATIVE}`)

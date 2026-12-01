@@ -6,13 +6,28 @@
  * focus the new tab, # of open requests vs total, etc. And we should print the
  * command to show the full status report if needed."
  *
- * FOUR FIELDS, one per line with a bold label (home-base terminal style),
- * and a fifth when the chain has a name (home-base-l2ejg.11):
+ * FIVE FIELDS, one per line with a bold label (home-base terminal style),
+ * and a sixth when the chain has a name (home-base-l2ejg.11):
  *   Chain         its name, `Moe`, which the next session keeps
  *   This session  its own number, `#7` (handoffNumberOf), never a guess
- *   New tab       the focus command, or the refusal or deferral and its reason
+ *   New tab       the focus command (exit 0); `Why` after a refusal or a
+ *                 deferral: the handoff was recorded, then refused or deferred
+ *   Block file    where the handoff block was saved, or why it was not
+ *                 (home-base-dfilh.5 H1)
  *   Requests      open of total, as the handoff block counted them
  *   Full report   `thread show <this session's bead>`
+ *
+ * ONLY A HANDOFF THAT OPENED A TAB IS HEADED "Handed off" (home-base-dfilh.6
+ * R1). Justin read "Handed off" after a refused handoff and looked for a new
+ * session that did not exist. A refusal or a deferral is headed "Handoff
+ * refused (or deferred): no new session started", and its This session line
+ * says this session is still the live one. No heading starts with 🛑: a reply
+ * that does is read as a pasted status block (transcript-actions.ts).
+ *
+ * THE BLOCK FILE IS NAMED HERE, AT THE END (home-base-dfilh.5): Claude Code
+ * cuts a failed command's output past about 10,000 characters and keeps its
+ * last 5,000, so the summary and the path it names always reach the session
+ * whole, and the session sends the file instead of pasting the block.
  *
  * ONE VIEW, TWO RENDERINGS, as Part 1 does (part-one.ts): markdown when the
  * output is not coloured (a pipe, which is how Claude runs the handoff and
@@ -44,10 +59,22 @@ import {handoffNumberText} from './session-name';
 /** What happened to the new tab. */
 export type HandoffSummaryTab =
   | {detail: string; kind: 'deferred'; reason: HandoffDeferralReason}
+  /** Exit 0 with the successor switch off: handed off, no tab (fix round F1). */
+  | {kind: 'noTab'}
   | {kind: 'opened'}
   | {detail: string; kind: 'refused'; reason: HandoffRefusalReason};
 
+/**
+ * Where the handoff block was saved (home-base-dfilh.5 H1). `failed` is said
+ * in the summary, never left out: a missing line would read as "no file".
+ */
+export type HandoffBlockFile =
+  | {kind: 'failed'; path: string; reason: string}
+  | {kind: 'saved'; path: string};
+
 export interface HandoffSummaryInput {
+  /** The saved block file, or why it could not be saved. */
+  blockFile: HandoffBlockFile;
   /**
    * The chain's name (home-base-l2ejg.11), `Moe` or `Moe II`. Absent or
    * null: no name (the knob is off, or the session has none), and no line.
@@ -62,8 +89,32 @@ export interface HandoffSummaryInput {
   tab: HandoffSummaryTab;
 }
 
-/** The summary's heading, in both renderings. */
+/** The summary's heading when the next session's tab opened (exit 0). */
 export const HANDOFF_SUMMARY_TITLE = 'Handed off';
+
+/** Exit 0 with the successor switch off: no tab opens (fix round F1). */
+export const HANDOFF_NO_TAB_TITLE = 'Handed off, no new tab';
+
+/** The heading after a refusal (exit 3): no new session started (dfilh.6 R1). */
+export const HANDOFF_REFUSED_TITLE = 'Handoff refused: no new session started';
+
+/** The heading after a deferral (exit 4): the same, and it can be retried. */
+export const HANDOFF_DEFERRED_TITLE =
+  'Handoff deferred: no new session started';
+
+/** The heading and its emoji, by what happened to the new tab. */
+function headingOf(tab: HandoffSummaryTab): {emoji: string; title: string} {
+  switch (tab.kind) {
+    case 'opened':
+      return {emoji: '🤝', title: HANDOFF_SUMMARY_TITLE};
+    case 'noTab':
+      return {emoji: '🤝', title: HANDOFF_NO_TAB_TITLE};
+    case 'refused':
+      return {emoji: '⛔', title: HANDOFF_REFUSED_TITLE};
+    case 'deferred':
+      return {emoji: '⏳', title: HANDOFF_DEFERRED_TITLE};
+  }
+}
 
 /** `cd <checkout> && <command>`, or the bare command without a checkout. */
 function inCheckout(checkout: null | string, command: string): string {
@@ -124,6 +175,35 @@ interface SummaryField {
   text: string;
 }
 
+/** The Block file line (home-base-dfilh.5 H1): the path, or why it is missing. */
+function blockFileField(blockFile: HandoffBlockFile): SummaryField {
+  return blockFile.kind === 'saved'
+    ? {code: blockFile.path, label: 'Block file', text: ''}
+    : {
+        code: null,
+        label: 'Block file',
+        text: `⚠️ NOT saved to ${blockFile.path}: ${blockFile.reason}`,
+      };
+}
+
+/**
+ * This session's line (home-base-dfilh.6 R1): after a refusal or a deferral
+ * it says this session is still the live one, and what can happen next.
+ */
+function thisSessionText(input: HandoffSummaryInput): string {
+  const own = ownText(input.own);
+  switch (input.tab.kind) {
+    case 'opened':
+      return own;
+    case 'noTab':
+      return `${own}. No new session was started: the next one starts from the block file.`;
+    case 'refused':
+      return `${own}, still the live one: no other session continues it. It can keep working here, or the next session can be started from the block file.`;
+    case 'deferred':
+      return `${own}, still the live one: no other session continues it. Try the handoff again later, keep working here, or start the next session from the block file.`;
+  }
+}
+
 function summaryFields(input: HandoffSummaryInput): SummaryField[] {
   const next = successorNumber(input.own);
   const tab: SummaryField =
@@ -133,17 +213,23 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
           label: 'New tab',
           text: `${next} opened. Focus it:`,
         }
-      : input.tab.kind === 'refused'
+      : input.tab.kind === 'noTab'
         ? {
             code: null,
             label: 'New tab',
-            text: `none opened: the handoff was refused (${input.tab.reason}): ${input.tab.detail}`,
+            text: 'none: componentConfig.thread.handoff.successor is off, so this command opens no tab.',
           }
-        : {
-            code: null,
-            label: 'New tab',
-            text: `none opened: the handoff was deferred (${input.tab.reason}): ${input.tab.detail}`,
-          };
+        : input.tab.kind === 'refused'
+          ? {
+              code: null,
+              label: 'Why',
+              text: `the handoff was recorded, then refused (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
+            }
+          : {
+              code: null,
+              label: 'Why',
+              text: `the handoff was recorded, then deferred (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
+            };
   const chain = input.chain ?? null;
   return [
     ...(chain == null || chain === ''
@@ -155,8 +241,9 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
             text: `${chain} (the next session keeps the name)`,
           },
         ]),
-    {code: null, label: 'This session', text: ownText(input.own)},
+    {code: null, label: 'This session', text: thisSessionText(input)},
     tab,
+    blockFileField(input.blockFile),
     {code: null, label: 'Requests', text: requestsText(input.requests)},
     {
       code: handoffReportCommand(input.sessionBeadId, input.checkout),
@@ -172,9 +259,10 @@ export function handoffSummary(
   style: OutputStyle,
 ): string {
   const fields = summaryFields(input);
+  const heading = headingOf(input.tab);
   if (!style.color) {
     return [
-      `🤝 **${HANDOFF_SUMMARY_TITLE}**`,
+      `${heading.emoji} **${heading.title}**`,
       '',
       ...fields.map((field) => {
         const code = field.code == null ? '' : `\`${field.code}\``;
@@ -184,7 +272,7 @@ export function handoffSummary(
     ].join('\n');
   }
   return [
-    sectionHeader(HANDOFF_SUMMARY_TITLE, {color: true, emoji: '🤝'}),
+    sectionHeader(heading.title, {color: true, emoji: heading.emoji}),
     '',
     fieldLines(
       fields.map((field) => ({

@@ -55,6 +55,7 @@ import {appendSessionSighting} from '../src/thread/session-index';
 import {
   composeSessionContext,
   handedOffNotice,
+  handedOffWarning,
   sessionContextLine,
 } from '../src/thread/session-line';
 import {
@@ -1786,6 +1787,62 @@ describe('the prompt-time line says when the session was handed off (home-base-5
     expect(lead).toStartWith(
       '⚠️ HANDED OFF: session t-successor continues this one',
     );
+    expect(line).toStartWith(`[thread] session ${w.sessionBead} `);
+  });
+});
+
+describe('home-base-dfilh.6 R2: after a refused or deferred handoff, the prompt-time line says no other session exists', () => {
+  test('handedOffNotice: refused and deferred read as noSuccessor; a started successor or a link still wins', () => {
+    expect(handedOffNotice(['handed-off', 'handoff-refused'])).toEqual({
+      kind: 'noSuccessor',
+      why: 'refused',
+    });
+    expect(handedOffNotice(['handed-off', 'handoff-deferred'])).toEqual({
+      kind: 'noSuccessor',
+      why: 'deferred',
+    });
+    // A later run that opened a tab: a successor may yet link.
+    expect(
+      handedOffNotice(['handed-off', 'handoff-refused', 'successor-started']),
+    ).toEqual({kind: 'awaiting'});
+    expect(
+      handedOffNotice(['handed-off', 'handoff-refused', 'continued-by:t-9']),
+    ).toEqual({kind: 'continued', successors: ['t-9']});
+    // A subagent's refused call alone hands nothing off: no notice.
+    expect(handedOffNotice(['session', 'handoff-refused'])).toBeNull();
+  });
+
+  test('the refused warning says no new session started and this one is live, and never suggests another', () => {
+    const refused = handedOffWarning({kind: 'noSuccessor', why: 'refused'});
+    expect(refused).toStartWith('⚠️ HANDOFF REFUSED: ');
+    expect(refused).toContain('no new session started');
+    expect(refused).toContain('this session is still the live one');
+    expect(refused).not.toContain('HANDED OFF');
+    expect(refused).not.toContain('no successor has linked yet');
+    expect(refused).not.toContain('here or there');
+    expect(refused).not.toContain('the other session');
+    const deferred = handedOffWarning({kind: 'noSuccessor', why: 'deferred'});
+    expect(deferred).toStartWith('⚠️ HANDOFF DEFERRED: ');
+    expect(deferred).toContain('this session is still the live one');
+    expect(deferred).not.toContain('here or there');
+  });
+
+  test('end to end from the files: a refused handoff opens the context with the refused warning', () => {
+    const w = world();
+    const labelled = runBr(w.repo, [
+      'update',
+      w.sessionBead,
+      '--add-label',
+      'handed-off',
+      '--add-label',
+      'handoff-refused',
+    ]);
+    if (!labelled.ok) throw new Error(labelled.reason ?? 'br update failed');
+    const context =
+      sessionContextLine({cwd: w.repo, env: w.env, sessionId: SESSION}) ?? '';
+    const [lead, line] = context.split('\n');
+    expect(lead).toStartWith('⚠️ HANDOFF REFUSED: ');
+    expect(lead).not.toContain('no successor has linked yet');
     expect(line).toStartWith(`[thread] session ${w.sessionBead} `);
   });
 });

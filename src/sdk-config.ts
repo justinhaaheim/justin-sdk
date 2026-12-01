@@ -445,6 +445,12 @@ const componentConfigSchema = z
               .describe(
                 'home-base-npbse.1.2. DEFAULT FALSE: a successor picks up its handoff only when its model runs `thread request --continues`. True: `thread handoff` types JUSTIN_SDK_CONTINUES=<predecessor bead> before `claude`, the capture hook links the session and carries every open request and question over at every prompt and turn end until that holds, the kickoff tells the successor to check rather than run the command, the [thread] line and `thread status` say "handoff pickup not done" until it holds, and the inbox says "handed off, not picked up" 10 minutes after a handoff that nobody picked up.',
               ),
+            compact: z
+              .boolean()
+              .optional()
+              .describe(
+                'COMPACTION FOR MAYOR SESSIONS (home-base-13h2s.7, built 2026-11-30). DEFAULT FALSE: nothing changes. True, in a session whose bead carries `session-role:mayor`: the wind-down notice names `thread compact` instead of the handoff; `thread compact --note "<line>"` files a P0 question asking Justin to type /compact in that tab, notes it on the session bead and prints the summary guidance and the handoff block; install writes a PreCompact hook (`thread compact-guidance --hook`) that gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions; after the compaction, session-start tells the session it continued by compaction and to run `thread compact --done`. Every other session behaves as off. `thread handoff` is unchanged either way. Nothing here starts a compaction.',
+              ),
             maxLiveSessions: z
               .number()
               .int()

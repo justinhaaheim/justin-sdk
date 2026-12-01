@@ -34,7 +34,10 @@
  *
  * THE WRITE is `brClose` on that database, which runs through callBr: br runs
  * with its working directory at that checkout, so mise picks the br THAT repo
- * pins, and a database on a schema newer than that br writes is refused.
+ * pins, and a database on a schema newer than that br writes is refused. A
+ * close that fails is `failed` ("NOT recorded") only when br exited on its own
+ * or never ran; a br stopped first (deadline, signal, output limit) may have
+ * written, so that relay is `unknown` (home-base-1cyif C2).
  *
  * A DRY RUN (`dryRun`, home-base-qx61b.1) runs every step above, the fresh
  * read last, with every refusal unchanged, and then returns `wouldRelay` in
@@ -55,6 +58,7 @@ import {dirname} from 'path';
 
 import {
   brClose,
+  brFailureMayHaveWritten,
   brShow,
   describeBrFailed,
   resolveRecordedBeadsDb,
@@ -124,8 +128,20 @@ export type RelayOutcome =
   | (RelayWrite & {kind: 'relayed'})
   /** A dry run: everything checked, nothing written (home-base-qx61b.1). */
   | (RelayWrite & {kind: 'wouldRelay'})
+  /** The close failed and br wrote nothing: it exited on its own, or never ran. */
   | {kind: 'failed'; known: RelayKnown; reason: string}
-  | {kind: 'refused'; known: RelayKnown; reason: string};
+  | {kind: 'refused'; known: RelayKnown; reason: string}
+  /**
+   * The close was stopped before br exited on its own (home-base-1cyif C2):
+   * killed at its deadline, killed by a signal, or stopped at the output
+   * limit. br may already have written, so it may or may not be recorded;
+   * never reported as not recorded.
+   */
+  | {kind: 'unknown'; known: RelayKnown; reason: string};
+
+/** The last words of an `unknown` relay (home-base-1cyif C2). */
+export const RELAY_UNKNOWN_ADVICE =
+  'Read the question at its source before answering it again.';
 
 const SID_PREFIX = 'sid:';
 
@@ -485,6 +501,18 @@ export function relayAnswer(input: {
   // the write, so brClose and everything it does are never reached.
   if (input.dryRun === true) return {...write, kind: 'wouldRelay'};
   const closed = brClose(target, id, reason);
+  if (closed.kind === 'failed' && brFailureMayHaveWritten(closed)) {
+    // home-base-1cyif C2: br was stopped before it exited on its own, and may
+    // have written first. Critical rule 7: never "NOT recorded" here.
+    return {
+      kind: 'unknown',
+      known: {...known},
+      reason: [
+        `${id} may or may not be recorded in ${candidate.repo} (${candidate.db}): ${closed.reason}. ${RELAY_UNKNOWN_ADVICE}`,
+        ...closed.detail,
+      ].join('\n  '),
+    };
+  }
   if (closed.kind === 'failed') {
     return {
       kind: 'failed',

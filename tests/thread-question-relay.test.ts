@@ -43,7 +43,7 @@ import {
 import {ensureSessionBead} from '../src/thread/session-bead';
 import {captureWriteStdout} from './capture-stdout';
 import {initRepo} from './git-fixtures';
-import {needBr} from './pinned-br';
+import {needBr, PINNED_BR} from './pinned-br';
 import {createSandbox, type Sandbox} from './sandbox';
 
 const HOME_SESSION = '9e000001-aaaa-4bbb-8ccc-0123456789ab';
@@ -1137,6 +1137,189 @@ describe('thread answer --relay --json prints one JSON object (home-base-qx61b.1
           written: false,
         });
       }
+      expect(snapshot(w.other.repo, theirs.id)).toEqual(before);
+    },
+    SLOW,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// home-base-1cyif: a close br did not finish on its own
+// ---------------------------------------------------------------------------
+
+/**
+ * `world` with a `br` first on the home session's PATH that runs the real br
+ * for every call, except a `close`: `kill` runs the real close and then kills
+ * itself with SIGKILL, `flood` runs it and then prints past br's 16 MB output
+ * limit. Both write first, so the question IS closed at its source: exactly
+ * the case the old words called "NOT recorded". `killSync` kills the `br sync
+ * --status` that `brClose` runs before the close, so the close never starts.
+ */
+function worldWithStoppedClose(mode: 'flood' | 'kill' | 'killSync'): World {
+  const w = world();
+  const real =
+    PINNED_BR.kind === 'pinned' ? PINNED_BR.path : (Bun.which('br') ?? 'br');
+  const dir = join(w.sb.path, 'stopping-br');
+  mkdirSync(dir, {recursive: true});
+  const after =
+    mode === 'kill' ? 'kill -9 $$' : 'head -c 17000000 /dev/zero; exit 0';
+  const onArg =
+    mode === 'killSync'
+      ? ['  if [ "$arg" = sync ]; then', '    kill -9 $$', '  fi']
+      : [
+          '  if [ "$arg" = close ]; then',
+          `    "${real}" "$@" >/dev/null 2>&1`,
+          `    ${after}`,
+          '  fi',
+        ];
+  writeFileSync(
+    join(dir, 'br'),
+    [
+      '#!/bin/sh',
+      'for arg in "$@"; do',
+      ...onArg,
+      'done',
+      `exec "${real}" "$@"`,
+      '',
+    ].join('\n'),
+  );
+  chmodSync(join(dir, 'br'), 0o755);
+  return {
+    ...w,
+    home: {
+      ...w.home,
+      env: {...w.home.env, PATH: `${dir}:${process.env.PATH ?? ''}`},
+    },
+  };
+}
+
+// NEGATIVE CONTROLS, run 2026-12-01 (each restored after):
+// NC5: the relay's `unknown` branch disabled failed both stopped tests on
+//   `expect(outcome.kind).toBe('mayBeRecorded')` (received "failed").
+// NC6: `brFailureMayHaveWritten` true for `exited` failed the own-exit test
+//   on `toBe('failed')` (received "mayBeRecorded").
+// NC7: `brClose` returning the check's own failure (no `notStarted`) failed
+//   the killed-check test on `toBe('failed')` (received "mayBeRecorded").
+describe('thread answer --relay when br did not finish the close on its own (home-base-1cyif)', () => {
+  for (const [mode, how] of [
+    ['kill', 'br was killed (SIGKILL)'],
+    ['flood', 'br was stopped at the output limit of 16 MB'],
+  ] as const) {
+    test(
+      `br ${mode === 'kill' ? 'killed by a signal' : 'stopped at the output limit'} after writing: may or may not be recorded, never NOT recorded; exit 3; --json written null`,
+      async () => {
+        const w = worldWithStoppedClose(mode);
+        const theirs = await ask(w.other, '1', 'Drop the nightly sync?');
+
+        const outcome = await answer(w, theirs.id, 'yes, drop it');
+        expect(outcome.kind).toBe('mayBeRecorded');
+        const reason = 'reason' in outcome ? String(outcome.reason) : '';
+        expect(reason).toStartWith(
+          `${theirs.id} may or may not be recorded in other-repo (${sourceDb(w.other)}): ${how}`,
+        );
+        expect(reason).toContain(
+          'Read the question at its source before answering it again.',
+        );
+        expect(reason).not.toContain('NOT recorded');
+        // br did write before it was stopped: the old words were wrong.
+        expect(statusOf(w.other.repo, theirs.id)).toBe('closed');
+        expect(closeReasonOf(w.other.repo, theirs.id)).toBe(
+          'answer: yes, drop it',
+        );
+
+        const printed = describeSessionAnswerOutcome(outcome);
+        expect(printed.exitCode).toBe(3);
+        expect(printed.lines).toEqual([`thread answer: ${reason}`]);
+
+        // Open again, so --json has the same close to attempt.
+        expect(runBr(w.other.repo, ['reopen', theirs.id]).ok).toBe(true);
+        const run = await runAnswer(w, theirs.id, 'yes, drop it', {
+          json: true,
+          relay: true,
+        });
+        expect(run.exitCode).toBe(3);
+        expect(run.stdout).toHaveLength(1);
+        const json = JSON.parse(run.stdout.join('\n')) as Record<
+          string,
+          unknown
+        >;
+        expect(Object.keys(json).sort()).toEqual([
+          'closeReason',
+          'database',
+          'questionBead',
+          'reason',
+          'refused',
+          'repo',
+          'sessionBead',
+          'shownId',
+          'title',
+          'written',
+        ]);
+        expect(json).toMatchObject({
+          closeReason: 'answer: yes, drop it',
+          database: sourceDb(w.other),
+          questionBead: theirs.id,
+          refused: false,
+          repo: 'other-repo',
+          written: null,
+        });
+        expect(String(json.reason)).toContain('may or may not be recorded');
+      },
+      SLOW,
+    );
+  }
+
+  test(
+    'br killed in the check before the close: the close never started, so NOT recorded, exit 1; nothing written',
+    async () => {
+      const w = worldWithStoppedClose('killSync');
+      const theirs = await ask(w.other, '1', 'Drop the nightly sync?');
+      const before = snapshot(w.other.repo, theirs.id);
+
+      const outcome = await answer(w, theirs.id, 'yes, drop it');
+      expect(outcome.kind).toBe('failed');
+      expect(reasonOf(outcome)).toStartWith(
+        `${theirs.id} was NOT recorded in other-repo (${sourceDb(w.other)}): `,
+      );
+      expect(reasonOf(outcome)).toContain('br was killed (SIGKILL)');
+      expect(describeSessionAnswerOutcome(outcome).exitCode).toBe(1);
+      expect(snapshot(w.other.repo, theirs.id)).toEqual(before);
+    },
+    SLOW,
+  );
+
+  test(
+    'br exiting non-zero on its own (a question with an open child): still NOT recorded, exit 1, --json written false; nothing written',
+    async () => {
+      const w = world();
+      const theirs = await ask(w.other, '1', 'Drop the nightly sync?');
+      const child = runBr(w.other.repo, [
+        'create',
+        '--title=A child that keeps the question open',
+        '--type=task',
+        `--parent=${theirs.id}`,
+        '--silent',
+      ]);
+      expect(child.ok).toBe(true);
+      const before = snapshot(w.other.repo, theirs.id);
+
+      const outcome = await answer(w, theirs.id, 'yes, drop it');
+      expect(outcome.kind).toBe('failed');
+      expect(reasonOf(outcome)).toStartWith(
+        `${theirs.id} was NOT recorded in other-repo (${sourceDb(w.other)}): br exited 3`,
+      );
+      expect(reasonOf(outcome)).not.toContain('may or may not');
+      expect(describeSessionAnswerOutcome(outcome).exitCode).toBe(1);
+
+      const run = await runAnswer(w, theirs.id, 'yes, drop it', {
+        json: true,
+        relay: true,
+      });
+      expect(run.exitCode).toBe(1);
+      expect(JSON.parse(run.stdout.join('\n'))).toMatchObject({
+        refused: true,
+        written: false,
+      });
       expect(snapshot(w.other.repo, theirs.id)).toEqual(before);
     },
     SLOW,

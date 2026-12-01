@@ -32,7 +32,9 @@
  * rule 3.2). The web answer page is not retargeted in this push (D5).
  *
  * Exit: 0 ran (answered, skipped, or nothing open) · 1 a write or a read
- * failed, or the session/question could not be found · 2 usage.
+ * failed, or the session/question could not be found · 2 usage · 3 (`--relay`
+ * only) br was stopped during the write, so it may or may not be recorded
+ * (home-base-1cyif C3).
  */
 
 import type {BrIssue} from '../beads/br';
@@ -122,6 +124,13 @@ export interface SessionAnswerOptions {
   text: string | null;
 }
 
+/**
+ * The exit of a relay whose write may or may not be recorded
+ * (home-base-1cyif C3): br was stopped during the close. No other outcome of
+ * `thread answer` exits 3.
+ */
+export const RELAY_MAY_BE_RECORDED_EXIT = 3;
+
 /** The close reason an answer is stored as. */
 export function answerReason(text: string): string {
   return `${ANSWER_PREFIX}${text}`;
@@ -160,7 +169,10 @@ export interface RelayJson {
   database: null | string;
   /** The question bead's id. */
   questionBead: null | string;
-  /** Why it was refused, the same text the line form prints after `thread answer: `; null when not refused. */
+  /**
+   * Why it was refused, or why it may or may not be recorded: the same text
+   * the line form prints after `thread answer: `. null when neither.
+   */
   reason: null | string;
   /** True when nothing was written because the relay stopped, or its write failed. */
   refused: boolean;
@@ -170,8 +182,12 @@ export interface RelayJson {
   /** Its `Q<n>`, or null when it has none. */
   shownId: null | string;
   title: null | string;
-  /** True only when the close was written. */
-  written: boolean;
+  /**
+   * True only when the close was written; false when nothing was. null when
+   * br was stopped during the close (home-base-1cyif C3), so it may or may
+   * not be recorded: `refused` is then false and `reason` says so.
+   */
+  written: boolean | null;
 }
 
 /** A refusal's object: what is known so far, the rest null. */
@@ -421,6 +437,8 @@ export type SessionAnswerOutcome =
     }
   | {kind: 'disabled'; reason: string}
   | {kind: 'failed'; reason: string}
+  /** A relay whose close br was stopped during (home-base-1cyif C3). */
+  | {kind: 'mayBeRecorded'; reason: string}
   | {kind: 'nothingOpen'; problems: string[]; session: string}
   | {kind: 'usage'; message: string}
   | {kind: 'walked'; problems: string[]; result: WalkResult};
@@ -615,6 +633,9 @@ async function runRelay(options: SessionAnswerOptions): Promise<RelayRun> {
 function sessionOutcomeOfRelay(run: RelayRun): SessionAnswerOutcome {
   if (run.kind !== 'ran') return run;
   const {outcome} = run;
+  if (outcome.kind === 'unknown') {
+    return {kind: 'mayBeRecorded', reason: outcome.reason};
+  }
   return outcome.kind === 'relayed' || outcome.kind === 'wouldRelay'
     ? outcome
     : {kind: 'failed', reason: outcome.reason};
@@ -635,6 +656,14 @@ function relayJsonOf(run: RelayRun, text: null | string): RelayJson {
       reason: outcome.reason,
       text,
     });
+  }
+  if (outcome.kind === 'unknown') {
+    // home-base-1cyif C3: not refused, and not known to be written.
+    return {
+      ...relayRefusalJson({known: outcome.known, reason: outcome.reason, text}),
+      refused: false,
+      written: null,
+    };
   }
   return {
     closeReason: outcome.reason,
@@ -811,7 +840,7 @@ export async function answerSessionQuestions(
 }
 
 export function describeSessionAnswerOutcome(outcome: SessionAnswerOutcome): {
-  exitCode: 0 | 1 | 2;
+  exitCode: 0 | 1 | 2 | 3;
   lines: string[];
 } {
   switch (outcome.kind) {
@@ -849,6 +878,11 @@ export function describeSessionAnswerOutcome(outcome: SessionAnswerOutcome): {
     }
     case 'usage':
       return {exitCode: 2, lines: [`thread answer: ${outcome.message}`]};
+    case 'mayBeRecorded':
+      return {
+        exitCode: RELAY_MAY_BE_RECORDED_EXIT,
+        lines: [`thread answer: ${outcome.reason}`],
+      };
     case 'disabled':
     case 'failed':
       return {exitCode: 1, lines: [`thread answer: ${outcome.reason}`]};
@@ -861,7 +895,7 @@ export function describeSessionAnswerOutcome(outcome: SessionAnswerOutcome): {
  */
 export async function answerRelayJson(
   options: SessionAnswerOptions,
-): Promise<{exitCode: 0 | 1 | 2; json: RelayJson}> {
+): Promise<{exitCode: 0 | 1 | 2 | 3; json: RelayJson}> {
   const run = await runRelay(options);
   return {
     exitCode: describeSessionAnswerOutcome(sessionOutcomeOfRelay(run)).exitCode,
@@ -882,7 +916,10 @@ export async function runSessionAnswer(
   const {exitCode, lines} = describeSessionAnswerOutcome(
     await answerSessionQuestions(options),
   );
-  const write = exitCode === 1 ? console.error : console.log;
+  const write =
+    exitCode === 1 || exitCode === RELAY_MAY_BE_RECORDED_EXIT
+      ? console.error
+      : console.log;
   for (const line of lines) write(line);
   return exitCode;
 }

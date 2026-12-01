@@ -1,0 +1,173 @@
+/**
+ * `thread compact` and `thread compact --done` with the REAL CompactDeps
+ * against a real br in a $TMPDIR workspace (home-base-13h2s.7.2 F2), the way
+ * tests/thread-handoff.test.ts drives `thread handoff`. Each real write is
+ * exercised once: fileAsk (a P0 `--do` question), brUpdate (the bead's notes),
+ * handoffBlock (the block) and answerSessionQuestions (the answer).
+ *
+ * NEGATIVE CONTROL (run by hand, recorded on home-base-13h2s.7.2): file the
+ * question as an ordinary one (`do: false` in realCompactDeps.fileQuestion) and
+ * "prepare files a P0 --do question" fails on the question's `Form: do`.
+ */
+
+import type {Sandbox} from './sandbox';
+
+import {afterEach, describe, expect, test} from 'bun:test';
+import {mkdirSync, writeFileSync} from 'fs';
+import {join} from 'path';
+
+import {brList, brShow, brUpdate, runBr} from '../src/beads/br';
+import {
+  COMPACT_ANSWER,
+  COMPACT_QUESTION,
+  preparedStatePath,
+  readPreparedState,
+  runThreadCompact,
+} from '../src/thread/compact';
+import {ensureSessionBead, MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
+import {initRepo} from './git-fixtures';
+import {needBr} from './pinned-br';
+import {createSandbox} from './sandbox';
+
+const SID = '0c0c0c0c-1111-4222-8333-000000000077';
+const NOW = new Date('2030-01-01T12:00:00.000Z');
+
+const sandboxes: Sandbox[] = [];
+afterEach(() => {
+  for (const sb of sandboxes.splice(0)) sb.cleanup();
+});
+
+interface World {
+  bead: string;
+  env: Record<string, string | undefined>;
+  repo: string;
+  transcripts: string;
+}
+
+function world(): World {
+  needBr();
+  const sb = createSandbox();
+  sandboxes.push(sb);
+  const xdg = join(sb.path, 'xdg');
+  mkdirSync(join(xdg, 'justin-sdk'), {recursive: true});
+  writeFileSync(
+    join(xdg, 'justin-sdk', 'config.json'),
+    JSON.stringify({
+      componentConfig: {
+        thread: {
+          enabled: true,
+          handoff: {compact: true},
+          sessionBeads: true,
+        },
+      },
+    }),
+  );
+  const transcripts = join(sb.path, 'projects');
+  const env: Record<string, string | undefined> = {
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CLAUDE_CODE_SESSION_ID: SID,
+    // This session's own launch variables must not leak in (CLAUDE.md Gotchas).
+    JUSTIN_SDK_CHAIN_NAME_RESERVATION: '',
+    JUSTIN_SDK_COMPACT_TRIAL: '',
+    JUSTIN_SDK_COMPACT_TRIAL_OF: '',
+    JUSTIN_SDK_CONTINUES: '',
+    JUSTIN_SDK_HEALTH_NOTICES: 'off',
+    JUSTIN_SDK_SPAWNED_BY_SESSION: '',
+    JUSTIN_THREADS_STATE_DIR: join(sb.path, 'state'),
+    JUSTIN_THREADS_TRANSCRIPTS_ROOT: transcripts,
+    XDG_CONFIG_HOME: xdg,
+  };
+  const repo = initRepo(sb, 'compact-repo', {'README.md': '# c\n'});
+  const init = runBr(repo, ['init', '--prefix', 't', '-q']);
+  if (!init.ok) throw new Error(`br init failed: ${init.reason ?? '?'}`);
+  const filed = ensureSessionBead({
+    cwd: repo,
+    env,
+    firstPrompt: {at: '2030-01-01T09:00:00.000Z', text: 'run the chain'},
+    now: new Date('2030-01-01T09:00:00.000Z'),
+    sessionId: SID,
+  });
+  if (filed.kind !== 'created') throw new Error(filed.detail);
+  const labelled = brUpdate({cwd: repo}, filed.beadId, {
+    addLabels: [MAYOR_ROLE_LABEL],
+  });
+  if (labelled.kind === 'failed') throw new Error('could not label the bead');
+  return {bead: filed.beadId, env, repo, transcripts};
+}
+
+function shown(w: World, id: string) {
+  const read = brShow({cwd: w.repo}, id);
+  if (read.kind !== 'ok') throw new Error(`br show ${id}: ${read.kind}`);
+  return read.issue;
+}
+
+describe('thread compact with the real CompactDeps and a real br (F2)', () => {
+  test('prepare files a P0 --do question, notes the bead, saves the state, prints the block; --done answers it and notes #1', async () => {
+    const w = world();
+
+    const prepared = await runThreadCompact({
+      cwd: w.repo,
+      done: false,
+      env: w.env,
+      note: 'resume the sweep at repo 4',
+      now: NOW,
+      sessionId: SID,
+    });
+    expect(prepared.stderr).toBe('');
+    expect(prepared.exitCode).toBe(0);
+
+    // fileAsk: one open question, P0, a --do, with the question's text.
+    const state = readPreparedState(preparedStatePath(w.env, SID));
+    if (state.kind !== 'read') throw new Error(`state: ${state.kind}`);
+    const askId = state.state.askId ?? '';
+    const ask = shown(w, askId);
+    expect(ask.title).toContain(COMPACT_QUESTION);
+    expect(ask.priority).toBe(0);
+    // ask-format writes the form into the description: `Form: do`.
+    expect(ask.description ?? '').toMatch(/^Form: do$/m);
+    expect(ask.status).not.toBe('closed');
+
+    // brUpdate: the dated note on the session bead.
+    expect(shown(w, w.bead).notes ?? '').toMatch(
+      /compaction prepared — resume the sweep at repo 4$/,
+    );
+    // handoffBlock: the real block, with the note.
+    expect(prepared.stdout).toContain('🤝 **HANDOFF**');
+    expect(prepared.stdout).toContain('resume the sweep at repo 4');
+
+    // The compaction itself: a transcript where findTranscript looks.
+    const projectDir = join(w.transcripts, '-fixture');
+    mkdirSync(projectDir, {recursive: true});
+    writeFileSync(
+      join(projectDir, `${SID}.jsonl`),
+      `${JSON.stringify({
+        compactMetadata: {trigger: 'manual'},
+        subtype: 'compact_boundary',
+        timestamp: '2030-01-01T12:05:00Z',
+        type: 'system',
+      })}\n`,
+    );
+
+    const done = await runThreadCompact({
+      cwd: w.repo,
+      done: true,
+      env: w.env,
+      note: null,
+      now: NOW,
+      sessionId: SID,
+    });
+    expect(done.stderr).toBe('');
+    expect(done.exitCode).toBe(0);
+    expect(done.stdout).toContain(`with "${COMPACT_ANSWER}"`);
+    expect(done.stdout).toContain('🤝 **HANDOFF**');
+
+    // answerSessionQuestions: the question no longer waits for an answer.
+    const open = brList({cwd: w.repo}, {all: false, labels: []});
+    if (open.kind === 'failed') throw new Error('br list failed');
+    expect(open.issues.map((issue) => issue.id)).not.toContain(askId);
+    expect(shown(w, w.bead).notes ?? '').toMatch(
+      /continued by compaction #1 \(manual\)$/,
+    );
+    expect(readPreparedState(preparedStatePath(w.env, SID)).kind).toBe('none');
+  }, 60_000);
+});

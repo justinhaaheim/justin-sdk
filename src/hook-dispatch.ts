@@ -93,9 +93,44 @@ type Env = Record<string, string | undefined>;
  * costs 25 s per call, never a stuck session.
  */
 export function handlerTimeoutMs(event: DispatchedEvent): number {
-  return event === 'UserPromptSubmit' || event === 'PreToolUse'
+  // PreCompact (home-base-13h2s.7) holds the compaction until it answers.
+  return event === 'UserPromptSubmit' ||
+    event === 'PreToolUse' ||
+    event === 'PreCompact'
     ? 25_000
     : 120_000;
+}
+
+/**
+ * PreCompact's merge (home-base-13h2s.7 D4). Its handlers print PLAIN text,
+ * which Claude Code uses as the compaction summary's instructions, so the
+ * stdout of each handler that exited 0 is joined as text. A handler that did
+ * not start, timed out or exited non-zero (2 included) contributes nothing
+ * and is named on stderr. ALWAYS exit 0: exit 2 would block the compaction.
+ */
+export function mergePreCompactOutputs(
+  runs: readonly HandlerRunResult[],
+): MergedHookOutput {
+  const texts: string[] = [];
+  const failures: string[] = [];
+  for (const run of runs) {
+    if (run.spawnError != null) {
+      failures.push(`${run.id} did not start (${run.spawnError})`);
+    } else if (run.timedOut) {
+      failures.push(`${run.id} was stopped after ${run.timeoutMs / 1000} s`);
+    } else if (run.exitCode !== 0) {
+      failures.push(`${run.id} exited ${run.exitCode ?? 'unknown'}`);
+    } else if (run.stdout.trim() !== '') {
+      texts.push(run.stdout.trim());
+    }
+  }
+  return {
+    exitCode: 0,
+    stderr: failures
+      .map((failure) => `justin-sdk hook PreCompact: ${failure}\n`)
+      .join(''),
+    stdout: texts.length === 0 ? '' : `${texts.join('\n\n')}\n`,
+  };
 }
 
 /** The argv that runs one SDK command in a child: this bun, this SDK's cli.ts. */
@@ -335,6 +370,15 @@ export async function runHookDispatch(args: {
     stdin: args.stdin,
   });
   if (!plan.ok) {
+    // PreCompact's stdout would be the summary's instructions: the notice goes
+    // to stderr there, and the compaction proceeds untouched.
+    if (args.event === 'PreCompact') {
+      return {
+        exitCode: 0,
+        stderr: `justin-sdk hook PreCompact: no handlers ran — ${plan.reason}\n`,
+        stdout: '',
+      };
+    }
     return noticeOutput(
       args.event,
       `⚠️ justin-sdk hook ${args.event}: no handlers ran — ${plan.reason}`,
@@ -356,7 +400,9 @@ export async function runHookDispatch(args: {
       runHandler({command, cwd, env, handler, stdin: args.stdin, timeoutMs}),
     ),
   );
-  return mergeHandlerOutputs(args.event, runs);
+  return args.event === 'PreCompact'
+    ? mergePreCompactOutputs(runs)
+    : mergeHandlerOutputs(args.event, runs);
 }
 
 /** `--dry-run`: what this event would run here, as JSON, spawning nothing. */

@@ -246,6 +246,24 @@ export const THREAD_DRAFTS_HOOK_FINGERPRINT = sdkScript(
 export const THREAD_DRAFTS_HOOK_EVENTS = ['UserPromptSubmit', 'Stop'] as const;
 
 /**
+ * The compaction guidance (home-base-13h2s.7 D4): `thread compact-guidance
+ * --hook` on PreCompact, no matcher (manual and auto). Written as its own entry
+ * ONLY where componentConfig.thread.handoff.compact is on (hook-knobs.ts); with
+ * it off, install takes back the exact entry it wrote.
+ */
+const THREAD_COMPACT_GUIDANCE_SUBCOMMAND = 'thread compact-guidance';
+
+export const THREAD_COMPACT_GUIDANCE_HOOK_COMMAND = sdkRun(
+  `${THREAD_COMPACT_GUIDANCE_SUBCOMMAND} --hook`,
+);
+
+export const THREAD_COMPACT_GUIDANCE_HOOK_FINGERPRINT = sdkScript(
+  THREAD_COMPACT_GUIDANCE_SUBCOMMAND,
+);
+
+export const THREAD_COMPACT_GUIDANCE_HOOK_EVENT = 'PreCompact';
+
+/**
  * Register one hook command under one event in a settings object.
  *
  * Hooks are ADDITIVE in Claude Code — several may be registered for one event
@@ -354,6 +372,18 @@ export function addThreadDraftsHooks(
       subcommand: THREAD_DRAFTS_HOOK_SUBCOMMAND,
     }),
   );
+}
+
+/** Register `thread compact-guidance --hook` on PreCompact (home-base-13h2s.7). */
+export function addThreadCompactGuidanceHook(
+  settings: Record<string, unknown>,
+): boolean {
+  return addHook(settings, {
+    command: THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+    event: THREAD_COMPACT_GUIDANCE_HOOK_EVENT,
+    matcher: null,
+    subcommand: THREAD_COMPACT_GUIDANCE_SUBCOMMAND,
+  });
 }
 
 /**
@@ -499,6 +529,11 @@ export function stepThreadHooks(
   const draftsOn = byKnob.enabled.some(
     (h) => h.command === THREAD_DRAFTS_HOOK_COMMAND,
   );
+  // The compaction guidance waits on componentConfig.thread.handoff.compact
+  // (home-base-13h2s.7 D4).
+  const compactOn = byKnob.enabled.some(
+    (h) => h.command === THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+  );
 
   // hooks.dispatch on (home-base-rtsx1.2): the UserPromptSubmit, Stop and
   // PostToolUse [Bash] dispatcher entries run the thread handlers, and their
@@ -538,6 +573,7 @@ export function stepThreadHooks(
   const addedBrake = brakeOn && addThreadBrakeHook(settings);
   const addedFullReport = fullReportOn && addThreadFullReportHook(settings);
   const addedDrafts = draftsOn ? addThreadDraftsHooks(settings) : [];
+  const addedCompact = compactOn && addThreadCompactGuidanceHook(settings);
   const knobOff = removeKnobOffEntries(settings, 'thread-hooks-setup', byKnob);
   const cleared = removeDispatchEntriesForComponent(
     settings,
@@ -553,6 +589,7 @@ export function stepThreadHooks(
     addedBrake ||
     addedFullReport ||
     addedDrafts.length > 0 ||
+    addedCompact ||
     knobOff.length > 0 ||
     cleared.length > 0
   ) {
@@ -581,11 +618,17 @@ export function stepThreadHooks(
     !addedBrake &&
     !addedFullReport &&
     addedDrafts.length === 0 &&
+    !addedCompact &&
     knobOff.length === 0 &&
     cleared.length === 0
   ) {
     success('.claude/settings.json already has every thread hook');
     return true;
+  }
+  if (addedCompact) {
+    success(
+      `Updated .claude/settings.json (${THREAD_COMPACT_GUIDANCE_HOOK_EVENT} → thread compact-guidance --hook; componentConfig.thread.handoff.compact is on)`,
+    );
   }
   for (const event of addedDrafts) {
     success(

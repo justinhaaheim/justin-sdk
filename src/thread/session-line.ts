@@ -65,8 +65,11 @@ import {probeErrorMessage} from './paths';
 import {
   CONTINUED_BY_LABEL_PREFIX,
   HANDED_OFF_LABEL,
+  HANDOFF_DEFERRED_LABEL,
+  HANDOFF_REFUSED_LABEL,
   REQUEST_LABEL,
   sidLabel,
+  SUCCESSOR_STARTED_LABEL,
 } from './session-bead';
 import {
   corruptSightingsNote,
@@ -167,10 +170,24 @@ function oneLine(text: string): string {
  * by hand to continue it (2026-10-24: home-base-0y9i0 continued 2ignt, which
  * was then resumed and worked in for two weeks with nothing saying so).
  * `awaiting`: `thread handoff` ran here and no successor has linked yet.
+ * `noSuccessor` (home-base-dfilh.6 R2): `thread handoff` ran here and its
+ * gate refused or deferred it, so no new session started and this one is
+ * still the live one. Never worded as if a second session might exist: on
+ * 2026-12-01 the `awaiting` words, after a refusal, sent Justin looking for a
+ * session that was never opened.
+ *
+ * ORDER: `continued-by:` wins; then `successor-started` (a tab was opened, so
+ * a successor may yet link) is `awaiting`; then `handoff-refused`, then
+ * `handoff-deferred`. A passing run removes `handoff-deferred` (recordLaunch),
+ * and a refusal is final, so neither outlives a later launch.
+ * Known residual: a subagent's refused call (guard-refusal.ts) also labels
+ * `handoff-refused`; a session that then hands off with the successor knob
+ * off reads as refused. Both words are true there: no new session started.
  */
 export type HandedOffNotice =
   | {kind: 'awaiting'}
-  | {kind: 'continued'; successors: string[]};
+  | {kind: 'continued'; successors: string[]}
+  | {kind: 'noSuccessor'; why: 'deferred' | 'refused'};
 
 export function handedOffNotice(
   labels: readonly string[],
@@ -179,12 +196,22 @@ export function handedOffNotice(
     .filter((label) => label.startsWith(CONTINUED_BY_LABEL_PREFIX))
     .map((label) => label.slice(CONTINUED_BY_LABEL_PREFIX.length));
   if (successors.length > 0) return {kind: 'continued', successors};
-  if (labels.includes(HANDED_OFF_LABEL)) return {kind: 'awaiting'};
-  return null;
+  if (!labels.includes(HANDED_OFF_LABEL)) return null;
+  if (labels.includes(SUCCESSOR_STARTED_LABEL)) return {kind: 'awaiting'};
+  if (labels.includes(HANDOFF_REFUSED_LABEL)) {
+    return {kind: 'noSuccessor', why: 'refused'};
+  }
+  if (labels.includes(HANDOFF_DEFERRED_LABEL)) {
+    return {kind: 'noSuccessor', why: 'deferred'};
+  }
+  return {kind: 'awaiting'};
 }
 
 /** The warning line itself. Claude reads it; the hook mirrors it to Justin. */
 export function handedOffWarning(notice: HandedOffNotice): string {
+  if (notice.kind === 'noSuccessor') {
+    return `⚠️ HANDOFF ${notice.why.toUpperCase()}: this session ran thread handoff, the handoff was ${notice.why}, and no new session started. No other session continues this one: this session is still the live one. Before doing any work, tell Justin so, since he may think a new session took over.`;
+  }
   const before =
     'Before doing any work, tell Justin and ask whether to go on here or there: work done here does not reach the other session, and he may be talking to the wrong one.';
   if (notice.kind === 'awaiting') {

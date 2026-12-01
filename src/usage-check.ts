@@ -113,7 +113,7 @@ import {join, resolve} from 'path';
 // (tests/health-notices-cli.test.ts asserts it).
 import {PROJECT_CONFIG_FILENAME, xdgConfigHome} from './health-notices';
 import {emitHookOutput} from './hook-output';
-import {SDK_HANDOFF_CALL} from './sdk-invocation';
+import {SDK_HANDOFF_CALL, sdkRun} from './sdk-invocation';
 import {HANDOFF_DEFAULTS, THREAD_CONFIG_KEY} from './thread/defaults';
 import {readTextMemoized} from './thread/file-memo';
 import {HANDOFF_RULE_FILE, THREAD_RULES_DIR} from './thread-rules';
@@ -207,6 +207,13 @@ export const HANDOFF_RULE_PATH = `${THREAD_RULES_DIR}/${HANDOFF_RULE_FILE}`;
  * sandbox, and inside it the handoff cannot reach cmux (sdk-invocation.ts).
  */
 export const HANDOFF_WRAP_UP_DIRECTIVE = `${WRAP_UP_OPENING}. It is not a limit: finish the work in progress, then, at the next good stopping point, hand off as ${HANDOFF_RULE_PATH} describes: run \`${SDK_HANDOFF_CALL} --note "<one line the next session must know>"\` bare, from the repository root, with nothing before or after it.`;
+
+/**
+ * The wrap-up directive for a top-level MAYOR session where
+ * componentConfig.thread.handoff.compact is on (home-base-13h2s.7 D6): it
+ * continues in place by compaction instead of handing off.
+ */
+export const COMPACT_WRAP_UP_DIRECTIVE = `${WRAP_UP_OPENING}. It is not a limit: finish the work in progress, then, at the next good stopping point, prepare a compaction: run \`${sdkRun('thread compact --note "<one line the session must keep>"')}\`, then end your turn and tell Justin to type /compact in this tab.`;
 
 /**
  * The knobs, minus `enabled`. Written out as its own interface because a ROLE
@@ -578,6 +585,29 @@ function handoffSuccessorIn(json: unknown): boolean | null {
  * Accepted difference: resolveThreadConfig drops a whole file that fails the
  * schema, and this walk still reads that file's boolean.
  */
+/** `componentConfig.thread.handoff.compact` of one parsed file, when it is a boolean. */
+function handoffCompactIn(json: unknown): boolean | null {
+  const handoff = componentSectionOf(json, THREAD_CONFIG_KEY)?.handoff;
+  if (handoff == null || typeof handoff !== 'object') return null;
+  const compact: unknown = (handoff as {compact?: unknown}).compact;
+  return typeof compact === 'boolean' ? compact : null;
+}
+
+/**
+ * Whether the compaction knob is on here (home-base-13h2s.7 D6), walked like
+ * resolveHandoffSuccessor: DEFAULT (false) <- user file <- project file.
+ */
+export function resolveHandoffCompact(
+  projectJson: unknown,
+  userJson: unknown,
+): boolean {
+  return (
+    handoffCompactIn(projectJson) ??
+    handoffCompactIn(userJson) ??
+    HANDOFF_DEFAULTS.compact
+  );
+}
+
 export function resolveHandoffSuccessor(
   projectJson: unknown,
   userJson: unknown,
@@ -601,6 +631,8 @@ export type UsageCheckLayers =
   | {
       /** The project block over the user block (layerUsageCheckConfig). */
       config: UsageCheckConfig;
+      /** See resolveHandoffCompact. */
+      handoffCompact: boolean;
       /** See resolveHandoffSuccessor. */
       handoffSuccessor: boolean;
       /**
@@ -646,6 +678,7 @@ export function readUsageCheckLayers(
   const userJson = userRead.status === 'ok' ? userRead.json : null;
   return {
     config: layerUsageCheckConfig(project, usageCheckSectionOf(userJson)),
+    handoffCompact: resolveHandoffCompact(projectJson, userJson),
     handoffSuccessor: resolveHandoffSuccessor(projectJson, userJson),
     project,
     status: 'on',
@@ -1657,12 +1690,57 @@ export function formatNotice(
  *    runs `thread handoff`; it reports to the session that dispatched it.
  */
 export function wrapUpDirectiveFor(args: {
+  /**
+   * home-base-13h2s.7 D6: a top-level MAYOR session where
+   * componentConfig.thread.handoff.compact is on gets
+   * COMPACT_WRAP_UP_DIRECTIVE. Absent or false: as before.
+   */
+  compactMayor?: boolean;
   handoffSuccessor: boolean;
   scope: MeasurementScope;
 }): string {
+  if (args.scope === 'session' && args.compactMayor === true) {
+    return COMPACT_WRAP_UP_DIRECTIVE;
+  }
   return args.scope === 'session' && args.handoffSuccessor
     ? HANDOFF_WRAP_UP_DIRECTIVE
     : WRAP_UP_DIRECTIVE;
+}
+
+/** Is this top-level session a mayor in compaction scope? Read only on a wind-down. */
+export type CompactMayorReader = (input: {
+  env: EnvLike;
+  sessionId: null | string;
+}) => boolean;
+
+/**
+ * The CLI entry (home-base-13h2s.7 D6): runUsageCheck, with the compaction
+ * role reader loaded only where componentConfig.thread.handoff.compact is on.
+ * thread/compact reaches zod, which must stay off cli-main's static import
+ * tree, and runUsageCheck is synchronous, so the module is loaded here first.
+ */
+export async function runUsageCheckCommand(): Promise<number> {
+  let stdin: string;
+  try {
+    stdin = readFileSync(0, 'utf8');
+  } catch {
+    return 0;
+  }
+  let readCompactMayor: CompactMayorReader | undefined;
+  try {
+    const input = stdin.trim() === '' ? {} : (JSON.parse(stdin) as HookInput);
+    const layers = readUsageCheckLayers(input.cwd ?? process.cwd());
+    if (layers.status === 'on' && layers.handoffCompact) {
+      readCompactMayor = (await import('./thread/compact'))
+        .compactMayorForWindDown;
+    }
+  } catch {
+    // runUsageCheck below says nothing on a payload it cannot read either.
+  }
+  return runUsageCheck({
+    stdin,
+    ...(readCompactMayor ? {readCompactMayor} : {}),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1680,7 +1758,20 @@ interface HookInput {
   agent_type?: string;
   cwd?: string;
   hook_event_name?: string;
+  session_id?: string;
   transcript_path?: string;
+}
+
+/** A reader that throws means "not known to be a mayor": the old directive. */
+function readMayorSafely(
+  read: CompactMayorReader,
+  input: {env: EnvLike; sessionId: null | string},
+): boolean {
+  try {
+    return read(input);
+  } catch {
+    return false;
+  }
 }
 
 /** The events this hook is wired to; anything else still echoes its own name. */
@@ -1714,6 +1805,13 @@ const DEFAULT_HOOK_EVENT = 'UserPromptSubmit';
 export function runUsageCheck(args?: {
   /** Where the user config is looked up (XDG_CONFIG_HOME, HOME). Tests inject it. */
   env?: EnvLike;
+  /**
+   * home-base-13h2s.7 D6: answers "a mayor in compaction scope?". Called only
+   * when a wind-down directive is about to be emitted to a top-level session
+   * and the compaction knob is on. Absent: never a mayor, so the directive is
+   * the one it was before.
+   */
+  readCompactMayor?: CompactMayorReader;
   stdin?: string;
 }): number {
   let input: HookInput = {};
@@ -1785,6 +1883,16 @@ export function runUsageCheck(args?: {
     {agentType: input.agent_type, scope: target.kind},
     config.setpoints,
     wrapUpDirectiveFor({
+      // D6: the role is read only here, when a wind-down is due.
+      compactMayor:
+        decision.wrapUp &&
+        target.kind === 'session' &&
+        layers.handoffCompact &&
+        args?.readCompactMayor != null &&
+        readMayorSafely(args.readCompactMayor, {
+          env: args.env ?? process.env,
+          sessionId: input.session_id ?? null,
+        }),
       handoffSuccessor: layers.handoffSuccessor,
       scope: target.kind,
     }),

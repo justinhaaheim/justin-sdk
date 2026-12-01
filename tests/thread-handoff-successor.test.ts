@@ -33,6 +33,7 @@ import {
 import {
   classifySuccessorScreen,
   HANDOFF_DEFERRED_SUMMARY_NEXT,
+  HANDOFF_NO_TAB_SUMMARY_NEXT,
   HANDOFF_REFUSED_SUMMARY_NEXT,
   HANDOFF_STEP_FAILED_INSTRUCTIONS,
   parseNewSurface,
@@ -370,10 +371,11 @@ describe('knob off (D10): thread handoff exactly as before', () => {
     expect(gate.seen).toEqual([]);
   });
 
-  test('a real handoff: the same lines and the same bead as the old path, no tab, no file', async () => {
+  test('a real handoff: the old lines and bead, no tab, then the block file and the no-tab summary (fix round F1, F2)', async () => {
     const before = world(null);
     const legacy = describeHandoffOutcome(
       await handOff({
+        blockStatus: {kind: 'noTab'},
         cwd: before.repo,
         env: before.env,
         note: 'pick up at step 3',
@@ -390,15 +392,49 @@ describe('knob off (D10): thread handoff exactly as before', () => {
       lines.map((line) => line.replaceAll(id, '<BEAD>'));
     expect(result.exitCode).toBe(0);
     expect(result.exitCode).toBe(legacy.exitCode);
-    expect(normalise(result.lines, w.beadId)).toEqual(
-      normalise(legacy.lines, before.beadId),
-    );
+    expect(
+      normalise(result.lines.slice(0, legacy.lines.length), w.beadId),
+    ).toEqual(normalise(legacy.lines, before.beadId));
     expect(bead(w).labels).toEqual(bead(before).labels);
     expect(bead(w).notes).toBe(bead(before).notes);
     expect(bead(w).labels).toContain('handed-off');
     expect(cmux.calls).toEqual([]);
     expect(gate.seen).toEqual([]);
-    expect(existsSync(handoffsDir(w))).toBe(false);
+    // F2: the block says no tab opened, never a bare "Handed off".
+    const text = result.lines.join('\n');
+    expect(text).toContain(
+      '- **Status:** 🤝 Handed off, no new tab: the next session starts from this block',
+    );
+    // F1: the block file, then the instruction and the summary naming it.
+    const saved = readFileSync(blockPathOf(w), 'utf8');
+    expect(result.lines).toContain(saved.trimEnd());
+    expect(result.lines.slice(-3)).toEqual([
+      HANDOFF_NO_TAB_SUMMARY_NEXT,
+      '',
+      [
+        '🤝 **Handed off, no new tab**',
+        '',
+        '- **This session:** the first session of its chain (no number). No new session was started: the next one starts from the block file.',
+        '- **New tab:** none: componentConfig.thread.handoff.successor is off, so this command opens no tab.',
+        `- **Block file:** \`${blockPathOf(w)}\``,
+        '- **Requests:** none filed',
+        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+      ].join('\n'),
+    ]);
+  });
+
+  test('fix round F2: a refused handoff writes "Handoff refused" into the block itself', async () => {
+    const w = world(ON);
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(fakeCmux(), gateOf(REFUSED)),
+    );
+    expect(result.exitCode).toBe(3);
+    const saved = readFileSync(blockPathOf(w), 'utf8');
+    expect(saved).toContain(
+      '- **Status:** ⛔ Handoff refused (usageHigh): no new session started. the 5-hour session window is at 91 % (ceiling 85 %)',
+    );
+    expect(saved).not.toContain('**Status:** 🤝 Handed off');
   });
 
   test('--dry-run and --model are refused with exit 2 and nothing written', async () => {
@@ -612,26 +648,57 @@ describe('knob on: the gate refuses (exit 3, C2)', () => {
       `Recorded on ${w.beadId}: handoff refused: usageHigh — the 5-hour session window is at 91 % (ceiling 85 %)`,
     );
     // home-base-9ihcl.6: the refusal, what to end the turn with, the summary.
+    // home-base-dfilh.6 R1: headed "refused", never "Handed off", and it says
+    // this session is still the live one. dfilh.5 H1: it names the block file.
     expect(result.lines.slice(-5)).toEqual([
       REFUSED.message,
       '',
       HANDOFF_REFUSED_SUMMARY_NEXT,
       '',
       [
-        '🤝 **Handed off**',
+        '⛔ **Handoff refused: no new session started**',
         '',
-        '- **This session:** the first session of its chain (no number)',
-        '- **New tab:** none opened: the handoff was refused (usageHigh): the 5-hour session window is at 91 % (ceiling 85 %)',
+        '- **This session:** the first session of its chain (no number), still the live one: no other session continues it. It can keep working here, or the next session can be started from the block file.',
+        '- **Why:** the handoff was recorded, then refused (usageHigh): the 5-hour session window is at 91 % (ceiling 85 %). No tab was opened.',
+        `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** none filed',
         `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
       ].join('\n'),
     ]);
+    expect(text).not.toContain('🤝 **Handed off**');
     const issue = bead(w);
     expect(issue.labels).toContain('handed-off');
     expect(issue.labels).toContain('handoff-refused');
     expect(issue.notes).toContain('handoff refused: usageHigh —');
     expect(cmux.calls).toEqual([]);
-    expect(existsSync(handoffsDir(w))).toBe(false);
+    // home-base-dfilh.5 H1: the block is saved even though nothing opened,
+    // and the file holds exactly the block that was printed.
+    const saved = readFileSync(blockPathOf(w), 'utf8');
+    expect(saved).toContain('🤝 **HANDOFF**');
+    expect(saved).toContain('pick up at step 3');
+    expect(result.lines).toContain(saved.trimEnd());
+  });
+
+  test('home-base-dfilh.5 H1: a block file that cannot be saved is said, loudly, and the exit stays 3', async () => {
+    const w = world(ON);
+    // A FILE where the handoffs folder belongs: the save must fail.
+    mkdirSync(w.stateDir, {recursive: true});
+    writeFileSync(handoffsDir(w), 'not a folder\n');
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(fakeCmux(), gateOf(REFUSED)),
+    );
+    expect(result.exitCode).toBe(3);
+    const text = result.lines.join('\n');
+    expect(text).toContain(
+      `⚠️ The handoff block could NOT be saved to ${blockPathOf(w)}: `,
+    );
+    const summary = result.lines.at(-1) ?? '';
+    expect(summary).toContain(
+      `- **Block file:** ⚠️ NOT saved to ${blockPathOf(w)}: `,
+    );
+    expect(summary).not.toContain(`\`${blockPathOf(w)}\``);
+    expect(bead(w).labels).toContain('handed-off');
   });
 
   test('cmux answered Operation not permitted: the call ran inside the sandbox, exit 2, NOTHING written (mbnjv.9 design 3, F9)', async () => {
@@ -774,6 +841,7 @@ describe('knob on: the gate passes', () => {
         '',
         '- **This session:** the first session of its chain (no number)',
         `- **New tab:** #1 opened. Focus it: \`${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}\``,
+        `- **Block file:** \`${blockPath}\``,
         '- **Requests:** none filed',
         `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
       ].join('\n'),
@@ -952,12 +1020,15 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
       '[MAYOR][HANDOFF-REPO][#3] migrate the db',
     );
 
+    // home-base-dfilh.6: exit 0 keeps its "Handed off" heading; dfilh.5 adds
+    // the Block file line.
     expect(result.lines.at(-1)).toBe(
       [
         '🤝 **Handed off**',
         '',
         '- **This session:** #2',
         `- **New tab:** #3 opened. Focus it: \`${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}\``,
+        `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** none filed',
         `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
       ].join('\n'),
@@ -1020,14 +1091,20 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
       HANDOFF_DEFERRED_SUMMARY_NEXT,
       '',
       [
-        '🤝 **Handed off**',
+        '⏳ **Handoff deferred: no new session started**',
         '',
-        '- **This session:** #2',
-        `- **New tab:** none opened: the handoff was deferred (cmuxSlow): ${detail}`,
+        '- **This session:** #2, still the live one: no other session continues it. Try the handoff again later, keep working here, or start the next session from the block file.',
+        `- **Why:** the handoff was recorded, then deferred (cmuxSlow): ${detail}. No tab was opened.`,
+        `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** 1 open of 1',
         `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
       ].join('\n'),
     ]);
+    expect(result.lines.join('\n')).not.toContain('🤝 **Handed off**');
+    // home-base-dfilh.5 H1: a deferral saves the block too.
+    const saved = readFileSync(blockPathOf(w), 'utf8');
+    expect(saved).toContain('🤝 **HANDOFF**');
+    expect(result.lines).toContain(saved.trimEnd());
     // Everything the handoff records is unchanged: labelled, and deferred.
     expect(bead(w).labels).toContain('handed-off');
     expect(bead(w).labels).toContain('handoff-deferred');
@@ -1047,6 +1124,8 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
     );
     expect(text).not.toContain('🤝 **Handed off**');
     expect(text).not.toContain(HANDOFF_REFUSED_SUMMARY_NEXT);
+    // Nothing was recorded, so there is no block to save.
+    expect(existsSync(handoffsDir(w))).toBe(false);
   });
 
   test('a TTY gets the same four fields as bold labels, no markdown', async () => {
@@ -1066,6 +1145,7 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
         '',
         '      This session:  #2',
         `      New tab:       #3 opened. Focus it: ${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}`,
+        `      Block file:    ${blockPathOf(w)}`,
         '      Requests:      none filed',
         `      Full report:   ${inRepo(w)}bun run justin-sdk thread show ${w.beadId}`,
       ].join('\n'),
@@ -1074,6 +1154,7 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
 
   test('the pure summary: bare commands without a checkout, a quoted one with a space, and every request count', () => {
     const base = {
+      blockFile: {kind: 'saved' as const, path: '/state/handoffs/s.md'},
       own: {kind: 'known' as const, number: 1},
       sessionBeadId: 't-1',
       tab: {kind: 'opened' as const},
@@ -1272,8 +1353,13 @@ describe('thread handoff --help (AC6)', () => {
     );
     expect(flat).toContain('1 A step failed. The output says what WAS done');
     expect(flat).toContain('2 Nothing was written: the message says why.');
+    // home-base-dfilh.5 H2 and dfilh.6 R1: no new session, and the block
+    // goes to Justin as its file, never pasted from the cut output.
     expect(flat).toContain(
-      '3 The gate refused. The session WAS handed off and the refusal is recorded; nothing was opened. This is final',
+      '3 The gate refused. The session WAS handed off and the refusal is recorded; nothing was opened, so no new session started and this session is still the live one. This is final: your final message is the summary the output ends with, and you send the block file it names with SendUserFile.',
+    );
+    expect(flat).toContain(
+      '4 Deferred: nothing was decided and nothing was opened.',
     );
     expect(flat).toContain(
       'RUN IT BARE, from the repository root, where node_modules is: ./node_modules/.bin/justin-sdk thread handoff --note',

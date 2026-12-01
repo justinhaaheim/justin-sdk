@@ -40,6 +40,8 @@
  * `systemMessage` by `src/hook-output.ts`, the one place hook JSON is built.
  */
 
+import type {EnvLike} from './thread/paths';
+
 import {execFileSync} from 'child_process';
 import {existsSync} from 'fs';
 import {resolve} from 'path';
@@ -83,6 +85,16 @@ import {runSetupEnv} from './setup-env-command';
 const RULES_FILE_DISPLAY = '~/.claude/rules/justin-sdk/critical-rules.md';
 
 export interface SessionStartOptions {
+  /**
+   * What a compaction adds (home-base-13h2s.7 D5). Default: thread/compact's
+   * compactSessionStartAddition, loaded lazily. Tests stub it to show the
+   * output with no compaction code involved (home-base-13h2s.7.2 F3).
+   */
+  compactAddition?: (input: {
+    cwd: string;
+    env: EnvLike;
+    payload: HookPayload;
+  }) => Promise<{forClaude: null | string; forJustin: null | string}>;
   /** Override the starting directory (tests). Default `process.cwd()`. */
   cwd?: string;
   /**
@@ -651,9 +663,43 @@ export async function runSessionStart(
       .join('\n\n');
   }
 
+  // home-base-13h2s.7 D5: after a compaction, a MAYOR session in scope gets a
+  // short factual context. Everything else adds nothing, so the output is
+  // byte for byte what it was. Loaded lazily: thread/compact reaches zod.
+  let forClaude = message.forClaude;
+  if (!userLevel && payload?.source === 'compact') {
+    try {
+      const compactAddition =
+        options.compactAddition ??
+        (await import('./thread/compact')).compactSessionStartAddition;
+      const added = await compactAddition({
+        cwd: payload.cwd ?? cwd,
+        env: process.env,
+        payload,
+      });
+      if (added.forClaude != null) {
+        forClaude = [forClaude, added.forClaude]
+          .filter((block) => block.trim() !== '')
+          .join('\n\n');
+      }
+      if (added.forJustin != null) {
+        forJustin = [forJustin, added.forJustin]
+          .filter((block) => block.length > 0)
+          .join('\n\n');
+      }
+    } catch (error) {
+      forJustin = [
+        forJustin,
+        `⚠️ compaction: the after-compaction context could not be built: ${error instanceof Error ? error.message : String(error)}`,
+      ]
+        .filter((block) => block.length > 0)
+        .join('\n\n');
+    }
+  }
+
   emitHookOutput({
     event: 'SessionStart',
-    forClaude: message.forClaude,
+    forClaude,
     forJustin,
     fullTextCommand: message.fullTextCommand,
   });

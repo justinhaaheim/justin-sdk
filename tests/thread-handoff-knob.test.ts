@@ -49,6 +49,9 @@ describe('componentConfig.thread.handoff', () => {
     expect(handoff).toEqual({
       autoPickup: false,
       autoPickupSource: 'default',
+      // home-base-13h2s.7 D1: the compaction knob, off by default.
+      compact: false,
+      compactSource: 'default',
       maxLiveSessions: HANDOFF_DEFAULTS.maxLiveSessions,
       maxLiveSessionsSource: 'default',
       maxUnattendedHandoffs: 3,

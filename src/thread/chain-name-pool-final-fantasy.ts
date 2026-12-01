@@ -16,8 +16,9 @@
  * checked. Where a name is in more than one of the three games, the comment
  * names one. Some comments give a different 1990s English spelling; not
  * every such spelling is noted. An independent check of every entry, from
- * memory, corrected eight comments and removed Angermax (the same Limit
- * Break as Ungarmax) and Cockatrice (it starts with a crude word).
+ * memory, corrected twelve comments and removed Angermax (the same Limit
+ * Break as Ungarmax) and Cockatrice (it starts with a crude word) before
+ * release; a second check confirmed the corrections.
  *
  * Left out:
  * - a name already in the Simpsons pool: Cecil.
@@ -98,7 +99,7 @@ export const FINAL_FANTASY_CHAIN_NAMES: readonly string[] = [
   'Goblin', // FF IV, summon: one of Rydia's monster summons
   'Eidolon', // FF IV, summon: the name the DS (2008) and later English releases give summons
   'Antlion', // FF IV, boss: in the cave near Damcyan
-  'Lamia', // FF IV, monster: the snake-woman who charms
+  'Lamia', // FF IV, weapon: the Lamia Harp, one of Edward's harps
   'Sahagin', // FF IV, monster: the fish-men of the waterways
   'Chimera', // FF IV, monster: the three-headed beast
   'Chocobo', // FF IV, monster: the yellow riding bird (in all three games)

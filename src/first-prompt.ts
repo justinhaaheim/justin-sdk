@@ -143,6 +143,8 @@ export function repoStateHookPresence(
 
 /** The fields of a SessionStart / UserPromptSubmit payload this file reads. */
 export interface HookPayload {
+  /** Present only when a subagent's event fired the hook. */
+  agent_id?: string;
   cwd?: string;
   hook_event_name?: string;
   /**
@@ -153,6 +155,8 @@ export interface HookPayload {
   session_id?: string;
   /** SessionStart only: startup | resume | clear | compact | fork. */
   source?: string;
+  /** The session's transcript (home-base-13h2s.7 D5 counts its compactions). */
+  transcript_path?: string;
 }
 
 /**

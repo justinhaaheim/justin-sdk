@@ -1064,6 +1064,7 @@ describe('the knob: componentConfig.thread.chainNames', () => {
 
 describe('the handoff summary', () => {
   const base = {
+    blockFile: {kind: 'saved', path: '/state/handoffs/s.md'} as const,
     checkout: null,
     own: {kind: 'known', number: 4} as const,
     requests: {kind: 'counted', open: 1, total: 2} as const,

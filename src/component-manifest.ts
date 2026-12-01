@@ -66,6 +66,9 @@ import {
   THREAD_BRAKE_HOOK_COMMAND,
   THREAD_BRAKE_HOOK_EVENT,
   THREAD_BRAKE_HOOK_FINGERPRINT,
+  THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+  THREAD_COMPACT_GUIDANCE_HOOK_EVENT,
+  THREAD_COMPACT_GUIDANCE_HOOK_FINGERPRINT,
   THREAD_DRAFTS_HOOK_COMMAND,
   THREAD_DRAFTS_HOOK_EVENTS,
   THREAD_DRAFTS_HOOK_FINGERPRINT,
@@ -510,6 +513,13 @@ export const COMPONENT_MANIFESTS: Record<ComponentName, ComponentManifest> = {
         event,
         fingerprint: THREAD_DRAFTS_HOOK_FINGERPRINT,
       })),
+      // The compaction guidance (home-base-13h2s.7 D4): PreCompact, only where
+      // componentConfig.thread.handoff.compact is on.
+      {
+        command: THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+        event: THREAD_COMPACT_GUIDANCE_HOOK_EVENT,
+        fingerprint: THREAD_COMPACT_GUIDANCE_HOOK_FINGERPRINT,
+      },
     ],
     purpose:
       'UserPromptSubmit/Stop hooks that capture every prompt and yield (creating the thread bead on the first prompt) and refuse to end a session without a report.',

@@ -190,8 +190,9 @@ export const THREAD_DEFAULT_FULL_REPORT_COMMAND = false;
 
 /**
  * home-base-l2ejg.11 (2026-11-14): every chain of handed-off sessions gets a
- * name from a pool of Simpsons characters, shown in its titles as
- * `[TAG][Moe-7]`. On by default (feature-knobs rule): Justin asked for it, and
+ * name from a pool, shown in its titles as `[TAG][Moe-7]`: Simpsons characters
+ * until 2026-11-30, then names from Final Fantasy IV, VI and VII
+ * (home-base-13h2s.9, chain-name-pool.ts). On by default (feature-knobs rule): Justin asked for it, and
  * it is not controversial. Off: the titles show `[#7]` as before, and no name
  * is handed out or written.
  */
@@ -357,6 +358,10 @@ export type HandoffUsageUnknownMode =
  */
 export const HANDOFF_DEFAULTS = {
   autoPickup: false,
+  // home-base-13h2s.7 D1: a MAYOR session may continue by compaction
+  // (`thread compact`, the PreCompact guidance, the after-compaction context,
+  // the compaction wind-down directive). Off: everything is as before.
+  compact: false,
   maxLiveSessions: 25,
   maxUnattendedHandoffs: 3,
   permissionMode: 'auto' as HandoffPermissionMode,

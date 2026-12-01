@@ -32,6 +32,11 @@ export const DISPATCHED_EVENTS = [
   'PostToolUse',
   'PostToolBatch',
   'Stop',
+  // home-base-13h2s.7 D4: the compaction guidance. Its handlers print PLAIN
+  // text, which Claude Code takes as the summary instructions, so the
+  // dispatcher joins their stdout instead of merging JSON, and never exits 2
+  // (exit 2 blocks a compaction). See hook-dispatch.ts.
+  'PreCompact',
 ] as const;
 
 export type DispatchedEvent = (typeof DISPATCHED_EVENTS)[number];
@@ -83,11 +88,13 @@ export interface HookHandler {
  * wherever it observes or enforces. `thread.fullReportCommand` is
  * componentConfig.thread.fullReportCommand (home-base-1rxt0.14).
  * `thread.draftsScanHook` is componentConfig.thread.draftsScanHook
- * (home-base-fmf1n D7).
+ * (home-base-fmf1n D7). `thread.handoff.compact` is
+ * componentConfig.thread.handoff.compact (home-base-13h2s.7 D1, D4).
  */
 export type HookHandlerKnob =
   | 'thread.draftsScanHook'
   | 'thread.fullReportCommand'
+  | 'thread.handoff.compact'
   | 'thread.handoff.successor'
   | 'thread.quota.mode';
 
@@ -197,6 +204,17 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
       {event: 'Stop', matcher: NO_MATCHER},
     ],
     'thread.draftsScanHook',
+  ),
+  // The compaction guidance (home-base-13h2s.7 D4): PreCompact, no matcher, so
+  // the entry fires for both `manual` (/compact) and `auto` ("`*`, `""`, or
+  // omitted: Match all", hooks reference, read 2026-11-30). Only where
+  // componentConfig.thread.handoff.compact is on; the handler also reads the
+  // knob and the session's role itself and prints nothing out of scope.
+  handler(
+    'thread-hooks-setup',
+    ['thread', 'compact-guidance', '--hook'],
+    [{event: 'PreCompact', matcher: NO_MATCHER}],
+    'thread.handoff.compact',
   ),
   // The file-access audit log (home-base-n1qy7.15.1): EVERY tool, so its null
   // matcher widens the PreToolUse dispatcher entry to every tool in every

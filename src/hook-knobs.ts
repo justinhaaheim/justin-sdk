@@ -43,6 +43,8 @@ export function hookKnobOn(
       return resolveThreadConfig({cwd: projectRoot, env}).draftsScanHook;
     case 'thread.fullReportCommand':
       return resolveThreadConfig({cwd: projectRoot, env}).fullReportCommand;
+    case 'thread.handoff.compact':
+      return resolveThreadConfig({cwd: projectRoot, env}).handoff.compact;
     case 'thread.handoff.successor':
       return resolveThreadConfig({cwd: projectRoot, env}).handoff.successor;
     case 'thread.quota.mode':

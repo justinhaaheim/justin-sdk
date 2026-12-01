@@ -33,6 +33,8 @@ import {
   THREAD_BRAKE_HOOK_EVENT,
   THREAD_CAPTURE_HOOK_COMMAND,
   THREAD_CAPTURE_HOOK_EVENTS,
+  THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+  THREAD_COMPACT_GUIDANCE_HOOK_EVENT,
   THREAD_DRAFTS_HOOK_COMMAND,
   THREAD_DRAFTS_HOOK_EVENTS,
   THREAD_FULL_REPORT_HOOK_COMMAND,
@@ -161,7 +163,20 @@ describe('the registry says what the installers write', () => {
       'thread brake',
       'thread full-report',
       'thread drafts hook',
+      'thread compact-guidance --hook',
     ]);
+    // The compaction guidance (home-base-13h2s.7 D4): PreCompact, no matcher
+    // (manual and auto), gated on its own knob, pinned to the installer.
+    expect(byId('thread compact-guidance --hook').events).toEqual([
+      {event: THREAD_COMPACT_GUIDANCE_HOOK_EVENT, matcher: null},
+    ]);
+    expect(byId('thread compact-guidance --hook').knob).toBe(
+      'thread.handoff.compact',
+    );
+    expect(byId('thread compact-guidance --hook').command).toBe(
+      THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
+    );
+    expect(dispatchMatcher('PreCompact')).toBeNull();
   });
 
   test('only thread full-report has a prompt filter', () => {

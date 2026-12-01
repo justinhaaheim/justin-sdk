@@ -14,14 +14,21 @@
  *      environment belong to the caller), no session bead, a checkout that is
  *      gone, an empty --model, a claude line of TYPED_COMMAND_BYTE_LIMIT
  *      bytes or more (home-base-8vywn: a typed line is cut at 1,024 bytes).
- *   2. The gate (handoff-gate.ts). Refused: handOff() as today, the refusal
- *      recorded on the session bead, the block and the final-refusal message
- *      printed, exit 3, nothing opened (C2).
+ *   2. The gate (handoff-gate.ts). Refused: handOff() as today, the block
+ *      file, the refusal recorded on the session bead, the block and the
+ *      final-refusal message printed, exit 3, nothing opened (C2).
  *      Deferred (cmux still silent at the deadline, home-base-89c8h.1): the
  *      same writes under the handoff-deferred label, exit 4, run it again.
  *   3. The caller's pane, read-only (readPaneOfSurface): not found is exit 2,
  *      a timeout at the deadline defers.
  *   4. handOff(), then the block file <threads state dir>/handoffs/<sid>.md.
+ *   THE BLOCK FILE is written for EVERY handoff that was recorded, whatever
+ *   the exit (0, 1, 3, 4), right after handOff() and before anything is
+ *   printed (home-base-dfilh.5 H1). Claude Code cuts the middle out of a
+ *   failed command's output past about 10,000 characters (measured on
+ *   2.1.334, the bead's notes), so on every exit but 0 the printed block can
+ *   reach the session cut; the file is how it reaches Justin whole, and the
+ *   summary names it. A write that fails is said, never silent.
  *   5. `cmux new-surface --workspace <caller's> --pane <caller's> ...
  *      --command <zsh-quoted claude line> --focus false` (C5). The command is
  *      TYPED into an interactive zsh (measured by the conductor 2026-10-29),
@@ -56,7 +63,7 @@ import type {
 } from './handoff-gate';
 import type {ResolvedHandoffConfig} from './handoff-knob';
 import type {HandoffNumber} from './handoff-number';
-import type {HandoffSummaryTab} from './handoff-summary';
+import type {HandoffBlockFile, HandoffSummaryTab} from './handoff-summary';
 import type {EnvLike} from './paths';
 import type {
   HandoffRequestCount,
@@ -65,7 +72,7 @@ import type {
 import type {FoundSession} from './session-select';
 
 import {mkdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 
 import {saysBeadsLocked} from '../beads/br';
 import {fieldLines, outputStyle, sectionHeader, stepColumn} from '../cli-style';
@@ -157,15 +164,16 @@ export const SUCCESSOR_STARTED_NEXT =
   'Next: end your turn now. Your final message is the handoff summary below, as printed, in place of the status block, and nothing else. Do not keep working: your successor is already working in the same checkout. If a subagent or a background shell of yours is still running, add one line under the summary saying so: when this tab exits or closes, they end with it (hand off only with no background work running).';
 
 /**
- * What exit 3 tells the caller about its final message (home-base-9ihcl.6):
- * nothing opened, so Justin starts the next session from the block.
+ * What exit 3 tells the caller about its final message (home-base-9ihcl.6,
+ * home-base-dfilh.5 H2, home-base-dfilh.6 R1): nothing opened, so this
+ * session is still the live one, and the block goes to Justin as its file.
  */
 export const HANDOFF_REFUSED_SUMMARY_NEXT =
-  'Your final message is the handoff summary below, then the handoff block above, both as printed, in place of the status block.';
+  'No new session started: this session is still the live one. Your final message is the summary below, as printed, in place of the status block. Never paste the handoff block from this output: Claude Code cuts the middle out of a failed command’s long output. Send the block file the summary names with SendUserFile (load it with ToolSearch if it is not in your tools), then stop. Do not run thread handoff again.';
 
 /** The same for exit 4: only once the command has still exited 4 at its last try. */
 export const HANDOFF_DEFERRED_SUMMARY_NEXT =
-  'If this was your last try and it still exits 4, your final message is the handoff summary below, then the handoff block above, both as printed, in place of the status block.';
+  'No new session started: this session is still the live one. Run the same command again at once, up to 3 more times. If this was your last try and it still exits 4, your final message is the summary below, as printed, in place of the status block, and you send the block file it names with SendUserFile. Never paste the handoff block from this output: Claude Code cuts the middle out of a failed command’s long output.';
 
 /**
  * What exit 2 tells the caller when its call ran inside the Claude Code
@@ -180,10 +188,37 @@ export const SANDBOXED_CALL_INSTRUCTIONS = [
 
 /** What every exit 1 after the handoff tells the caller. */
 export const HANDOFF_STEP_FAILED_INSTRUCTIONS = [
-  'Finish your final report: quote this output for Justin, including the handoff block, and stop.',
+  'Finish your final report: quote this output for Justin and stop. Where it names a saved block file, send that file with SendUserFile rather than pasting the block: Claude Code cuts the middle out of a failed command’s long output.',
   'Do not run thread handoff again: this session is already handed off.',
   'Never start a session another way: no cmux command, no claude command.',
 ] as const;
+
+/**
+ * Save the handoff block to its file (home-base-dfilh.5 H1). An empty block
+ * is a failure to save, never a saved empty file (rule 7).
+ */
+export function saveHandoffBlock(
+  path: string,
+  block: string,
+): HandoffBlockFile {
+  if (block === '') {
+    return {kind: 'failed', path, reason: 'the handoff printed no block'};
+  }
+  try {
+    mkdirSync(dirname(path), {recursive: true});
+    writeFileSync(path, `${block}\n`);
+    return {kind: 'saved', path};
+  } catch (error) {
+    return {kind: 'failed', path, reason: String(error)};
+  }
+}
+
+/** The line that names the block file in an output with no summary (exit 1). */
+export function blockFileLine(blockFile: HandoffBlockFile): string {
+  return blockFile.kind === 'saved'
+    ? `The handoff block is saved in ${blockFile.path}.`
+    : `⚠️ The handoff block could NOT be saved to ${blockFile.path}: ${blockFile.reason}`;
+}
 
 // ---------------------------------------------------------------------------
 // Pure parts: the name, the claude line, the cmux argv, the parse
@@ -675,9 +710,11 @@ export async function handoffWithSuccessor(
   const summaryOf = (
     tab: HandoffSummaryTab,
     requests: HandoffRequestCount,
+    blockFile: HandoffBlockFile,
   ): string =>
     handoffSummary(
       {
+        blockFile,
         chain,
         checkout: session.checkoutPath,
         own: numbers.own,
@@ -857,10 +894,16 @@ export async function handoffWithSuccessor(
     message: string;
     record: () => RecordRefusalOutcome;
     /** What the summary says about the new tab (home-base-9ihcl.6). */
-    tab: Exclude<HandoffSummaryTab, {kind: 'opened'}>;
+    tab: Extract<HandoffSummaryTab, {kind: 'deferred' | 'refused'}>;
   }): Promise<ThreadHandoffResult> => {
     const lines: string[] = [];
     const handed = await d.handOff({
+      // dfilh.6 F2: the block says it was refused or deferred.
+      blockStatus: {
+        detail: input.tab.detail,
+        kind: input.tab.kind,
+        reason: input.tab.reason,
+      },
       checkSuccessors: false,
       cwd,
       env,
@@ -873,6 +916,11 @@ export async function handoffWithSuccessor(
     if (handed.kind === 'failed' && saysBeadsLocked(handed.reason)) {
       return beadsLockedDeferral(handed.reason);
     }
+    // home-base-dfilh.5 H1: the block file first, before anything is printed.
+    const blockFile =
+      handed.kind === 'handedOff'
+        ? saveHandoffBlock(blockPath, handed.block)
+        : null;
     if (handed.kind === 'failed') {
       lines.push(
         `⚠️ The handoff itself was NOT recorded: ${handed.reason}`,
@@ -880,6 +928,8 @@ export async function handoffWithSuccessor(
       );
     } else {
       if (handed.block !== '') lines.push(handed.block, '');
+      if (blockFile?.kind === 'failed')
+        lines.push(blockFileLine(blockFile), '');
       if (earlierLine != null) lines.push(earlierLine, '');
       for (const failure of handed.followUpFailures) {
         lines.push(`⚠️ The session WAS marked handed off, but: ${failure}`);
@@ -896,14 +946,14 @@ export async function handoffWithSuccessor(
     );
     // home-base-9ihcl.6: only a session that WAS handed off ends with the
     // summary; one whose handoff was not recorded has nothing to summarise.
-    if (handed.kind === 'handedOff') {
+    if (handed.kind === 'handedOff' && blockFile != null) {
       lines.push(
         '',
         input.exitCode === 3
           ? HANDOFF_REFUSED_SUMMARY_NEXT
           : HANDOFF_DEFERRED_SUMMARY_NEXT,
         '',
-        summaryOf(input.tab, handed.requests),
+        summaryOf(input.tab, handed.requests, blockFile),
       );
     }
     return {exitCode: input.exitCode, launch: null, lines};
@@ -976,6 +1026,9 @@ export async function handoffWithSuccessor(
 
   // ---- 4. the handoff, then the block file ----
   const handed = await d.handOff({
+    // dfilh.6 F2: the tab opens next; a failure there is exit 1, said above
+    // the block.
+    blockStatus: {kind: 'newTab'},
     checkSuccessors: false,
     cwd,
     env,
@@ -997,7 +1050,14 @@ export async function handoffWithSuccessor(
       ],
     };
   }
-  const blockLines = handed.block === '' ? [] : ['', handed.block];
+  // home-base-dfilh.5 H1: the block file first, before anything is printed,
+  // so the exit-1 and locked-database returns below have it too.
+  const blockFile = saveHandoffBlock(blockPath, handed.block);
+  const blockLines = [
+    ...(handed.block === '' ? [] : ['', handed.block]),
+    '',
+    blockFileLine(blockFile),
+  ];
   const failed = (text: string, extra: string[] = []): ThreadHandoffResult => ({
     exitCode: 1,
     launch: null,
@@ -1020,12 +1080,9 @@ export async function handoffWithSuccessor(
       `the session WAS marked handed off, but: ${handed.followUpFailures.join('; ')}. No successor was started.`,
     );
   }
-  try {
-    mkdirSync(join(blockPath, '..'), {recursive: true});
-    writeFileSync(blockPath, `${handed.block}\n`);
-  } catch (error) {
+  if (blockFile.kind === 'failed') {
     return failed(
-      `writing ${blockPath} (the session WAS handed off; no successor was started): ${String(error)}`,
+      `writing ${blockPath} (the session WAS handed off; no successor was started): ${blockFile.reason}`,
     );
   }
 
@@ -1284,9 +1341,71 @@ export async function handoffWithSuccessor(
       '',
       SUCCESSOR_STARTED_NEXT,
       '',
-      summaryOf({kind: 'opened'}, handed.requests),
+      summaryOf({kind: 'opened'}, handed.requests, blockFile),
     ],
   };
+}
+
+/** What exit 0 with no tab tells the caller (fix round F1). */
+export const HANDOFF_NO_TAB_SUMMARY_NEXT =
+  'No new tab was opened: componentConfig.thread.handoff.successor is off. Your final message is the summary below, as printed, in place of the status block, and you send the block file it names with SendUserFile, so Justin can start the next session from it. Never paste the handoff block from this output.';
+
+/**
+ * The switch-off ending (fix round F1): save the block file, then on exit 0
+ * the instruction and the summary; on exit 1 or 4 only the file's line.
+ */
+function noTabEnding(input: {
+  block: string;
+  cwd: string;
+  env: EnvLike;
+  exitCode: number;
+  requests: HandoffRequestCount;
+  sessionId: null | string;
+  style: OutputStyle;
+}): string[] {
+  const {env} = input;
+  const selected = selectSession({
+    env,
+    selector: null,
+    sessionIdOption: input.sessionId,
+  });
+  if (selected.kind !== 'found') {
+    const why =
+      selected.kind === 'checkoutMissing'
+        ? `this session's checkout ${selected.checkoutPath} is gone`
+        : selected.reason;
+    return ['', `⚠️ The handoff block could NOT be saved: ${why}`];
+  }
+  const {session} = selected;
+  const blockFile = saveHandoffBlock(
+    join(threadsStateDir(env), 'handoffs', `${session.sessionId}.md`),
+    input.block,
+  );
+  if (input.exitCode !== 0) return ['', blockFileLine(blockFile)];
+  const own = ownHandoffNumber(
+    session,
+    realHandoffNumberReaders({env, fallbackDbs: [session.db]}),
+  );
+  const chainNames = {chainNames: chainNamesKnob(input.cwd, env)};
+  return [
+    ...(blockFile.kind === 'failed' ? ['', blockFileLine(blockFile)] : []),
+    '',
+    HANDOFF_NO_TAB_SUMMARY_NEXT,
+    '',
+    handoffSummary(
+      {
+        blockFile,
+        chain:
+          successorMarks(session.bead.labels, own, chainNames).chain ?? null,
+        checkout: session.checkoutPath,
+        own,
+        requests: input.requests,
+        sessionBeadId: session.bead.id,
+        tab: {kind: 'noTab'},
+      },
+      input.style,
+    ),
+  ];
 }
 
 /**
@@ -1324,6 +1443,9 @@ export async function threadHandoffCommand(
       };
     }
     const outcome = await (deps.handOff ?? handOff)({
+      // Fix round F2: no tab opens with the switch off. `--to` links a
+      // successor that already exists, so it keeps the derived status.
+      ...(to === '' ? {blockStatus: {kind: 'noTab'} as const} : {}),
       cwd: options.cwd,
       env: options.env,
       note: options.note,
@@ -1332,10 +1454,31 @@ export async function threadHandoffCommand(
       to: options.to,
     });
     const described = describeHandoffOutcome(outcome);
+    if (to !== '' || outcome.kind !== 'handedOff') {
+      return {
+        exitCode: described.exitCode,
+        launch: null,
+        lines: [...problems, ...described.lines],
+      };
+    }
+    // Fix round F1: the block file and the summary, as for every other
+    // recorded handoff (dfilh.5 H1).
     return {
       exitCode: described.exitCode,
       launch: null,
-      lines: [...problems, ...described.lines],
+      lines: [
+        ...problems,
+        ...described.lines,
+        ...noTabEnding({
+          block: outcome.block,
+          cwd,
+          env,
+          exitCode: described.exitCode,
+          requests: outcome.requests,
+          sessionId: options.sessionId,
+          style: options.style ?? outputStyle(),
+        }),
+      ],
     };
   }
 

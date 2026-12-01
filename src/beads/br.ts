@@ -63,7 +63,30 @@ import {basename, dirname, join} from 'node:path';
 
 import {primaryOfClaudeWorktreePath} from '../claude-worktree-path';
 
+/**
+ * How a br call ended (home-base-1cyif C1). A failed write is only "not
+ * written" when br ended on its own or never started:
+ *   - `exited`: br exited on its own (exit 0 on success). A br that exits
+ *     non-zero on its own wrote nothing: measured 2026-12-01 on br 0.7.6 in a
+ *     temporary workspace (home-base-1cyif notes, C0), `br close` of a missing
+ *     id (exit 3), of a parent with an open child (3), of a closed bead (3)
+ *     and with an unknown flag (2) each left the database and the export
+ *     unchanged, and a close whose export failed after the write exited 0.
+ *   - `stopped`: br was started and stopped before it exited on its own:
+ *     killed at our deadline (`ETIMEDOUT`), killed by a signal (`status`
+ *     null), or stopped at the output limit (`ENOBUFS`). It may have written.
+ *   - `notStarted`: br was never started (`ENOENT`, `EACCES`, or a check of
+ *     ours refused before it ran), so it wrote nothing.
+ */
+export type BrEnding = 'exited' | 'notStarted' | 'stopped';
+
 export interface BrOutcome {
+  /**
+   * How br ended (`BrEnding`). `spawnBr` sets it on every outcome; an outcome
+   * a test's runner builds may leave it out, which no reader may take as
+   * `exited` (see `brFailureMayHaveWritten`).
+   */
+  ending?: BrEnding;
   ok: boolean;
   /** Why it failed, in ONE line. null when ok — never an empty string. */
   reason: string | null;
@@ -189,6 +212,103 @@ export function saysBeadsLocked(text: string): boolean {
   return BEADS_LOCKED_TEXT.test(text);
 }
 
+function errorCode(error: unknown): string | null {
+  return error != null && typeof error === 'object' && 'code' in error
+    ? String((error as {code: unknown}).code)
+    : null;
+}
+
+/** The most br may print before it is stopped (`ENOBUFS`). */
+const BR_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * The spawn errors after which the process never started (home-base-1cyif
+ * C1). Measured 2026-12-01 on Bun 1.4.5: a name not on PATH, and a cwd that
+ * does not exist, give `ENOENT` from posix_spawn; a file that is not
+ * executable gives `EACCES`. Both have `status` and `signal` null.
+ */
+const NOT_STARTED_CODES: ReadonlySet<string> = new Set(['EACCES', 'ENOENT']);
+
+/** What `spawnSync` returned, as far as the ending needs it. */
+export interface BrSpawnResult {
+  error?: Error;
+  signal: NodeJS.Signals | null;
+  status: number | null;
+  stderr: string | null | undefined;
+  stdout: string | null | undefined;
+}
+
+/**
+ * How a spawned br ended (home-base-1cyif C1). Measured 2026-12-01 on Bun
+ * 1.4.5 with real processes: a timeout gives error `ETIMEDOUT` with signal
+ * SIGTERM and status null; a child past `maxBuffer` gives `ENOBUFS`, SIGTERM,
+ * status null; a child killed by a signal gives no error, that signal, status
+ * null. Any other spawn error is read as `stopped`: whether br started is
+ * then unknown, and unknown is never "did not write" (critical rule 7).
+ */
+export function brEndingOf(proc: BrSpawnResult): BrEnding {
+  if (proc.error != null) {
+    const code = errorCode(proc.error);
+    return code != null && NOT_STARTED_CODES.has(code)
+      ? 'notStarted'
+      : 'stopped';
+  }
+  return proc.status == null ? 'stopped' : 'exited';
+}
+
+/**
+ * The outcome of one spawned br (`spawnBr`), from what `spawnSync` returned.
+ * Exported for the tests, which feed it real processes (home-base-1cyif C1).
+ */
+export function brOutcomeOfSpawn(proc: BrSpawnResult): {
+  outcome: BrOutcome;
+  rawStdout: string;
+} {
+  const stderr = capturedStderr(proc.stderr);
+  const rawStdout = proc.stdout ?? '';
+  const ending = brEndingOf(proc);
+  if (proc.error != null) {
+    const code = errorCode(proc.error);
+    // "br timed out" stays word for word: `saysBeadsLocked` matches it.
+    const reason =
+      code === 'ETIMEDOUT'
+        ? `br timed out after ${BR_SPAWN_TIMEOUT_MS / 1000} s`
+        : code === 'ENOBUFS'
+          ? `br was stopped at the output limit of ${BR_MAX_BUFFER / 1024 / 1024} MB: ${proc.error.message}`
+          : ending === 'notStarted'
+            ? `br could not run: ${proc.error.message}`
+            : `br ended with an error, so whether it started is unknown: ${proc.error.message}`;
+    return {
+      outcome: {ending, ok: false, reason, stderr, stdout: ''},
+      rawStdout,
+    };
+  }
+  if (proc.status !== 0) {
+    const firstStderrLine = stderr?.split('\n')[0] ?? '';
+    const how =
+      proc.status != null
+        ? `exited ${proc.status}`
+        : `was killed (${proc.signal ?? 'unknown signal'})`;
+    return {
+      outcome: {
+        ending,
+        ok: false,
+        reason: `br ${how}${firstStderrLine !== '' ? `: ${firstStderrLine}` : ''}`,
+        stderr,
+        stdout: '',
+      },
+      rawStdout,
+    };
+  }
+  // A SUCCESSFUL call's stderr is kept too: br writes its auto-export warnings
+  // there and exits 0, and a caller that wants to show them should not have to
+  // run the command again to see them.
+  return {
+    outcome: {ending, ok: true, reason: null, stderr, stdout: rawStdout},
+    rawStdout,
+  };
+}
+
 /**
  * `runBr`, plus the raw stdout of a FAILED call. `runBr` blanks stdout on
  * failure (its callers read stdout only on success), but br can write a
@@ -203,56 +323,24 @@ function spawnBr(
   args: string[],
   env?: BrEnv,
 ): {outcome: BrOutcome; rawStdout: string} {
-  const proc = spawnSync(
-    'br',
-    [...args, '--no-auto-import', '--lock-timeout', String(BR_LOCK_TIMEOUT_MS)],
-    {
-      cwd,
-      encoding: 'utf-8',
-      env: brSpawnEnv(env),
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: BR_SPAWN_TIMEOUT_MS,
-    },
+  return brOutcomeOfSpawn(
+    spawnSync(
+      'br',
+      [
+        ...args,
+        '--no-auto-import',
+        '--lock-timeout',
+        String(BR_LOCK_TIMEOUT_MS),
+      ],
+      {
+        cwd,
+        encoding: 'utf-8',
+        env: brSpawnEnv(env),
+        maxBuffer: BR_MAX_BUFFER,
+        timeout: BR_SPAWN_TIMEOUT_MS,
+      },
+    ),
   );
-  const stderr = capturedStderr(proc.stderr);
-  const rawStdout = proc.stdout ?? '';
-  if (proc.error != null) {
-    const timedOut = (proc.error as {code?: string}).code === 'ETIMEDOUT';
-    return {
-      outcome: {
-        ok: false,
-        reason: timedOut
-          ? `br timed out after ${BR_SPAWN_TIMEOUT_MS / 1000} s`
-          : `br could not run: ${proc.error.message}`,
-        stderr,
-        stdout: '',
-      },
-      rawStdout,
-    };
-  }
-  if (proc.status !== 0) {
-    const firstStderrLine = stderr?.split('\n')[0] ?? '';
-    const how =
-      proc.status != null
-        ? `exited ${proc.status}`
-        : `was killed (${proc.signal ?? 'unknown signal'})`;
-    return {
-      outcome: {
-        ok: false,
-        reason: `br ${how}${firstStderrLine !== '' ? `: ${firstStderrLine}` : ''}`,
-        stderr,
-        stdout: '',
-      },
-      rawStdout,
-    };
-  }
-  // A SUCCESSFUL call's stderr is kept too: br writes its auto-export warnings
-  // there and exits 0, and a caller that wants to show them should not have to
-  // run the command again to see them.
-  return {
-    outcome: {ok: true, reason: null, stderr, stdout: rawStdout},
-    rawStdout,
-  };
 }
 
 /**
@@ -318,12 +406,6 @@ export type BeadsWorkspace =
       reason: string;
     }
   | {kind: 'none'; reason: string};
-
-function errorCode(error: unknown): string | null {
-  return error != null && typeof error === 'object' && 'code' in error
-    ? String((error as {code: unknown}).code)
-    : null;
-}
 
 /**
  * The br database inside a `.beads/` directory: `beads.db` when present, else
@@ -934,9 +1016,25 @@ export interface BrFailed {
   command: string;
   /** br's stderr past the first line, bounded (see `brFailureDetail`). */
   detail: string[];
+  /**
+   * How the br call this outcome is about ended (home-base-1cyif C2): for
+   * `brClose`, the close itself, so a check before it that failed is
+   * `notStarted`. Absent where a helper does not set it, or a test built the
+   * outcome: not known, which `brFailureMayHaveWritten` reads as "may have".
+   */
+  ending?: BrEnding;
   kind: 'failed';
   /** One line: why. */
   reason: string;
+}
+
+/**
+ * Could the failed call have written (home-base-1cyif C2)? Only a br that
+ * exited on its own, or never started, certainly did not: anything else,
+ * an unknown ending included, may have (critical rule 7).
+ */
+export function brFailureMayHaveWritten(failed: BrFailed): boolean {
+  return failed.ending !== 'exited' && failed.ending !== 'notStarted';
 }
 
 /** One bead, as br's `--json` prints it, with the fields the SDK reads. */
@@ -1030,6 +1128,9 @@ function failedFrom(
   args: string[],
 ): BrFailed {
   const command = `br ${'db' in target ? `--db ${target.db} ` : ''}${args.join(' ')}`;
+  // `spawnBr` always sets the ending; a missing one is not known, and is
+  // never read as `exited` (home-base-1cyif C1).
+  const ending = out.ending ?? 'stopped';
   const structured = brJsonError(rawStdout) ?? brJsonError(out.stderr);
   if (structured != null) {
     // The JSON body spread over lines is noise in a one-line reason; its
@@ -1037,6 +1138,7 @@ function failedFrom(
     return {
       command,
       detail: [],
+      ending,
       kind: 'failed',
       reason: `${out.reason?.split(':')[0] ?? 'br failed'}: ${structured.message}${structured.code != null ? ` (${structured.code})` : ''}`,
     };
@@ -1044,6 +1146,7 @@ function failedFrom(
   return {
     command,
     detail: brFailureDetail(out),
+    ending,
     kind: 'failed',
     reason: out.reason ?? 'br failed without saying why',
   };
@@ -1229,6 +1332,7 @@ function callBr(
         failed: {
           command: `br --db ${target.db} ${args.join(' ')}`,
           detail: [],
+          ending: 'notStarted',
           kind: 'failed',
           reason: `beads database not found: ${target.db}`,
         },
@@ -1241,6 +1345,7 @@ function callBr(
         failed: {
           command: `br --db ${target.db} ${args.join(' ')}`,
           detail: [],
+          ending: 'notStarted',
           kind: 'failed',
           reason: refusal,
         },
@@ -2118,6 +2223,7 @@ export function brClose(
     return {
       command: 'br close',
       detail: [],
+      ending: 'notStarted',
       kind: 'failed',
       reason:
         'brClose was called with no id (br would close the last-touched bead)',
@@ -2126,7 +2232,9 @@ export function brClose(
   const args = ['close', id, `--reason=${reason}`];
   if (options.force === true) args.push('--force');
   const ahead = exportAheadOfDb(target);
-  if (ahead != null) return ahead;
+  // home-base-1cyif C2: a check before the close failed, so the close was
+  // never started, whatever became of the check's own br call.
+  if (ahead != null) return {...ahead, ending: 'notStarted'};
   const call = callBr(target, args);
   return call.ok ? {kind: 'ok'} : call.failed;
 }

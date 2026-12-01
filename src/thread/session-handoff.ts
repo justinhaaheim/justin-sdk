@@ -760,7 +760,35 @@ export function earlierSuccessorsLine(
 // thread handoff
 // ---------------------------------------------------------------------------
 
+/**
+ * What the block's Status line says happened (home-base-dfilh.6 fix round
+ * F2). The block file is what Justin receives after a refusal, so it must not
+ * say "Handed off" as if a new session started. Absent: the status derived
+ * from the session's labels, as before (`--to`, other callers).
+ */
+export type HandoffBlockStatus =
+  | {detail: string; kind: 'deferred'; reason: string}
+  | {detail: string; kind: 'refused'; reason: string}
+  | {kind: 'newTab'}
+  | {kind: 'noTab'};
+
+/** The Status line's words for `status` (dfilh.6 F2). */
+export function handoffBlockStatusWords(status: HandoffBlockStatus): string {
+  switch (status.kind) {
+    case 'newTab':
+      return '🤝 Handed off: the next session is opening in a new tab';
+    case 'noTab':
+      return '🤝 Handed off, no new tab: the next session starts from this block';
+    case 'refused':
+      return `⛔ Handoff refused (${status.reason}): no new session started. ${oneLine(status.detail)}`;
+    case 'deferred':
+      return `⏳ Handoff deferred (${status.reason}): no new session started; try the handoff again. ${oneLine(status.detail)}`;
+  }
+}
+
 export interface ThreadHandoffOptions {
+  /** The block's Status line (dfilh.6 F2); absent: derived from the labels. */
+  blockStatus?: HandoffBlockStatus;
   /**
    * home-base-1vcgs D2: false when the caller already ran checkNamedSuccessors
    * (handoffWithSuccessor runs it before the gate). Absent: checked here.
@@ -899,6 +927,8 @@ async function pickupSection(input: {
 
 /** The block to paste into the new session (markdown: it is for pasting). */
 export async function handoffBlock(input: {
+  /** The Status line (dfilh.6 F2); absent: derived from the labels. */
+  blockStatus?: HandoffBlockStatus;
   cwd: string;
   env: EnvLike;
   note: string | null;
@@ -974,7 +1004,7 @@ export async function handoffBlock(input: {
         );
   const fields = [
     `- **Session:** ${sessionDisplayName(model.repoTag, title, marks)} (${input.sessionBeadId})`,
-    `- **Status:** ${statusWords(status)}`,
+    `- **Status:** ${input.blockStatus == null ? statusWords(status) : handoffBlockStatusWords(input.blockStatus)}`,
     `- **Handed off:** ${absoluteWhen(input.now, input.timeZone)}`,
     ...(input.note == null ? [] : [`- **Note:** ${input.note}`]),
   ].join('\n');
@@ -1146,6 +1176,7 @@ export async function handOff(
 
   // ---- the block, from the session model read AFTER the label ----
   const block = await handoffBlock({
+    ...(options.blockStatus == null ? {} : {blockStatus: options.blockStatus}),
     cwd,
     env,
     note,
