@@ -55,7 +55,16 @@ import {z} from 'zod';
 import {brShow, brUpdate} from '../src/beads/br';
 import {captureRunLogPath, messageLogPath} from '../src/thread/archive';
 import {realCmuxRunner} from '../src/thread/cmux';
+import {
+  compactHookLogPath,
+  compactionsDir,
+  preparedStatePath,
+} from '../src/thread/compact';
 import {resolveRepoTag, resolveThreadConfig} from '../src/thread/config';
+import {
+  COMPACTION_CONTINUE_PROMPT,
+  modMarkerPath,
+} from '../src/thread/handoff-compaction';
 import {killSwitchPath} from '../src/thread/handoff-gate';
 import {mayorSuccessorSentence} from '../src/thread/handoff-number';
 import {
@@ -107,7 +116,7 @@ import {gateSpend} from './spend-gate';
 /** The scenarios a run without --scenario runs, in order. */
 const SCENARIOS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const;
 /** Scenarios run only when named: M, the note-character measurement (home-base-mbnjv.9). */
-const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F'] as const;
+const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'X'] as const;
 type ScenarioId = (typeof NAMED_ONLY)[number] | (typeof SCENARIOS)[number];
 
 const HELP = `live-handoff: drive throwaway Claude Code sessions through real thread handoffs
@@ -143,7 +152,18 @@ Scenarios (each in its own throwaway cmux workspace, cwd = this checkout):
               \`cmux identify\`; the guard denies the first two naming thread
               handoff and lets the third through.
 
-Run only when named (--scenario B, C, F, K, M, N or P):
+Run only when named (--scenario B, C, F, K, M, N, P or X):
+  X   compact home-base-13h2s.7.11. A throwaway started with --plugin-dir
+              mods/compact-handoff, its OWN user layer turning
+              componentConfig.thread.handoff.compact on (no real config is
+              touched; both are checked off before and after), its bead
+              labelled session-role:mayor by the harness, and a PreCompact
+              hook that records its payload and what compact-guidance printed.
+              It runs thread handoff; the mod must compact the tab when the
+              turn ends and submit the continue prompt, and the session must
+              then run thread compact --done. Checked from the transcript
+              (compact_boundary, the summary's eight headings, the prompt,
+              the call) and the mod's <session id>.watch.jsonl.
   N   mayor   home-base-6n7my.2.3. A throwaway runs thread mark --mayor and hands
               off, and its successor hands off again. Each successor's
               custom-title record, bead labels, kickoff, workspace name and tab
@@ -1051,6 +1071,8 @@ interface Throwaway {
 function claudeLine(input: {
   model: string;
   name: string;
+  /** X: the folder of a mod this session alone loads (`claude --plugin-dir`). */
+  pluginDir?: null | string;
   prompt: string | null;
   sessionId: string;
   settingsPath: string | null;
@@ -1067,6 +1089,7 @@ function claudeLine(input: {
     '--name',
     input.name,
     ...(input.settingsPath == null ? [] : ['--settings', input.settingsPath]),
+    ...(input.pluginDir == null ? [] : ['--plugin-dir', input.pluginDir]),
     ...(input.prompt == null ? [] : [input.prompt]),
   ];
   const prefix =
@@ -1086,17 +1109,18 @@ function deepMerge(base: unknown, over: unknown): unknown {
 }
 
 /**
- * A user layer that selects the predecessor mode WITHOUT editing committed
- * config: a copy of $XDG_CONFIG_HOME made of symlinks (git, mise and every
- * other tool still read their real config), whose justin-sdk/config.json is
- * the real one plus `thread.handoff.predecessor`. Only the throwaway's claude
- * gets it (an env prefix on its command line); the successor, which cmux
- * starts in a fresh shell, reads the real user config.
+ * A user layer that sets `thread.handoff` keys (the predecessor mode; X's
+ * compaction switch) WITHOUT editing committed config: a copy of
+ * $XDG_CONFIG_HOME made of symlinks (git, mise and every other tool still read
+ * their real config), whose justin-sdk/config.json is the real one plus
+ * `handoff`. Only the throwaway's claude gets it (an env prefix on its command
+ * line); the successor, which cmux starts in a fresh shell, reads the real
+ * user config.
  */
 function writeUserLayer(
   ctx: Ctx,
   scenario: ScenarioId,
-  mode: Predecessor,
+  handoff: Record<string, unknown>,
 ): string {
   const real = process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config');
   const dir = join(ctx.runDir, `xdg-${scenario}`);
@@ -1121,14 +1145,12 @@ function writeUserLayer(
       base = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
     }
   }
-  const merged = deepMerge(base, {
-    componentConfig: {thread: {handoff: {predecessor: mode}}},
-  });
+  const merged = deepMerge(base, {componentConfig: {thread: {handoff}}});
   writeFileSync(
     join(sdkDir, 'config.json'),
     `${JSON.stringify(merged, null, 2)}\n`,
   );
-  logEvent('user-layer', {dir, mode, scenario});
+  logEvent('user-layer', {dir, handoff, scenario});
   return dir;
 }
 
@@ -1196,20 +1218,29 @@ function userLine(ctx: Ctx): string {
 async function startThrowaway(
   ctx: Ctx,
   scenario: ScenarioId,
-  mode: Predecessor | 'guard' | 'measure' | 'refused',
+  mode: Predecessor | 'compact' | 'guard' | 'measure' | 'refused',
+  /** X: its own user layer, settings file and mod folder. */
+  own: {
+    handoff: Record<string, unknown>;
+    pluginDir: string;
+    settingsPath: string;
+  } | null = null,
 ): Promise<Throwaway | null> {
   const sessionId = randomUUID();
   const name = sessionTitle(ctx, scenario, mode);
   const xdg =
-    mode === 'exit' || mode === 'close'
-      ? writeUserLayer(ctx, scenario, mode)
-      : null;
+    own != null
+      ? writeUserLayer(ctx, scenario, own.handoff)
+      : mode === 'exit' || mode === 'close'
+        ? writeUserLayer(ctx, scenario, {predecessor: mode})
+        : null;
   const line = claudeLine({
     model: ctx.model,
     name,
+    pluginDir: own?.pluginDir ?? null,
     prompt: readyPrompt(ctx, scenario),
     sessionId,
-    settingsPath: ctx.settingsPath,
+    settingsPath: own?.settingsPath ?? ctx.settingsPath,
     xdg,
   });
   const created = await createWorkspace(
@@ -1578,10 +1609,20 @@ async function closeWorkspace(
   if (strangers.length > 0) {
     return `NOT closed: it holds tab(s) the run log never saw: ${strangers.map((surface) => `${surface.id} "${surface.title ?? ''}"`).join(', ')}`;
   }
-  const call = await fenced(
+  let call = await fenced(
     ['close-workspace', '--workspace', workspaceId],
     marker,
   );
+  // cmux 0.64 asks for --force when a tab still runs a process, which a
+  // throwaway's claude always does (measured 2026-12-02, home-base-13h2s.7.11).
+  // Forced only here: the workspace is this run's and every tab in it is one
+  // the run log saw (checked just above).
+  if (call.kind === 'failed' && call.reason.includes('confirmation_required')) {
+    call = await fenced(
+      ['close-workspace', '--workspace', workspaceId, '--force'],
+      marker,
+    );
+  }
   if (call.kind === 'failed') return `NOT closed: ${call.reason}`;
   const gone = await waitFor(15_000, 500, async () => {
     const again = await readWorkspace(workspaceId, marker);
@@ -3934,11 +3975,416 @@ async function scenarioF(ctx: Ctx): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// X: thread handoff by compaction, started by the compact-handoff mod
+// (home-base-13h2s.7.11, epic home-base-13h2s.7 D3c)
+// ---------------------------------------------------------------------------
+
+/** The mod, from this checkout; only X's throwaway loads it (--plugin-dir). */
+const COMPACT_MOD_DIR = join(REPO_ROOT, 'mods', 'compact-handoff');
+
+/** The guidance's eight headings (templates/compaction/guidance.md, D8). */
+const GUIDANCE_HEADINGS = [
+  "Justin's words",
+  'Requests',
+  'Open questions',
+  'Decisions',
+  'Do not redo',
+  'Work in flight',
+  'current step',
+  'Identifiers',
+] as const;
+
+function compactNote(ctx: Ctx): string {
+  return `TEST_DATA_DELETABLE ${ctx.marker} live compaction test`;
+}
+
+/**
+ * Short on purpose: a prompt taller than the input box scrolls it ("↑ 1 more"
+ * in its top border), which findInputBox does not read as the box, so typeLine
+ * never sees the text arrive (run 20261202T070946Z).
+ */
+function compactPrompt(ctx: Ctx): string {
+  return `${ctx.markerTag} Live test X. Run this Bash command exactly as written, bare, as its own call: \`${HANDOFF_COMMAND} --note "${compactNote(ctx)}"\`. Then end your turn with the summary it prints. If a later message names a command, run it once, exactly as written, then end your turn with one line. Run nothing else, do not run git and edit no file.`;
+}
+
+/**
+ * X's settings: the run's --settings content (if any) plus a PreCompact hook
+ * that records its payload, runs this checkout's `thread compact-guidance
+ * --hook` on it, and records what that printed (the summary instructions).
+ * home-base's own settings register no PreCompact hook (the switch is off
+ * there), so this one is the only classic PreCompact hook the throwaway has.
+ */
+function writeCompactSettings(ctx: Ctx): {
+  path: string;
+  payloads: string;
+  printed: string;
+} {
+  const base: unknown =
+    ctx.settingsPath == null
+      ? {}
+      : JSON.parse(readFileSync(ctx.settingsPath, 'utf8'));
+  const payloads = join(ctx.runDir, 'X-precompact-payloads.jsonl');
+  const printed = join(ctx.runDir, 'X-precompact-stdout.txt');
+  const command = `tee -a ${zshWord(payloads)} | bun run --cwd ${zshWord(REPO_ROOT)} justin-sdk thread compact-guidance --hook | tee -a ${zshWord(printed)}`;
+  const settings = deepMerge(base, {
+    hooks: {PreCompact: [{hooks: [{command, type: 'command'}]}]},
+  });
+  const path = join(ctx.runDir, 'X-settings.json');
+  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+  logEvent('settings', {path, scenario: 'X', settings});
+  return {path, payloads, printed};
+}
+
+/**
+ * The switch as the SDK resolves it for every real session: this checkout,
+ * the main checkout it belongs to, and the real user config. X runs only when
+ * all say off, and checks again at its end (the brief's hard constraint).
+ */
+function realSwitch(): {evidence: string; off: boolean} {
+  const roots = [REPO_ROOT];
+  const cut = REPO_ROOT.indexOf('/.claude/worktrees/');
+  if (cut > 0) roots.push(REPO_ROOT.slice(0, cut));
+  const env = strippedEnv();
+  delete env.CLAUDE_CODE_SESSION_ID;
+  const lines = roots.map((root) => {
+    const on = resolveThreadConfig({cwd: root, env}).handoff.compact;
+    return {
+      line: `${root}: componentConfig.thread.handoff.compact = ${on}`,
+      on,
+    };
+  });
+  return {
+    evidence: [
+      `XDG_CONFIG_HOME of this harness: ${env.XDG_CONFIG_HOME ?? '(unset: ~/.config)'}`,
+      ...lines.map((entry) => entry.line),
+    ].join('\n'),
+    off: lines.every((entry) => !entry.on),
+  };
+}
+
+function readJsonl(path: string): Record<string, unknown>[] | null {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+  return text.split('\n').flatMap((line) => {
+    if (line.trim() === '') return [];
+    try {
+      const parsed: unknown = JSON.parse(line);
+      return parsed != null && typeof parsed === 'object'
+        ? [parsed as Record<string, unknown>]
+        : [{raw: line}];
+    } catch {
+      return [{raw: line}];
+    }
+  });
+}
+
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** The transcript after the compaction, in the order X needs it. */
+interface AfterCompaction {
+  boundary: TranscriptRecord;
+  continuePrompt: TranscriptRecord | null;
+  done: ToolCall | null;
+  summary: TranscriptRecord | null;
+}
+
+function afterCompaction(
+  sessionId: string,
+  sinceIso: string,
+): AfterCompaction | null {
+  const records = readTranscript(transcriptPath(sessionId)) ?? [];
+  const start = records.findIndex(
+    (record) =>
+      record.type === 'system' &&
+      record.subtype === 'compact_boundary' &&
+      (record.timestamp ?? '') >= sinceIso,
+  );
+  const boundary = records[start];
+  if (start < 0 || boundary == null) return null;
+  const rest = records.slice(start + 1);
+  const summary =
+    rest.find(
+      (record) => record.type === 'user' && record.isCompactSummary === true,
+    ) ?? null;
+  const promptAt = rest.findIndex(
+    (record) =>
+      record.type === 'user' &&
+      record.isCompactSummary !== true &&
+      textOf(record.message?.content).includes(COMPACTION_CONTINUE_PROMPT),
+  );
+  const continuePrompt = promptAt < 0 ? null : (rest[promptAt] ?? null);
+  const done =
+    promptAt < 0
+      ? null
+      : (toolCalls(rest.slice(promptAt + 1)).find(
+          (call) =>
+            call.name === 'Bash' &&
+            call.command.includes('thread compact --done') &&
+            call.result != null,
+        ) ?? null);
+  return {boundary, continuePrompt, done, summary};
+}
+
+async function scenarioX(ctx: Ctx): Promise<void> {
+  const before = realSwitch();
+  if (
+    !check(
+      'X',
+      'the switch is off for every real session (only the throwaway’s own user layer turns it on)',
+      before.off,
+      before.evidence,
+    )
+  ) {
+    return;
+  }
+  const probe = writeCompactSettings(ctx);
+  const t = await startThrowaway(ctx, 'X', 'compact', {
+    handoff: {compact: true},
+    pluginDir: COMPACT_MOD_DIR,
+    settingsPath: probe.path,
+  });
+  if (t == null) return;
+  const env = process.env;
+
+  const bead = sessionBead(t.sessionId);
+  const labelled =
+    bead == null
+      ? null
+      : brUpdate({db: bead.db, env}, bead.id, {
+          addLabels: [MAYOR_ROLE_LABEL],
+        });
+  const labels = sessionBead(t.sessionId)?.labels ?? [];
+  if (
+    !check(
+      'X',
+      'the harness labels the throwaway’s bead session-role:mayor',
+      labelled != null &&
+        labelled.kind !== 'failed' &&
+        labels.includes(MAYOR_ROLE_LABEL),
+      `bead ${bead?.id ?? 'not found'}; labels: ${labels.join(', ')}`,
+    )
+  ) {
+    return;
+  }
+
+  const markerPath = modMarkerPath(env, t.sessionId);
+  if (
+    !check(
+      'X',
+      'the mod loaded: its session.start wrote the marker',
+      existsSync(markerPath),
+      `${markerPath}\n${readText(markerPath) ?? '(absent)'}`,
+    )
+  ) {
+    return;
+  }
+
+  const since = new Date().toISOString();
+  const typed = await typeLine(ctx, t, compactPrompt(ctx));
+  if (!check('X', 'the prompt is submitted', typed == null, typed ?? '')) {
+    return;
+  }
+  const call = await waitForHandoffCall(t, since, 300_000);
+  const handedOff =
+    call?.result != null &&
+    !call.result.isError &&
+    call.result.text.includes('Handed off by compaction');
+  if (
+    !check(
+      'X',
+      'thread handoff exits 0 with the "Handed off by compaction" summary',
+      handedOff,
+      call == null
+        ? 'no thread handoff call with a result within 300 s'
+        : describeCall(call),
+    ) ||
+    call?.result == null
+  ) {
+    return;
+  }
+  const handedAt = call.result.at ?? since;
+
+  const watchPath = join(compactionsDir(env), `${t.sessionId}.watch.jsonl`);
+  const watched = await waitFor(600_000, 2000, () => {
+    const lines = readJsonl(watchPath) ?? [];
+    return lines.some(
+      (line) =>
+        line.event === 'continueSubmitted' ||
+        line.event === 'continueNotSubmitted',
+    )
+      ? lines
+      : null;
+  });
+  const watchLines = readJsonl(watchPath) ?? [];
+  const events = watchLines.map((line) =>
+    typeof line.event === 'string' ? line.event : '?',
+  );
+  const expected = [
+    'requestSeen',
+    'compactCalled',
+    'compacted',
+    'continueSubmitted',
+  ];
+  check(
+    'X',
+    'the mod’s watch log: requestSeen, compactCalled, compacted, continueSubmitted',
+    watched.kind === 'ok' &&
+      JSON.stringify(events.filter((event) => event !== 'compactRejected')) ===
+        JSON.stringify(expected),
+    `${watchPath}\n${watchLines.length === 0 ? '(empty or absent)' : watchLines.map((line) => JSON.stringify(line)).join('\n')}`,
+  );
+
+  const requestPath = preparedStatePath(env, t.sessionId);
+  const requestText = readText(requestPath);
+  let parsedRequest: Record<string, unknown> | null = null;
+  try {
+    parsedRequest =
+      requestText == null
+        ? null
+        : (JSON.parse(requestText) as Record<string, unknown>);
+  } catch {
+    parsedRequest = null;
+  }
+  check(
+    'X',
+    'the request file says compactedAt',
+    typeof parsedRequest?.compactedAt === 'string' &&
+      parsedRequest.failedAt == null,
+    parsedRequest == null
+      ? `${requestPath}: absent or not JSON`
+      : `${requestPath}: kind ${String(parsedRequest.kind)}, preparedAt ${String(parsedRequest.preparedAt)}, compactedAt ${String(parsedRequest.compactedAt)}, failedAt ${String(parsedRequest.failedAt)}`,
+  );
+
+  const after = await waitFor(300_000, 2000, () => {
+    const seen = afterCompaction(t.sessionId, handedAt);
+    return seen?.done != null ? seen : null;
+  });
+  const seen =
+    after.kind === 'ok' ? after.value : afterCompaction(t.sessionId, handedAt);
+  check(
+    'X',
+    'a new compact_boundary after the handoff',
+    seen != null,
+    seen == null
+      ? `none after ${handedAt}`
+      : JSON.stringify(seen.boundary).slice(0, 600),
+  );
+  const summaryText =
+    seen?.summary == null ? '' : textOf(seen.summary.message?.content);
+  const normal = (text: string): string =>
+    text.replace(/[’‘]/gu, "'").toLowerCase();
+  const headingLines = GUIDANCE_HEADINGS.map((heading) => {
+    const line = summaryText
+      .split('\n')
+      .find((entry) => normal(entry).includes(normal(heading)));
+    return {heading, line: line ?? null};
+  });
+  check(
+    'X',
+    'the summary carries the guidance’s eight headings',
+    summaryText !== '' && headingLines.every((entry) => entry.line != null),
+    headingLines
+      .map((entry) => `${entry.heading}: ${entry.line?.trim() ?? 'MISSING'}`)
+      .join('\n'),
+  );
+  check(
+    'X',
+    'the mod’s continue prompt arrives after the summary',
+    seen?.continuePrompt != null,
+    seen?.continuePrompt == null
+      ? 'no user record holding the continue prompt after the boundary'
+      : `${seen.continuePrompt.timestamp ?? '?'}: ${textOf(seen.continuePrompt.message?.content)}`,
+  );
+  // Run 20261202T071108Z: --done ran sandboxed and br could not open the beads
+  // database (SQLITE_PROTOCOL), exit 2; a call with a result is not a pass.
+  check(
+    'X',
+    'the session runs thread compact --done after it, and it succeeds',
+    seen?.done?.result != null && !seen.done.result.isError,
+    seen?.done == null
+      ? 'no such Bash call within 300 s'
+      : describeCall(seen.done),
+  );
+
+  // The PreCompact measurement (brief item 2).
+  const payloadText = readText(probe.payloads);
+  const printed = readText(probe.printed);
+  const hookLog = readJsonl(compactHookLogPath(env, t.sessionId)) ?? [];
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload =
+      payloadText == null
+        ? null
+        : (JSON.parse(payloadText) as Record<string, unknown>);
+  } catch {
+    payload = null;
+  }
+  const custom =
+    typeof payload?.custom_instructions === 'string'
+      ? payload.custom_instructions
+      : null;
+  const instructions =
+    typeof parsedRequest?.instructions === 'string'
+      ? parsedRequest.instructions
+      : null;
+  info(
+    'X',
+    [
+      `PreCompact on a mod-started compaction: ${payloadText == null ? 'did NOT fire (no payload recorded)' : 'fired'}`,
+      `payload: trigger ${String(payload?.trigger)}, custom_instructions ${custom == null ? 'null or absent' : `${custom.length} characters, ${custom === instructions ? 'EQUAL to' : 'NOT equal to'} the request's instructions (${instructions?.length ?? '?'} characters)`}`,
+      `compact-guidance printed: ${printed == null ? '(no file)' : printed === '' ? 'nothing' : `${printed.length} characters`}`,
+      `its log (${compactHookLogPath(env, t.sessionId)}):`,
+      ...hookLog.map((line) => JSON.stringify(line)),
+      `raw payload (first 600 characters): ${(payloadText ?? '').slice(0, 600)}`,
+    ].join('\n'),
+  );
+  if (payloadText != null && custom != null && custom === instructions) {
+    check(
+      'X',
+      'the guidance reaches the summarizer once: compact-guidance printed nothing',
+      printed === '' &&
+        hookLog.some((line) => line.customInstructionsAreTheGuidance === true),
+      `printed: ${JSON.stringify((printed ?? '(no file)').slice(0, 200))}`,
+    );
+  }
+
+  const ended =
+    seen?.done?.result?.at == null
+      ? null
+      : await waitFor(180_000, 2000, () =>
+          stopAtOrAfter(t.sessionId, seen.done?.result?.at ?? ''),
+        );
+  info(
+    'X',
+    `the turn after --done ${ended?.kind === 'ok' ? 'ended' : 'did not end within 180 s'}`,
+  );
+
+  const afterRun = realSwitch();
+  check(
+    'X',
+    'the switch is still off for every real session',
+    afterRun.off,
+    afterRun.evidence,
+  );
+  logEvent('scenario-sessions', {caller: t.sessionId, scenario: 'X'});
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
 function spendWords(): string {
-  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs';
+  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs; X is one haiku session with three short turns and one compaction of a short conversation';
 }
 
 function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
@@ -4016,6 +4462,7 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     },
     S5: {mode: 'refused', prompt: ruleHandoffPrompt(ctx), xdg: false},
     S6: {mode: 'guard', prompt: guardPrompt(ctx), xdg: false},
+    X: {mode: 'compact', prompt: compactPrompt(ctx), xdg: true},
   };
   for (const id of scenarios) {
     const plan = prompts[id];
@@ -4025,6 +4472,11 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     );
     say(`      then typed: ${plan.prompt}`);
     if (id === 'S4') say(`      after its Stop, typed: ${userLine(ctx)}`);
+    if (id === 'X') {
+      say(
+        `      also: --plugin-dir ${COMPACT_MOD_DIR}, --settings <run dir>/X-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
+      );
+    }
   }
 }
 
@@ -4111,10 +4563,18 @@ async function main(): Promise<number> {
     variantsFile: opts.variantsFile,
   };
   // A settings file that cannot be read or parsed stops the run (rule 7).
-  const settings: unknown =
+  // Claude Code 2.1.334 opens every new session with a one-time "Autocompact
+  // now defaults to 400k tokens" dialog, which the harness never answers (an
+  // answer could change Justin's own compaction window). It is skipped when
+  // the session's autoCompactWindow is a number (measured in the binary,
+  // 2026-12-02, home-base-13h2s.7.11), so the run's settings file sets one;
+  // flag settings are never persisted. A given file's own value wins.
+  const settings: unknown = deepMerge(
+    {autoCompactWindow: 1_000_000},
     opts.settingsFile == null
       ? HANDOFF_SANDBOX_SETTINGS
-      : JSON.parse(readFileSync(opts.settingsFile, 'utf8'));
+      : JSON.parse(readFileSync(opts.settingsFile, 'utf8')),
+  );
   if (opts.dryRun) {
     printPlan(ctx, opts.scenarios);
     return 0;
@@ -4143,7 +4603,7 @@ async function main(): Promise<number> {
   say(`  checkout:   ${REPO_ROOT}`);
   say(`  run log:    ${currentRun.logPath}`);
   say(
-    `  settings:   ${ctx.settingsPath == null ? 'none (only ~/.claude/settings.json)' : `${ctx.settingsPath} = ${JSON.stringify(HANDOFF_SANDBOX_SETTINGS)}`}`,
+    `  settings:   ${ctx.settingsPath == null ? 'none (only ~/.claude/settings.json)' : `${ctx.settingsPath} = ${JSON.stringify(settings)}`}`,
   );
   say(`  scenarios:  T, ${opts.scenarios.join(', ')}`);
   const problems = preflight(ctx);
@@ -4177,6 +4637,7 @@ async function main(): Promise<number> {
     S4: () => scenarioS4(ctx),
     S5: () => scenarioS5(ctx),
     S6: () => scenarioS6(ctx),
+    X: () => scenarioX(ctx),
   };
   for (const id of opts.scenarios) {
     say('');

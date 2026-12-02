@@ -54,6 +54,10 @@ import {
 import {outputStyle} from '../cli-style';
 import {writeStdout} from '../write-stdout';
 import {
+  closedByDefaultUsed,
+  writeAnswerAfterDefault,
+} from './answer-after-default';
+import {
   ANSWER_PREFIX,
   ASK_LABEL,
   DEFAULT_TAKEN_PREFIX,
@@ -492,6 +496,68 @@ function notHeldRefusal(input: {
 }
 
 /**
+ * home-base-qzftf.34 DU5: the one question of this session, closed as default
+ * used, that holds `Q<n>` (D2's form only), read fresh from its database; null
+ * when none does, so the caller refuses as before. A lookup that could not
+ * read every export, or two such questions, is a refusal, never a guess.
+ */
+function defaultUsedHolding(input: {
+  env: EnvLike;
+  session: FoundSession;
+  short: TypedShortId;
+}):
+  | {db: string; issue: BrIssue; kind: 'found'; shortId: string}
+  | {kind: 'failed'; reason: string}
+  | null {
+  const {session, short} = input;
+  let located: ReturnType<typeof locateQuestionId>;
+  try {
+    located = locateQuestionId({
+      env: input.env,
+      firstDirs: [session.beadsDir],
+      number: short.number,
+    });
+  } catch {
+    return null;
+  }
+  const own = located.found.filter(
+    (entry) =>
+      entry.form === 'machine' &&
+      closedByDefaultUsed(entry.issue) &&
+      (entry.issue.parentIds.includes(session.bead.id) ||
+        entry.issue.labels.includes(`sid:${session.sessionId}`)),
+  );
+  const [only] = own;
+  if (only == null) return null;
+  if (own.length > 1 || located.problems.length > 0) {
+    return {
+      kind: 'failed',
+      reason: `${short.text} could not be told apart among this session's questions whose default was used${located.problems.length > 0 ? ` (these could not be read: ${located.problems.join('; ')})` : ''}, so nothing was recorded. Answer it by its bead id.`,
+    };
+  }
+  const db = resolveRecordedBeadsDb(only.issue.beadsDir);
+  if (db.kind !== 'found') {
+    return {
+      kind: 'failed',
+      reason: `${short.text} is ${only.id}, whose beads DB in ${only.issue.beadsDir} could not be found${db.kind === 'failed' ? `: ${db.reason}` : ''}`,
+    };
+  }
+  const fresh = brShow({db: db.db, env: input.env}, only.id);
+  if (fresh.kind !== 'ok') {
+    return {
+      kind: 'failed',
+      reason: `${short.text} is ${only.id}, which could not be read again in ${db.db}${fresh.kind === 'failed' ? `: ${describeBrFailed(fresh)}` : ' (it is not there)'}. Nothing was recorded.`,
+    };
+  }
+  return {
+    db: db.db,
+    issue: fresh.issue,
+    kind: 'found',
+    shortId: shortIdText(short.number),
+  };
+}
+
+/**
  * home-base-1rxt0.4 D4, home-base-4wfoz D2 and home-base-88y8m D6: the ONE
  * open question of this session that `Q<n>` or `BD<n>` names. It names a
  * question when that question carries the D2 label `qid:<n>`, or, for a
@@ -572,6 +638,12 @@ function resolveShortId(input: {
       reason: `${text} names ${matches.length} open questions of ${sessionLabel(selection.session)}, so nothing was recorded: ${matches.map((question) => `${question.id} "${question.title}"`).join('; ')}. Which one did you mean? Answer it by its bead id.`,
     };
   }
+  const afterDefault = defaultUsedHolding({
+    env: input.env,
+    session: selection.session,
+    short: input.short,
+  });
+  if (afterDefault != null) return afterDefault;
   return {
     kind: 'failed',
     reason: notHeldRefusal({
@@ -625,6 +697,7 @@ async function runRelay(options: SessionAnswerOptions): Promise<RelayRun> {
       dryRun: options.dryRun === true,
       env,
       reason: answerReason(input.text),
+      text: input.text,
     }),
   };
 }
@@ -739,6 +812,27 @@ export async function answerSessionQuestions(
         db: located.db,
         issue: located.issue,
         shortId: read.kind === 'one' ? shortIdText(read.number) : null,
+      };
+    }
+    // home-base-qzftf.34 DU5: a question whose default a session used is
+    // closed, and still takes his answer.
+    if (
+      target.issue.issueType === QUESTION_BEAD_TYPE &&
+      closedByDefaultUsed(target.issue)
+    ) {
+      const after = writeAnswerAfterDefault(
+        {db: target.db, env},
+        target.issue,
+        text,
+      );
+      if (after.kind === 'failed')
+        return {kind: 'failed', reason: after.reason};
+      return {
+        id: target.issue.id,
+        kind: 'answeredOne',
+        reason: after.reason,
+        shortId: target.shortId,
+        title: target.issue.title,
       };
     }
     const refusal = refuseNonQuestion(target.issue);

@@ -43,6 +43,7 @@ import {
   THREAD_DEFAULT_CHAIN_NAMES,
   THREAD_DEFAULT_COMPACT_QUESTIONS,
   THREAD_DEFAULT_DASHBOARD_UI,
+  THREAD_DEFAULT_DEFAULT_USED_PROMPT,
   THREAD_DEFAULT_DONE_CLOSES_CARRIED,
   THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
   THREAD_DEFAULT_EMOJI_HEADER,
@@ -151,6 +152,13 @@ export interface ResolvedThreadConfig {
   dashboardUi: ThreadDashboardUi;
   /** Which layer decided `dashboardUi`. */
   dashboardUiSource: ThreadConfigSource;
+  /**
+   * home-base-qzftf.34.2 F1: What to mark names each open question whose timer
+   * ran out, with its `thread default-used` command. Off by default.
+   */
+  defaultUsedPrompt: boolean;
+  /** Which layer decided `defaultUsedPrompt`. */
+  defaultUsedPromptSource: ThreadConfigSource;
   /**
    * home-base-qx61b.5: `thread done` / `thread archive` on the newest session
    * of a handoff chain close or release what it carried from the sessions
@@ -427,6 +435,10 @@ export function resolveThreadConfig(
     THREAD_DEFAULT_REQUEST_MESSAGE,
   );
   const trimGuard = resolveFlag('trimGuard', THREAD_DEFAULT_TRIM_GUARD);
+  const defaultUsedPrompt = resolveFlag(
+    'defaultUsedPrompt',
+    THREAD_DEFAULT_DEFAULT_USED_PROMPT,
+  );
   const doneClosesCarried = resolveFlag(
     'doneClosesCarried',
     THREAD_DEFAULT_DONE_CLOSES_CARRIED,
@@ -684,6 +696,8 @@ export function resolveThreadConfig(
     compactQuestionsSource: compactQuestions.source,
     dashboardUi,
     dashboardUiSource,
+    defaultUsedPrompt: defaultUsedPrompt.value,
+    defaultUsedPromptSource: defaultUsedPrompt.source,
     doneClosesCarried: doneClosesCarried.value,
     doneClosesCarriedSource: doneClosesCarried.source,
     draftsScanHook: draftsScanHook.value,

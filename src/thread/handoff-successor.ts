@@ -56,6 +56,7 @@
 import type {Field, OutputStyle} from '../cli-style';
 import type {CmuxRunner} from './cmux';
 import type {ChainReaders} from './handoff-chain';
+import type {CompactionHandoffDeps} from './handoff-compaction';
 import type {
   HandoffDeferralReason,
   HandoffGateResult,
@@ -66,6 +67,7 @@ import type {HandoffNumber} from './handoff-number';
 import type {HandoffBlockFile, HandoffSummaryTab} from './handoff-summary';
 import type {EnvLike} from './paths';
 import type {
+  HandoffBlockStatus,
   HandoffRequestCount,
   SuccessorActivityReader,
 } from './session-handoff';
@@ -133,6 +135,7 @@ import {
   handOff,
   realHandoffNumberReaders,
   realSuccessorActivity,
+  restatedBlock,
 } from './session-handoff';
 import {
   SESSION_NAME_LIMIT,
@@ -1027,7 +1030,8 @@ export async function handoffWithSuccessor(
   // ---- 4. the handoff, then the block file ----
   const handed = await d.handOff({
     // dfilh.6 F2: the tab opens next; a failure there is exit 1, said above
-    // the block.
+    // the block, and the block's Status line is corrected (dfilh.8,
+    // `restated` below).
     blockStatus: {kind: 'newTab'},
     checkSuccessors: false,
     cwd,
@@ -1053,36 +1057,70 @@ export async function handoffWithSuccessor(
   // home-base-dfilh.5 H1: the block file first, before anything is printed,
   // so the exit-1 and locked-database returns below have it too.
   const blockFile = saveHandoffBlock(blockPath, handed.block);
-  const blockLines = [
-    ...(handed.block === '' ? [] : ['', handed.block]),
-    '',
-    blockFileLine(blockFile),
-  ];
-  const failed = (text: string, extra: string[] = []): ThreadHandoffResult => ({
+  // home-base-dfilh.8: every return below that starts no successor first
+  // corrects the block's Status line, which says the next session is opening
+  // in a new tab, and saves it again, so the file Justin is sent says what
+  // happened. Not when the first save failed: its line already says so, and
+  // no file holds the wrong words.
+  const restated = (status: HandoffBlockStatus): string[] => {
+    const printed = (block: string, file: string): string[] => [
+      ...(block === '' ? [] : ['', block]),
+      '',
+      file,
+    ];
+    if (blockFile.kind === 'failed') {
+      return printed(handed.block, blockFileLine(blockFile));
+    }
+    const block = restatedBlock(handed.block, {kind: 'newTab'}, status);
+    if (block == null) {
+      return printed(
+        handed.block,
+        `⚠️ The handoff block is saved in ${blockPath}, but its Status line could not be found to correct: it still says the next session is opening in a new tab.`,
+      );
+    }
+    const saved = saveHandoffBlock(blockPath, block);
+    return printed(
+      block,
+      saved.kind === 'saved'
+        ? blockFileLine(saved)
+        : `⚠️ The corrected handoff block could NOT be saved to ${blockPath} (${saved.reason}): the file there still says the next session is opening in a new tab.`,
+    );
+  };
+  const failed = (
+    text: string,
+    status: HandoffBlockStatus,
+    extra: string[] = [],
+  ): ThreadHandoffResult => ({
     exitCode: 1,
     launch: null,
     lines: [
       `thread handoff: failed: ${text}`,
       ...extra,
-      ...blockLines,
+      ...restated(status),
       '',
       ...HANDOFF_STEP_FAILED_INSTRUCTIONS,
     ],
   });
   if (handed.followUpFailures.some((failure) => saysBeadsLocked(failure))) {
+    const detail = `the session WAS marked handed off, but: ${handed.followUpFailures.join('; ')}. No successor was started`;
     return beadsLockedDeferral(
-      `the session WAS marked handed off, but: ${handed.followUpFailures.join('; ')}. No successor was started`,
-      blockLines,
+      detail,
+      restated({detail, kind: 'deferred', reason: 'beadsLocked'}),
     );
   }
   if (handed.block === '' || handed.followUpFailures.length > 0) {
     return failed(
       `the session WAS marked handed off, but: ${handed.followUpFailures.join('; ')}. No successor was started.`,
+      {
+        detail: `a step after the handoff failed: ${handed.followUpFailures.join('; ')}`,
+        kind: 'notStarted',
+      },
     );
   }
   if (blockFile.kind === 'failed') {
     return failed(
       `writing ${blockPath} (the session WAS handed off; no successor was started): ${blockFile.reason}`,
+      {detail: 'the block file could not be saved', kind: 'notStarted'},
     );
   }
 
@@ -1099,12 +1137,20 @@ export async function handoffWithSuccessor(
   if (launched.kind === 'failed' && saysBeadsLocked(launched.reason)) {
     return beadsLockedDeferral(
       `the launch record could not be written (${launched.reason}). The session WAS handed off and no successor was started; the block is in ${blockPath}`,
-      blockLines,
+      restated({
+        detail: `the launch record could not be written (${launched.reason})`,
+        kind: 'deferred',
+        reason: 'beadsLocked',
+      }),
     );
   }
   if (launched.kind === 'failed') {
     return failed(
       `the launch record could not be written (${launched.reason}), so a second handoff could not be stopped; no successor was started. The session WAS handed off; the block is in ${blockPath}.`,
+      {
+        detail: `the launch record could not be written, so no tab was opened (${launched.reason})`,
+        kind: 'notStarted',
+      },
     );
   }
 
@@ -1122,8 +1168,17 @@ export async function handoffWithSuccessor(
       opened.kind === 'failed'
         ? opened.reason
         : `cmux printed ${JSON.stringify(opened.stdout.trim())}`;
+    // dfilh.8: cmux that failed outright opened no tab; one that timed out
+    // or printed no tab may have opened one, so that is not claimed either way.
+    const opensNothing = opened.kind === 'failed' && !opened.timedOut;
     return failed(
       `starting the successor (the session WAS handed off; the block is in ${blockPath}; no tab was confirmed): ${cmux}`,
+      opensNothing
+        ? {detail: `the new tab did not open (${cmux})`, kind: 'notStarted'}
+        : {
+            detail: `cmux did not confirm that the new tab opened (${cmux})`,
+            kind: 'startUnconfirmed',
+          },
     );
   }
   const launch: SuccessorLaunch = {
@@ -1147,6 +1202,10 @@ export async function handoffWithSuccessor(
     return {
       ...failed(
         `the successor tab ${refs.surfaceRef} ("${name}") is waiting on ${screen.label}. Nothing was answered and no key was sent: Justin answers it on the Mac. The session WAS handed off; the block is in ${blockPath}. The screen:`,
+        {
+          detail: `its tab ${refs.surfaceRef} ("${name}") is waiting on ${screen.label}, which Justin answers on the Mac`,
+          kind: 'startUnconfirmed',
+        },
         ['', ...quoteScreen(screen.text)],
       ),
       launch,
@@ -1161,6 +1220,10 @@ export async function handoffWithSuccessor(
     return {
       ...failed(
         `could not confirm the successor started within ${seconds} s (tab ${refs.surfaceRef}, "${name}"): ${screen.why}. The session WAS handed off; the block is in ${blockPath}.`,
+        {
+          detail: `its tab ${refs.surfaceRef} ("${name}") opened, but Claude Code was not seen there within ${seconds} s (${screen.why})`,
+          kind: 'startUnconfirmed',
+        },
         last,
       ),
       launch,
@@ -1409,6 +1472,76 @@ function noTabEnding(input: {
 }
 
 /**
+ * The compaction route (home-base-13h2s.7.9), called only with
+ * componentConfig.thread.handoff.compact on and no --to. Null means "not
+ * here": the session is not a mayor, or its bead cannot be read (the old
+ * paths then say why), so `thread handoff` goes on exactly as before.
+ */
+export async function compactionRoute(input: {
+  cwd: string;
+  deps?: CompactionHandoffDeps;
+  env: EnvLike;
+  options: ThreadHandoffCommandOptions;
+}): Promise<null | ThreadHandoffResult> {
+  const {cwd, env, options} = input;
+  const selected = selectSession({
+    env,
+    selector: null,
+    sessionIdOption: options.sessionId,
+  });
+  if (selected.kind !== 'found') return null;
+  const {session} = selected;
+  const {COMPACT_TRIAL_ENV, compactScope} = await import('./compact');
+  const scope = compactScope({
+    // A trial copy's variable does not route a real handoff (D2 is for hooks).
+    env: {...env, [COMPACT_TRIAL_ENV]: undefined},
+    knob: () => true,
+    role: () => ({kind: 'read', labels: session.bead.labels}),
+  });
+  if (scope.kind !== 'mayor') return null;
+
+  const own = env.CLAUDE_CODE_SESSION_ID ?? '';
+  if (session.sessionId !== own) {
+    return refuse(
+      `--session ${session.sessionId} is not the session this runs in (${own === '' ? 'CLAUDE_CODE_SESSION_ID is not set' : own}). A handoff by compaction compacts the tab it runs in, so it hands off only that session. Nothing was written.`,
+    );
+  }
+  if (options.model != null) {
+    return refuse(
+      '--model names a successor’s model, and a handoff by compaction starts no successor. Nothing was written.',
+    );
+  }
+  const compaction = await import('./handoff-compaction');
+  const deps = input.deps ?? (await compaction.realCompactionHandoffDeps());
+  if (options.dryRun) {
+    return {
+      exitCode: 0,
+      launch: null,
+      lines: compaction.compactionDryRunLines({
+        env,
+        modLoaded: deps.modLoaded({env, sessionId: session.sessionId}),
+        session,
+      }),
+    };
+  }
+  const numbers = realHandoffNumberReaders({env, fallbackDbs: [session.db]});
+  const ownNumber = ownHandoffNumber(session, numbers);
+  const chainNames = {chainNames: chainNamesKnob(cwd, env)};
+  return await compaction.handOffByCompaction({
+    chain:
+      successorMarks(session.bead.labels, ownNumber, chainNames).chain ?? null,
+    cwd,
+    deps,
+    env,
+    note: options.note,
+    now: options.now ?? new Date(),
+    own: ownNumber,
+    session,
+    style: options.style ?? outputStyle(),
+  });
+}
+
+/**
  * `thread handoff`, routed by the knob (D10). OFF: today's handOff() and
  * describeHandoffOutcome(), untouched. ON: --to links only, as today; every
  * other call goes through handoffWithSuccessor.
@@ -1424,6 +1557,15 @@ export async function threadHandoffCommand(
   const config = resolveThreadConfig({cwd, env});
   const {handoff} = config;
   const to = options.to?.trim() ?? '';
+
+  // home-base-13h2s.7.9 (epic home-base-13h2s.7 D3c): with
+  // componentConfig.thread.handoff.compact on, a MAYOR session hands off by
+  // compaction in its own tab. Off, `--to`, or not a mayor: nothing below
+  // changes, byte for byte.
+  if (handoff.compact && to === '') {
+    const routed = await compactionRoute({cwd, env, options});
+    if (routed != null) return routed;
+  }
 
   if (!handoff.successor) {
     // A problem that names the knob may be why it reads as off; nothing else

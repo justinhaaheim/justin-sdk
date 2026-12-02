@@ -81,6 +81,7 @@ import {
   REPLY_LABEL,
 } from './ask-format';
 import {newestSuccessor, successorsOf} from './chain-step';
+import {defaultUsedCheck} from './default-used-rule';
 import {handedOffAtOf} from './handoff-view';
 import {isOverarching, overarchingSetAt, pickOverarching} from './overarching';
 import {
@@ -791,6 +792,18 @@ export type MarkItem =
    * open bead the session created, is still undecided.
    */
   | {bead: TreeIssue; kind: 'undecided'}
+  /**
+   * home-base-qzftf.34 DU3: an open question of this session (Part 1's
+   * Questions for you) whose timer ran out unanswered, and whose default a
+   * session may take (`defaultUsedCheck`): mark it with `thread default-used`
+   * if you go ahead on it. `deadline` is ISO 8601.
+   */
+  | {
+      bead: TreeIssue;
+      deadline: string;
+      defaultText: string;
+      kind: 'defaultTimerRanOut';
+    }
   | {kind: 'unchecked'; reason: string; what: string};
 
 /**
@@ -1033,6 +1046,13 @@ export function whatToMark(
   created: Measured<CreatedBeads>,
   options: {
     /**
+     * home-base-qzftf.34 DU3: the time to judge question timers at, epoch ms.
+     * `thread status` passes it only with componentConfig.thread
+     * .defaultUsedPrompt on (home-base-qzftf.34.2 F1); absent, timers are not
+     * judged.
+     */
+    now?: number;
+    /**
      * home-base-jm5kg.5 D3: the chain's requests, read only with titleSummary
      * on; absent = not read (the summary prompt alone, as before).
      */
@@ -1074,6 +1094,29 @@ export function whatToMark(
   // home-base-jm5kg.11.2: the export does not hold this session's bead, so what
   // follows would read its silence as "no request filed" and name commands.
   if (model.exportBehind != null) return items;
+
+  // home-base-qzftf.34 DU3: each open question whose timer ran out with no
+  // answer, and whose default a session may take. A timer that cannot be read
+  // is said (rule 7), never read as "not run out".
+  if (options.now != null) {
+    for (const question of openQuestions(model)) {
+      const check = defaultUsedCheck(question, options.now);
+      if (check.kind === 'ranOut') {
+        items.push({
+          bead: question,
+          deadline: check.deadline.toISOString(),
+          defaultText: check.defaultText,
+          kind: 'defaultTimerRanOut',
+        });
+      } else if (check.kind === 'timerUnreadable') {
+        items.push({
+          kind: 'unchecked',
+          reason: check.reason,
+          what: `whether the timer of "${question.title}" ran out`,
+        });
+      }
+    }
+  }
 
   const openWork = status.kind === 'openWork';
   for (const node of beads.requests) {

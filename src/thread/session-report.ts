@@ -248,6 +248,12 @@ export type ReportLoad =
        */
       created: Measured<CreatedBeads>;
       /**
+       * componentConfig.thread.defaultUsedPrompt (home-base-qzftf.34.2 F1):
+       * only where it is on does What to mark judge question timers and name
+       * `thread default-used`.
+       */
+      defaultUsedPrompt: boolean;
+      /**
        * componentConfig.thread.handoff.successor: only where it is on does the
        * verdict name the handoff call (home-base-jm5kg.8).
        */
@@ -314,6 +320,7 @@ async function knobOn(
       /** componentConfig.thread.chainNames (home-base-l2ejg.11). */
       chainNames: boolean;
       compactQuestions: boolean;
+      defaultUsedPrompt: boolean;
       handoffSuccessor: boolean;
       ok: true;
       shortLabels: boolean;
@@ -328,6 +335,7 @@ async function knobOn(
         autoPickup: config.handoff.autoPickup,
         chainNames: config.chainNames,
         compactQuestions: config.compactQuestions,
+        defaultUsedPrompt: config.defaultUsedPrompt,
         handoffSuccessor: config.handoff.successor,
         ok: true,
         shortLabels: config.nameWorkspaces && config.workspaceDescription,
@@ -613,6 +621,7 @@ async function loadForReport(input: {
     compactQuestions: knob.compactQuestions,
     counts,
     created,
+    defaultUsedPrompt: knob.defaultUsedPrompt,
     handoffSuccessor: knob.handoffSuccessor,
     // home-base-1rxt0.10 R3 (Justin, 2026-11-12: "print into the cc mayor
     // session -- ie a place where we can actually act on it"): only a mayor
@@ -1132,6 +1141,15 @@ export function markLine(item: MarkItem): MarkView {
         sub: [],
         text: `⚠️ Could not check ${item.what}: ${item.reason}.`,
       };
+    case 'defaultTimerRanOut':
+      // home-base-qzftf.34 DU3. By bead id: a Q id two questions share is
+      // refused, and the bead id never is.
+      return {
+        code: sdkRun(`thread default-used ${item.bead.id}`),
+        sub: [],
+        // home-base-qzftf.34.2 F2: a default that waits for him is never used.
+        text: `Justin did not answer "${item.bead.title}" (${item.bead.id}) before its timer ran out at ${item.deadline}. A default that waits for his answer (it builds or changes nothing until he answers) is never used: leave the question open. If you go ahead on its default (${item.defaultText}) and it builds or changes something, mark it, so it leaves his inbox:`,
+      };
   }
 }
 
@@ -1309,6 +1327,9 @@ export function renderThreadStatus(
   const marks = [
     ...whatToMark(load.model, load.status, load.created, {
       ...(load.overarching != null ? {overarching: load.overarching} : {}),
+      // home-base-qzftf.34.2 F1: timers are judged only with the knob on;
+      // without `now`, whatToMark names no defaultTimerRanOut item.
+      ...(load.defaultUsedPrompt ? {now: options.now.getTime()} : {}),
       pickup: load.pickup,
       shortLabels: load.shortLabels,
       titleSummary: load.titleSummary,

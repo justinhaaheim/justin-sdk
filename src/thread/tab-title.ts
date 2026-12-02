@@ -9,8 +9,9 @@
  *   own `cmux-surface:` label, never a guess: no label, no rename.
  * - The PREDECESSOR's tab is marked handed off by `thread handoff` right after
  *   the successor's tab opened, on the caller's own CMUX_SURFACE_ID
- *   (handoff-successor.ts), with handedOffTabTitle below. A session labelled
- *   handed-off is never renamed here, so the mark stays.
+ *   (handoff-successor.ts), with handedOffTabTitle below. A session that
+ *   handed off (handedOffByLabels) is never renamed here, so the mark stays;
+ *   one whose handoff was refused or deferred never got the mark, and is.
  *
  * IDEMPOTENT WITHOUT READING cmux. tab-titles.jsonl records every title this
  * module set, AFTER the rename succeeded. A tab whose newest record already
@@ -39,7 +40,7 @@ import {
   AUTO_TITLE_LABEL,
   CMUX_SURFACE_LABEL_PREFIX,
   CONTINUES_LABEL_PREFIX,
-  HANDED_OFF_LABEL,
+  handedOffByLabels,
   labelValue,
 } from './session-bead';
 import {handoffNumberText, sessionMarksOf, sessionName} from './session-name';
@@ -189,7 +190,14 @@ export async function syncTabTitle(input: {
   if (!labels.some((label) => label.startsWith(CONTINUES_LABEL_PREFIX))) {
     return {kind: 'skipped', reason: 'not a successor (no continues: label)'};
   }
-  if (labels.includes(HANDED_OFF_LABEL)) {
+  // home-base-dfilh.10: handedOffByLabels, not the handed-off label alone.
+  // The handed-off mark is written only after the successor's tab opened
+  // (handoff-successor.ts step 7, exit 0). A handoff the gate refused or
+  // deferred wrote `handed-off` and never reached step 7, so its tab still
+  // carries its own name and the session is still the live one: its tab keeps
+  // following its name. With the label alone, a renamed refused session's tab
+  // kept its old name.
+  if (handedOffByLabels(labels)) {
     return {
       kind: 'skipped',
       reason: 'the session handed off, so its tab keeps the handed-off mark',

@@ -46,7 +46,7 @@ import {
 } from 'fs';
 import {dirname, join, resolve} from 'path';
 
-import {sdkRun} from '../sdk-invocation';
+import {SDK_HANDOFF_CALL, sdkRun} from '../sdk-invocation';
 import {findTranscript} from './facts';
 import {threadsStateDir} from './paths';
 import {MAYOR_ROLE_LABEL} from './session-bead';
@@ -241,24 +241,6 @@ export function readSessionRole(input: {
     : {kind: 'unreadable', reason: found.reason};
 }
 
-/**
- * usage-check's question (D6): is this top-level session a mayor in scope?
- * The knob was already found on by usage-check's own config walk, so only the
- * role is read, and only when a wind-down directive is about to be emitted.
- */
-export function compactMayorForWindDown(input: {
-  env: EnvLike;
-  sessionId: null | string;
-}): boolean {
-  return (
-    compactScope({
-      env: {...input.env, [COMPACT_TRIAL_ENV]: undefined},
-      knob: () => true,
-      role: () => readSessionRole(input),
-    }).kind === 'mayor'
-  );
-}
-
 // ---------------------------------------------------------------------------
 // The guidance (D8)
 // ---------------------------------------------------------------------------
@@ -346,8 +328,11 @@ export function compactHookLogPath(env: EnvLike, sessionId: string): string {
 }
 
 export interface PreparedState {
-  /** The question's bead id, or null when filing it failed. */
+  /** The question's bead id, or null when none was filed. */
   askId: null | string;
+  /** Set by the compact-handoff mod when its compaction did not start (home-base-13h2s.7.9). */
+  failedAt?: null | string;
+  failure?: null | string;
   note: null | string;
   preparedAt: string;
 }
@@ -373,7 +358,13 @@ export function readPreparedState(path: string): PreparedRead {
     }
     return {
       kind: 'read',
-      state: {askId: text(raw.askId), note: text(raw.note), preparedAt},
+      state: {
+        askId: text(raw.askId),
+        failedAt: text(raw.failedAt),
+        failure: text(raw.failure),
+        note: text(raw.note),
+        preparedAt,
+      },
     };
   } catch (error) {
     return {kind: 'unreadable', reason: `${path}: ${errorText(error)}`};
@@ -737,6 +728,8 @@ export async function runCompactContextHook(input: {
 
 function parsePayload(stdin: string): {
   agentId: null | string;
+  /** The text typed after /compact, or the compact-handoff mod's instructions. */
+  customInstructions: null | string;
   cwd: null | string;
   hadCustomInstructions: boolean;
   sessionId: null | string;
@@ -754,6 +747,7 @@ function parsePayload(stdin: string): {
     typeof value === 'string' && value !== '' ? value : null;
   return {
     agentId: text(raw.agent_id),
+    customInstructions: text(raw.custom_instructions),
     cwd: text(raw.cwd),
     hadCustomInstructions: text(raw.custom_instructions) != null,
     sessionId: text(raw.session_id),
@@ -824,6 +818,11 @@ export async function runCompactGuidanceHook(input: {
       note: prepared.kind === 'read' ? prepared.state.note : null,
       template: template.text,
     });
+    // home-base-13h2s.7.11: a compaction the compact-handoff mod starts passes
+    // this same guidance as its instructions, and Claude Code hands them to
+    // this hook as custom_instructions. Printing it again would give the
+    // summarizer the guidance twice, so the hook prints nothing then.
+    const alreadyGiven = payload.customInstructions?.trim() === guidance.trim();
 
     const problems: string[] = [];
     if (prepared.kind === 'unreadable') {
@@ -837,6 +836,7 @@ export async function runCompactGuidanceHook(input: {
         `${JSON.stringify({
           at: (input.now ?? new Date()).toISOString(),
           hadCustomInstructions: payload.hadCustomInstructions,
+          ...(alreadyGiven ? {customInstructionsAreTheGuidance: true} : {}),
           trigger: payload.trigger,
           // A trial's line is test data and says so (home-base-13h2s.7.2;
           // the test-data-marker rule). A mayor's line is unchanged.
@@ -851,7 +851,7 @@ export async function runCompactGuidanceHook(input: {
     return {
       exitCode: 0,
       stderr: problems.map((p) => `compact-guidance: ${p}\n`).join(''),
-      stdout: `${guidance}\n`,
+      stdout: alreadyGiven ? '' : `${guidance}\n`,
     };
   } catch {
     return silent;
@@ -988,26 +988,43 @@ export interface CompactCommandResult {
   stdout: string;
 }
 
-const PREPARE_CONTEXT = [
-  'Step 1: Type `/compact` in this tab, with no text after it. The summary instructions come from the PreCompact hook.',
-  'Step 2: After the compaction, send any message (for example `continue`). After a /compact no turn runs until you type.',
-];
+/** Bare `thread compact` since home-base-13h2s.7.9: the agent runs thread handoff. */
+export const FOLDED_INTO_HANDOFF = `thread compact: refused, nothing was written: a compaction is now a way \`thread handoff\` hands off. Run \`${SDK_HANDOFF_CALL} --note "<one line>"\` bare, from the repository root; with ${COMPACT_KNOB_PATH} on in a mayor session it hands off by compaction in this tab. \`thread compact --done\` stays: it is the step after the compaction.\n`;
 
 /**
- * The last paragraph `thread compact` prints (home-base-13h2s.7.5 G5). It
- * forbids new work, never the end-of-turn report: every session still runs
- * `thread status` and sends its report before it yields
- * (status-report-format.md), and that is a tool call.
+ * What a read or write the Claude Code sandbox refused says (home-base-13h2s.7.12).
+ * Live run 20261202T071108Z: a sandboxed `--done` could not read the main
+ * beads database ("SQLITE_PROTOCOL: locking protocol"); the sandbox's other
+ * refusals read EPERM or "Operation not permitted".
  */
-const CLOSING =
-  '**Now:** start no new work: no subagent, no background shell, no new task. Finish this turn as usual, with your report. In your final message, tell Justin to type `/compact` in this tab, with no text after it, and then to send any message so the session continues.';
+const SANDBOX_REFUSAL = /SQLITE_PROTOCOL|\bEPERM\b|operation not permitted/iu;
+
+/** The sentence `--done` ends a refusal or failure with when the sandbox looks like the cause. */
+export const SANDBOX_RETRY_HINT =
+  'This looks like the Claude Code sandbox: run the same command again with the sandbox off.';
+
+/** Whether a reason names one of the sandbox's refusals. */
+export function looksLikeSandboxRefusal(text: string): boolean {
+  return SANDBOX_REFUSAL.test(text);
+}
 
 function refused(reason: string): CompactCommandResult {
+  const hint = looksLikeSandboxRefusal(reason) ? ` ${SANDBOX_RETRY_HINT}` : '';
   return {
     exitCode: 2,
-    stderr: `thread compact: refused, nothing was written: ${reason}. The switch is ${COMPACT_KNOB_PATH} (default false); without it, hand off with \`thread handoff\`.\n`,
+    stderr: `thread compact: refused, nothing was written: ${reason}. The switch is ${COMPACT_KNOB_PATH} (default false); without it, hand off with \`thread handoff\`.${hint}\n`,
     stdout: '',
   };
+}
+
+/** `--done`'s stderr: one line per failure, then the sandbox hint when one names it. */
+function doneFailureText(failures: readonly string[]): string {
+  const lines = failures
+    .map((f) => `thread compact --done: ⚠️ ${f}\n`)
+    .join('');
+  return failures.some(looksLikeSandboxRefusal)
+    ? `${lines}thread compact --done: ${SANDBOX_RETRY_HINT}\n`
+    : lines;
 }
 
 /** The refusal in a trial copy (F4): it names the trial, not the knob. */
@@ -1019,95 +1036,6 @@ function refusedInTrial(trial: string): CompactCommandResult {
     exitCode: 2,
     stderr: `thread compact: refused, nothing was written: ${TRIAL_REFUSAL} (${COMPACT_TRIAL_ENV}=${trial} is set). A trial writes nothing to beads and files no question.\n`,
     stdout: '',
-  };
-}
-
-async function compactPrepare(input: {
-  cwd: string;
-  deps: CompactDeps;
-  env: EnvLike;
-  note: null | string;
-  now: Date;
-  session: Extract<SessionLookup, {kind: 'found'}>;
-}): Promise<CompactCommandResult> {
-  const {cwd, deps, env, now, session} = input;
-  const note =
-    input.note == null || input.note.replace(/\s+/g, ' ').trim() === ''
-      ? null
-      : input.note.replace(/\s+/g, ' ').trim();
-  const failures: string[] = [];
-
-  const template = readCompactGuidanceTemplate();
-  if (!template.ok) {
-    return {
-      exitCode: 1,
-      stderr: `thread compact: nothing was written: the guidance template could not be read: ${template.reason}\n`,
-      stdout: '',
-    };
-  }
-
-  const asked = await deps.fileQuestion({
-    context: PREPARE_CONTEXT,
-    cwd,
-    env,
-    sessionId: session.sessionId,
-  });
-  if (!asked.ok) {
-    return {
-      exitCode: 1,
-      stderr: `thread compact: the question to Justin was NOT filed, and nothing else was written: ${asked.reason}\n`,
-      stdout: '',
-    };
-  }
-
-  const noted = await deps.appendBeadNote({
-    beadId: session.beadId,
-    db: session.db,
-    env,
-    existing: session.notes,
-    now,
-    text:
-      note == null ? 'compaction prepared' : `compaction prepared — ${note}`,
-  });
-  if (!noted.ok) {
-    failures.push(`the session bead's note was not written: ${noted.reason}`);
-  }
-
-  const statePath = preparedStatePath(env, session.sessionId);
-  try {
-    writePreparedState(statePath, {
-      askId: asked.id,
-      note,
-      preparedAt: now.toISOString(),
-    });
-  } catch (error) {
-    failures.push(
-      `the note was not saved for the PreCompact hook (${statePath}): ${errorText(error)}`,
-    );
-  }
-
-  const block = await deps.buildBlock({
-    cwd,
-    env,
-    note,
-    now,
-    sessionBeadId: session.beadId,
-    sessionId: session.sessionId,
-  });
-  if (!block.ok) failures.push(block.reason);
-
-  const asId = asked.shortId ?? asked.id;
-  const stdout = [
-    `🗜️ **COMPACTION PREPARED** — question ${asId} asks Justin to type /compact in this tab.`,
-    '**The summary guidance** (the PreCompact hook gives Claude Code this text, with the note):',
-    buildCompactGuidance({note, template: template.text}),
-    block.ok ? block.text : '⚠️ The handoff block could not be built.',
-    CLOSING,
-  ].join('\n\n');
-  return {
-    exitCode: failures.length > 0 ? 1 : 0,
-    stderr: failures.map((f) => `thread compact: ⚠️ ${f}\n`).join(''),
-    stdout: `${stdout}\n`,
   };
 }
 
@@ -1138,6 +1066,7 @@ async function compactDone(input: {
   });
   let number: null | number = null;
   let trigger: null | string = null;
+  let lastAt: null | string = null;
   if (transcript.kind === 'missing') {
     failures.push(`the transcript was not found: ${transcript.reason}`);
   } else {
@@ -1149,9 +1078,59 @@ async function compactDone(input: {
     } else {
       number = read.boundaries.length;
       trigger = read.boundaries.at(-1)?.trigger ?? null;
+      lastAt = read.boundaries.at(-1)?.at ?? null;
     }
   }
   const which = `#${number ?? '?'} (${trigger ?? 'trigger unknown'})`;
+
+  // home-base-13h2s.7.9: the compact-handoff mod said its compaction did not
+  // start, and no compaction came after the request. Ask Justin to type
+  // /compact (once), keep the request, record nothing as continued.
+  const compactedSince =
+    state != null &&
+    lastAt != null &&
+    Date.parse(lastAt) > Date.parse(state.preparedAt);
+  if (state?.failedAt != null && !compactedSince) {
+    const reason = `the compact-handoff mod could not start it: ${state.failure ?? 'no reason recorded'}`;
+    if (state.askId != null) {
+      return {
+        exitCode: 0,
+        stderr: '',
+        stdout: `🗜️ **NOT COMPACTED YET** — ${reason}. Question ${state.askId} already asks Justin to type /compact in this tab. End your turn; after he does, run this again.\n`,
+      };
+    }
+    const asked = await deps.fileQuestion({
+      context: [
+        `Why: ${reason}.`,
+        'Step 1: Type `/compact` in this tab, with no text after it.',
+        'Step 2: After the compaction, send any message (for example `continue`).',
+      ],
+      cwd,
+      env,
+      sessionId: session.sessionId,
+    });
+    if (!asked.ok) {
+      return {
+        exitCode: 1,
+        stderr: doneFailureText([
+          `${reason}, and the question asking Justin to type /compact was NOT filed: ${asked.reason}`,
+        ]),
+        stdout: '',
+      };
+    }
+    try {
+      writePreparedState(statePath, {...state, askId: asked.id});
+    } catch (error) {
+      failures.push(
+        `${statePath} was not updated with ${asked.id}: ${errorText(error)}`,
+      );
+    }
+    return {
+      exitCode: failures.length > 0 ? 1 : 0,
+      stderr: doneFailureText(failures),
+      stdout: `🗜️ **NOT COMPACTED** — ${reason}. Question ${asked.shortId ?? asked.id} asks Justin to type /compact in this tab. End your turn now with your report; after the compaction, run this again.\n`,
+    };
+  }
 
   if (state?.askId != null) {
     const answered = await deps.answerQuestion({
@@ -1214,14 +1193,15 @@ async function compactDone(input: {
   ].join('\n\n');
   return {
     exitCode: failures.length > 0 ? 1 : 0,
-    stderr: failures.map((f) => `thread compact --done: ⚠️ ${f}\n`).join(''),
+    stderr: doneFailureText(failures),
     stdout: `${stdout}\n`,
   };
 }
 
 /**
- * `thread compact [--note "<line>"]` and `thread compact --done`. Returns what
- * to print; the CLI prints it. Exit 2 means nothing was written.
+ * `thread compact --done` (bare `thread compact` refuses: folded into thread
+ * handoff, home-base-13h2s.7.9). Returns what to print; the CLI prints it.
+ * Exit 2 means nothing was written.
  */
 export async function runThreadCompact(input: {
   cwd?: string;
@@ -1236,6 +1216,10 @@ export async function runThreadCompact(input: {
   const cwd = input.cwd ?? process.cwd();
   const now = input.now ?? new Date();
   const deps = input.deps ?? realCompactDeps;
+
+  // home-base-13h2s.7.9 (D3c): the step before is folded into thread handoff.
+  if (!input.done)
+    return {exitCode: 2, stderr: FOLDED_INTO_HANDOFF, stdout: ''};
 
   const sid = sessionIdFrom(input.sessionId, env);
   if (!sid.ok) return refused(sid.reason);
@@ -1275,14 +1259,5 @@ export async function runThreadCompact(input: {
     return refused(`this session has no session bead: ${found.reason}`);
   }
 
-  return input.done
-    ? await compactDone({cwd, deps, env, now, session: found})
-    : await compactPrepare({
-        cwd,
-        deps,
-        env,
-        note: input.note,
-        now,
-        session: found,
-      });
+  return await compactDone({cwd, deps, env, now, session: found});
 }

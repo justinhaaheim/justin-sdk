@@ -58,6 +58,12 @@ import {handoffNumberText} from './session-name';
 
 /** What happened to the new tab. */
 export type HandoffSummaryTab =
+  /**
+   * Exit 0 by compaction (home-base-13h2s.7.9): no tab, this session continues
+   * here. `question` is set when nothing will start the compaction by itself
+   * and Justin was asked to type /compact.
+   */
+  | {kind: 'compaction'; question: null | {id: string; reason: string}}
   | {detail: string; kind: 'deferred'; reason: HandoffDeferralReason}
   /** Exit 0 with the successor switch off: handed off, no tab (fix round F1). */
   | {kind: 'noTab'}
@@ -95,6 +101,9 @@ export const HANDOFF_SUMMARY_TITLE = 'Handed off';
 /** Exit 0 with the successor switch off: no tab opens (fix round F1). */
 export const HANDOFF_NO_TAB_TITLE = 'Handed off, no new tab';
 
+/** Exit 0 by compaction: this tab compacts and continues (home-base-13h2s.7.9). */
+export const HANDOFF_COMPACTION_TITLE = 'Handed off by compaction';
+
 /** The heading after a refusal (exit 3): no new session started (dfilh.6 R1). */
 export const HANDOFF_REFUSED_TITLE = 'Handoff refused: no new session started';
 
@@ -109,6 +118,8 @@ function headingOf(tab: HandoffSummaryTab): {emoji: string; title: string} {
       return {emoji: '🤝', title: HANDOFF_SUMMARY_TITLE};
     case 'noTab':
       return {emoji: '🤝', title: HANDOFF_NO_TAB_TITLE};
+    case 'compaction':
+      return {emoji: '🤝', title: HANDOFF_COMPACTION_TITLE};
     case 'refused':
       return {emoji: '⛔', title: HANDOFF_REFUSED_TITLE};
     case 'deferred':
@@ -197,6 +208,8 @@ function thisSessionText(input: HandoffSummaryInput): string {
       return own;
     case 'noTab':
       return `${own}. No new session was started: the next one starts from the block file.`;
+    case 'compaction':
+      return `${own}, which continues in this tab after the compaction: no new session starts.`;
     case 'refused':
       return `${own}, still the live one: no other session continues it. It can keep working here, or the next session can be started from the block file.`;
     case 'deferred':
@@ -207,29 +220,38 @@ function thisSessionText(input: HandoffSummaryInput): string {
 function summaryFields(input: HandoffSummaryInput): SummaryField[] {
   const next = successorNumber(input.own);
   const tab: SummaryField =
-    input.tab.kind === 'opened'
+    input.tab.kind === 'compaction'
       ? {
-          code: handoffFocusCommand(input.sessionBeadId, input.checkout),
-          label: 'New tab',
-          text: `${next} opened. Focus it:`,
+          code: null,
+          label: 'Compaction',
+          text:
+            input.tab.question == null
+              ? 'this tab compacts when this turn ends, and the session then continues by itself. Nothing else is needed.'
+              : `⚠️ nothing starts it by itself here (${input.tab.question.reason}): question ${input.tab.question.id} asks Justin to type /compact in this tab.`,
         }
-      : input.tab.kind === 'noTab'
+      : input.tab.kind === 'opened'
         ? {
-            code: null,
+            code: handoffFocusCommand(input.sessionBeadId, input.checkout),
             label: 'New tab',
-            text: 'none: componentConfig.thread.handoff.successor is off, so this command opens no tab.',
+            text: `${next} opened. Focus it:`,
           }
-        : input.tab.kind === 'refused'
+        : input.tab.kind === 'noTab'
           ? {
               code: null,
-              label: 'Why',
-              text: `the handoff was recorded, then refused (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
+              label: 'New tab',
+              text: 'none: componentConfig.thread.handoff.successor is off, so this command opens no tab.',
             }
-          : {
-              code: null,
-              label: 'Why',
-              text: `the handoff was recorded, then deferred (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
-            };
+          : input.tab.kind === 'refused'
+            ? {
+                code: null,
+                label: 'Why',
+                text: `the handoff was recorded, then refused (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
+              }
+            : {
+                code: null,
+                label: 'Why',
+                text: `the handoff was recorded, then deferred (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
+              };
   const chain = input.chain ?? null;
   return [
     ...(chain == null || chain === ''

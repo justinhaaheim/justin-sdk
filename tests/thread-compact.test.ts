@@ -30,20 +30,21 @@ import {
   compactHookLogPath,
   compactScope,
   compactSessionStartAddition,
+  FOLDED_INTO_HANDOFF,
   preparedStatePath,
   readCompactGuidanceTemplate,
   runCompactGuidanceHook,
   runThreadCompact,
+  SANDBOX_RETRY_HINT,
 } from '../src/thread/compact';
+import {COMPACTION_CONTINUE_PROMPT} from '../src/thread/handoff-compaction';
 import {MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
 import {
   stepThreadHooks,
   THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
 } from '../src/thread-hooks-setup';
 import {
-  COMPACT_WRAP_UP_DIRECTIVE,
   HANDOFF_WRAP_UP_DIRECTIVE,
-  resolveHandoffCompact,
   WRAP_UP_DIRECTIVE,
   wrapUpDirectiveFor,
 } from '../src/usage-check';
@@ -279,6 +280,76 @@ describe('thread compact-guidance --hook (PreCompact)', () => {
     });
   });
 
+  // home-base-13h2s.7.11. NEGATIVE CONTROL (run by hand, recorded on that
+  // bead): with `alreadyGiven` forced false in runCompactGuidanceHook, the
+  // first test fails on `stdout` (the guidance printed a second time).
+  test('custom_instructions already hold the guidance (the mod started it): prints nothing, logs it', async () => {
+    const state = tempDir();
+    const env = testEnv(state);
+    mkdirSync(join(state, 'compactions'), {recursive: true});
+    writeFileSync(
+      preparedStatePath(env, SID),
+      JSON.stringify({note: 'resume at step 3', preparedAt: 'x'}),
+    );
+    const first = await runCompactGuidanceHook({
+      env,
+      now: new Date('2026-12-02T12:00:00Z'),
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload(),
+    });
+    // What the mod passes is the same build of the guidance, the note included.
+    const modInstructions = first.stdout.trimEnd();
+    expect(modInstructions).toContain('resume at step 3');
+    const result = await runCompactGuidanceHook({
+      env,
+      now: new Date('2026-12-02T12:00:01Z'),
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload({
+        custom_instructions: modInstructions,
+        trigger: 'plugin',
+      }),
+    });
+    expect(result).toEqual({exitCode: 0, stderr: '', stdout: ''});
+    const lines = readFileSync(compactHookLogPath(env, SID), 'utf8')
+      .trim()
+      .split('\n');
+    expect(JSON.parse(lines[1] ?? '')).toEqual({
+      at: '2026-12-02T12:00:01.000Z',
+      customInstructionsAreTheGuidance: true,
+      hadCustomInstructions: true,
+      trigger: 'plugin',
+    });
+  });
+
+  test('custom_instructions that differ from the guidance: the guidance is still printed', async () => {
+    const state = tempDir();
+    const env = testEnv(state);
+    mkdirSync(join(state, 'compactions'), {recursive: true});
+    writeFileSync(
+      preparedStatePath(env, SID),
+      JSON.stringify({note: 'resume at step 3', preparedAt: 'x'}),
+    );
+    const plain = await runCompactGuidanceHook({
+      env,
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload(),
+    });
+    // The guidance without its note is not what this hook would print.
+    const withoutNote = plain.stdout.split(
+      '\n\nThe session saved this note',
+    )[0];
+    const result = await runCompactGuidanceHook({
+      env,
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload({custom_instructions: withoutNote}),
+    });
+    expect(result.stdout).toBe(plain.stdout);
+  });
+
   test('a subagent payload prints nothing', async () => {
     const result = await runCompactGuidanceHook({
       env: testEnv(tempDir()),
@@ -414,8 +485,8 @@ function transcriptWith(triggers: string[]): string {
   return path;
 }
 
-describe('thread compact (D3) and --done (D5)', () => {
-  for (const done of [false, true]) {
+describe('thread compact (D3c: folded into thread handoff) and --done (D5)', () => {
+  for (const done of [true]) {
     test(`knob off: ${done ? '--done' : 'prepare'} exits 2 and writes nothing`, async () => {
       const state = tempDir();
       const {calls, deps} = fakeDeps({knob: false, role: 'mayor'});
@@ -450,7 +521,7 @@ describe('thread compact (D3) and --done (D5)', () => {
     const {deps} = fakeDeps({knob: true, role: 'none'});
     const result = await runThreadCompact({
       deps,
-      done: false,
+      done: true,
       env: testEnv(tempDir()),
       note: 'x',
       sessionId: SID,
@@ -458,7 +529,7 @@ describe('thread compact (D3) and --done (D5)', () => {
     expect(result.exitCode).toBe(2);
   });
 
-  for (const done of [false, true]) {
+  for (const done of [true]) {
     test(`F4: in a trial copy, ${done ? '--done' : 'prepare'} refuses by naming the trial, and writes nothing`, async () => {
       const state = tempDir();
       const {calls, deps} = fakeDeps({knob: true, role: 'mayor'});
@@ -491,38 +562,77 @@ describe('thread compact (D3) and --done (D5)', () => {
     });
   }
 
-  test('knob on, mayor: --note files the P0 question, notes, saves, prints guidance and block', async () => {
+  test('D3c: bare thread compact refuses whatever the knob and role say, writes nothing, and names thread handoff', async () => {
+    for (const knob of [false, true]) {
+      const state = tempDir();
+      const {calls, deps} = fakeDeps({knob, role: 'mayor'});
+      const result = await runThreadCompact({
+        deps,
+        done: false,
+        env: testEnv(state),
+        note: 'x',
+        sessionId: SID,
+      });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toBe(FOLDED_INTO_HANDOFF);
+      expect(result.stderr).toContain(
+        './node_modules/.bin/justin-sdk thread handoff',
+      );
+      expect(calls).toEqual({answers: [], notes: [], questions: 0});
+      expect(existsSync(join(state, 'compactions'))).toBe(false);
+    }
+  });
+
+  test('--done after the mod reported a failure and no compaction since: files the P0 once, keeps the request, records nothing as continued', async () => {
     const state = tempDir();
     const env = testEnv(state);
-    const {calls, deps} = fakeDeps({knob: true, role: 'mayor'});
-    const result = await runThreadCompact({
+    mkdirSync(join(state, 'compactions'), {recursive: true});
+    writeFileSync(
+      preparedStatePath(env, SID),
+      JSON.stringify({
+        askId: null,
+        failedAt: '2026-11-30T12:00:05Z',
+        failure: 'a hook skipped it',
+        kind: 'compaction-request',
+        note: 'x',
+        preparedAt: '2026-11-30T12:00:00Z',
+      }),
+    );
+    const {calls, deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      // The one boundary is BEFORE the request: not a compaction since.
+      transcript: transcriptWith(['auto']),
+    });
+    const first = await runThreadCompact({
       deps,
-      done: false,
+      done: true,
       env,
-      note: 'x',
-      now: new Date('2026-11-30T12:00:00Z'),
+      note: null,
       sessionId: SID,
     });
-    expect(result.exitCode).toBe(0);
+    expect(first.exitCode).toBe(0);
+    expect(first.stdout).toContain('NOT COMPACTED');
+    expect(first.stdout).toContain('a hook skipped it');
     expect(calls.questions).toBe(1);
-    expect(calls.notes).toEqual(['compaction prepared — x']);
+    expect(calls.notes).toEqual([]);
     expect(
-      JSON.parse(readFileSync(preparedStatePath(env, SID), 'utf8')),
-    ).toEqual({
-      askId: 'hb-q1',
-      note: 'x',
-      preparedAt: '2026-11-30T12:00:00.000Z',
+      (
+        JSON.parse(readFileSync(preparedStatePath(env, SID), 'utf8')) as {
+          askId: string;
+        }
+      ).askId,
+    ).toBe('hb-q1');
+    const second = await runThreadCompact({
+      deps,
+      done: true,
+      env,
+      note: null,
+      sessionId: SID,
     });
-    expect(result.stdout).toContain('Q431');
-    expect(result.stdout).toContain('8. Identifiers.');
-    expect(result.stdout).toContain('🤝 **HANDOFF** block (note: x)');
-    // G5 (home-base-13h2s.7.5): the closing forbids new work, never the
-    // end-of-turn report, which needs `thread status`, a tool call.
-    expect(result.stdout.endsWith('\n')).toBe(true);
-    expect(result.stdout.trimEnd().split('\n\n').at(-1)).toBe(
-      '**Now:** start no new work: no subagent, no background shell, no new task. Finish this turn as usual, with your report. In your final message, tell Justin to type `/compact` in this tab, with no text after it, and then to send any message so the session continues.',
-    );
-    expect(result.stdout).not.toContain('no tool call');
+    expect(second.exitCode).toBe(0);
+    expect(second.stdout).toContain('already asks Justin');
+    expect(calls.questions).toBe(1);
   });
 
   test('knob on, mayor: --done answers, notes #N (trigger), prints the block and removes the state', async () => {
@@ -575,6 +685,178 @@ describe('thread compact (D3) and --done (D5)', () => {
 
   test('the question is the one the bead names', () => {
     expect(COMPACT_QUESTION).toBe('Type /compact in this tab (no text needed)');
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+/**
+ * home-base-13h2s.7.12 (option a). Live run 20261202T071108Z: a sandboxed
+ * `thread compact --done` could not read the main beads database and refused,
+ * so nothing was recorded as continued. The continue prompt now says to run it
+ * with the sandbox off, and a refusal or failure that names the sandbox's
+ * errors ends with a hint to run it again with the sandbox off.
+ *
+ * NEGATIVE CONTROLS (run by hand, recorded on home-base-13h2s.7.12):
+ *  - looksLikeSandboxRefusal always false: the three bead-read tests, the
+ *    bead-note test and the question test fail (5 fail, 3 pass);
+ *  - the continue prompt back to "run `…`, then carry on.": the prompt test
+ *    here and the request check in thread-compact-real-br fail.
+ */
+describe('--done and the Claude Code sandbox (home-base-13h2s.7.12)', () => {
+  const HINT =
+    'This looks like the Claude Code sandbox: run the same command again with the sandbox off.';
+  const NONE: Calls = {answers: [], notes: [], questions: 0};
+
+  test('the continue prompt says to run --done with the sandbox off, and why', () => {
+    expect(COMPACTION_CONTINUE_PROMPT).toBe(
+      'Compaction finished: run `bun run justin-sdk thread compact --done` with the sandbox off (it reads and writes the beads database, which the sandbox can refuse with SQLITE_PROTOCOL), then carry on.',
+    );
+  });
+
+  test('the hint is the decided sentence', () => {
+    expect(SANDBOX_RETRY_HINT).toBe(HINT);
+  });
+
+  for (const cause of [
+    'SQLITE_PROTOCOL: locking protocol',
+    'open /x/.beads/beads.db-shm: EPERM',
+    'Operation not permitted (os error 1)',
+  ]) {
+    test(`a bead read the sandbox refused (${cause}): exit 2, the refusal ends with the hint, nothing written`, async () => {
+      const state = tempDir();
+      const {calls, deps} = fakeDeps({knob: true, role: 'mayor'});
+      const result = await runThreadCompact({
+        deps: {
+          ...deps,
+          // The live run's text, with the cause swapped in.
+          lookUpSession: () => ({
+            kind: 'none',
+            reason: `could not read session bead hb-s1: could not read the schema of /x/.beads/beads.db: ${cause}`,
+          }),
+        },
+        done: true,
+        env: testEnv(state),
+        note: null,
+        sessionId: SID,
+      });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain(
+        'whether this is a mayor session is unknown',
+      );
+      expect(result.stderr).toContain(cause);
+      expect(result.stderr.endsWith(`. ${HINT}\n`)).toBe(true);
+      expect(calls).toEqual(NONE);
+      expect(existsSync(join(state, 'compactions'))).toBe(false);
+    });
+  }
+
+  test('the bead note the sandbox refused: exit 1, the failure, then the hint on its own line', async () => {
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['manual']),
+    });
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        appendBeadNote: () =>
+          Promise.resolve({
+            ok: false,
+            reason: 'br update hb-s1 failed: SQLITE_PROTOCOL: locking protocol',
+          }),
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe(
+      `thread compact --done: ⚠️ the session bead's note was not written: br update hb-s1 failed: SQLITE_PROTOCOL: locking protocol\nthread compact --done: ${HINT}\n`,
+    );
+  });
+
+  test('the question the sandbox refused after the mod failed: exit 1, the failure, then the hint', async () => {
+    const state = tempDir();
+    const env = testEnv(state);
+    mkdirSync(join(state, 'compactions'), {recursive: true});
+    writeFileSync(
+      preparedStatePath(env, SID),
+      JSON.stringify({
+        askId: null,
+        failedAt: '2026-11-30T12:00:05Z',
+        failure: 'a hook skipped it',
+        kind: 'compaction-request',
+        note: 'x',
+        preparedAt: '2026-11-30T12:00:00Z',
+      }),
+    );
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['auto']),
+    });
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        fileQuestion: () =>
+          Promise.resolve({ok: false, reason: 'br create: EPERM'}),
+      },
+      done: true,
+      env,
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('was NOT filed: br create: EPERM\n');
+    expect(result.stderr.endsWith(`thread compact --done: ${HINT}\n`)).toBe(
+      true,
+    );
+  });
+
+  test('a refusal or failure the sandbox did not cause carries no hint', async () => {
+    const notMayor = await runThreadCompact({
+      deps: fakeDeps({knob: true, role: 'other'}).deps,
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(notMayor.exitCode).toBe(2);
+    expect(notMayor.stderr).not.toContain('sandbox');
+
+    const noBead = await runThreadCompact({
+      deps: fakeDeps({knob: true, role: 'none'}).deps,
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(noBead.exitCode).toBe(2);
+    expect(noBead.stderr).not.toContain('sandbox');
+
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['manual']),
+    });
+    const otherWrite = await runThreadCompact({
+      deps: {
+        ...deps,
+        appendBeadNote: () =>
+          Promise.resolve({
+            ok: false,
+            reason: 'br update hb-s1 failed: issue not found',
+          }),
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(otherWrite.exitCode).toBe(1);
+    expect(otherWrite.stderr).not.toContain('sandbox');
   });
 });
 
@@ -647,52 +929,20 @@ describe('session-start after a compaction (D5)', () => {
   });
 });
 
-describe('the wind-down directive (D6)', () => {
-  test('knob off (compactMayor false or absent): the handoff directive, unchanged', () => {
+describe('the wind-down directive (D3c: no compaction directive)', () => {
+  test('a top-level session gets the handoff directive by the successor knob alone; a subagent never', () => {
     expect(wrapUpDirectiveFor({handoffSuccessor: true, scope: 'session'})).toBe(
       HANDOFF_WRAP_UP_DIRECTIVE,
     );
     expect(
-      wrapUpDirectiveFor({
-        compactMayor: false,
-        handoffSuccessor: true,
-        scope: 'session',
-      }),
-    ).toBe(HANDOFF_WRAP_UP_DIRECTIVE);
-  });
-
-  test('a top-level mayor in scope gets the compaction directive; a subagent never', () => {
-    expect(
-      wrapUpDirectiveFor({
-        compactMayor: true,
-        handoffSuccessor: true,
-        scope: 'session',
-      }),
-    ).toBe(COMPACT_WRAP_UP_DIRECTIVE);
-    expect(
-      wrapUpDirectiveFor({
-        compactMayor: true,
-        handoffSuccessor: true,
-        scope: 'subagent',
-      }),
+      wrapUpDirectiveFor({handoffSuccessor: false, scope: 'session'}),
     ).toBe(WRAP_UP_DIRECTIVE);
-    expect(COMPACT_WRAP_UP_DIRECTIVE).toContain(
-      'bun run justin-sdk thread compact --note',
-    );
-  });
-
-  test('the knob walk: default off, project over user', () => {
-    const file = (compact: unknown) => ({
-      componentConfig: {thread: {handoff: {compact}}},
-    });
-    expect(resolveHandoffCompact(null, null)).toBe(false);
-    expect(resolveHandoffCompact(null, file(true))).toBe(true);
-    expect(resolveHandoffCompact(file(false), file(true))).toBe(false);
-    expect(resolveHandoffCompact(file('yes'), null)).toBe(false);
+    expect(
+      wrapUpDirectiveFor({handoffSuccessor: true, scope: 'subagent'}),
+    ).toBe(WRAP_UP_DIRECTIVE);
+    expect(HANDOFF_WRAP_UP_DIRECTIVE).not.toContain('thread compact');
   });
 });
-
-// ---------------------------------------------------------------------------
 
 describe('install follows componentConfig.thread.handoff.compact', () => {
   function repo(options: {compact: boolean | null; dispatch: boolean}) {

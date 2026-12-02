@@ -87,9 +87,21 @@ export function repoOfBeadsDir(beadsDir: string, named: string | null): string {
 }
 
 /**
+ * home-base-qzftf.34.2 F3: a beads export a lookup could not read, by the
+ * repo it belongs to, so a listing can name each one and count them.
+ */
+export interface UnreadExport {
+  path: string;
+  reason: string;
+  repo: string;
+}
+
+/**
  * Every beads export the lookups read, once each: `firstDirs`, then every dir
  * the sessions index knows, without a gone worktree. Each is read whole, once
- * per path; one that cannot be read is in `problems`, never skipped silently.
+ * per path; one that cannot be read is in `problems` and `unread`, never
+ * skipped silently. `indexProblem` says the sessions index could not be read,
+ * so which exports to read is itself unknown.
  */
 function knownExports(input: {env: EnvLike; firstDirs?: readonly string[]}): {
   exports: {
@@ -97,14 +109,19 @@ function knownExports(input: {env: EnvLike; firstDirs?: readonly string[]}): {
     index: Extract<ReturnType<typeof readExportIndex>, {kind: 'read'}>['index'];
     named: null | string;
   }[];
+  indexProblem: null | string;
   problems: string[];
+  unread: UnreadExport[];
 } {
   const problems: string[] = [];
+  const unread: UnreadExport[] = [];
+  let indexProblem: null | string = null;
   const repoOf = new Map<string, null | string>();
   for (const dir of input.firstDirs ?? []) repoOf.set(dir, null);
   const index = readSessionIndex(input.env);
   if (index.kind === 'failed') {
-    problems.push(`the sessions index ${index.path}: ${index.error}`);
+    indexProblem = `the sessions index ${index.path}: ${index.error}`;
+    problems.push(indexProblem);
   }
   if (index.kind === 'read') {
     for (const session of index.sessions) {
@@ -122,13 +139,18 @@ function knownExports(input: {env: EnvLike; firstDirs?: readonly string[]}): {
     const read = readExportIndex(dir);
     if (read.kind === 'failed') {
       problems.push(`${read.path}: ${read.reason}`);
+      unread.push({
+        path: read.path,
+        reason: read.reason,
+        repo: repoOfBeadsDir(dir, named),
+      });
       continue;
     }
     if (readPaths.has(read.index.path)) continue;
     readPaths.add(read.index.path);
     exports.push({dir, index: read.index, named});
   }
-  return {exports, problems};
+  return {exports, indexProblem, problems, unread};
 }
 
 /**
@@ -161,6 +183,66 @@ export function locateQuestionBeads(input: {
     }
   }
   return {found, problems, unsure};
+}
+
+/**
+ * home-base-qzftf.34 DU4: every bead whose newest record carries `label`, in
+ * every export the sessions index knows (and `firstDirs`), once each, with the
+ * repo its export belongs to. An export that could not be read is in
+ * `unread`, by repo (home-base-qzftf.34.2 F3), as is one with a line that
+ * names the label and does not parse: a bead missing from `found` is then not
+ * known to be absent. `indexProblem` says the sessions index could not be
+ * read, so which repos there are is unknown. `readRepos` counts the repos
+ * whose exports were read whole.
+ */
+export function locateLabelledBeads(input: {
+  env: EnvLike;
+  firstDirs?: readonly string[];
+  label: string;
+}): {
+  found: {issue: TreeIssue; repo: string}[];
+  indexProblem: null | string;
+  readRepos: number;
+  unread: UnreadExport[];
+} {
+  const {exports, indexProblem, unread} = knownExports(input);
+  const found = new Map<string, {issue: TreeIssue; repo: string}>();
+  const readRepos = new Set<string>();
+  // The label as it is written in an export line: a line holding it that does
+  // not parse may be such a bead (critical rule 7).
+  const needle = JSON.stringify(input.label);
+  for (const {dir, index, named} of exports) {
+    const repo = repoOfBeadsDir(dir, named);
+    const broken = index.unparsed.find((line) => line.raw.includes(needle));
+    if (broken != null) {
+      unread.push({
+        path: index.path,
+        reason: `line ${broken.lineNumber} names the label ${input.label} and is not a bead record (${broken.reason})`,
+        repo,
+      });
+    } else {
+      readRepos.add(repo);
+    }
+    for (const record of index.byLabel.get(input.label) ?? []) {
+      const {id} = record.issue;
+      if (found.has(id)) continue;
+      const newest = newestRecord(
+        (index.byId.get(id) ?? []).map((entry) => entry.issue),
+      );
+      if (newest == null) continue;
+      // Its newest record may have lost the label since.
+      if (!newest.issue.labels.includes(input.label)) continue;
+      found.set(id, {issue: newest.issue, repo});
+    }
+  }
+  // A repo with one export read and another not is not read whole.
+  for (const entry of unread) readRepos.delete(entry.repo);
+  return {
+    found: [...found.values()],
+    indexProblem,
+    readRepos: readRepos.size,
+    unread,
+  };
 }
 
 /** Every question, in every export the sessions index knows, holding `number`. */

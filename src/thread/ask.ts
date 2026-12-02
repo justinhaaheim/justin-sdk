@@ -47,6 +47,7 @@ import {
   ASK_LABEL,
   DEFAULT_JUDGED_LABEL,
   DEFAULT_TIMEOUT_HOURS,
+  DEFAULT_WAITS_LABEL,
   HEADER_MAX,
   oneLine,
   optionIndex,
@@ -85,6 +86,12 @@ export interface AskInput {
   approve: boolean;
   context: readonly string[];
   default: string | null;
+  /**
+   * home-base-qzftf.34.2 F2: `--default-waits`, the default builds, changes
+   * or runs nothing until Justin answers, so it is never "used". Absent is
+   * false.
+   */
+  defaultWaits?: boolean;
   do: boolean;
   header: string | null;
   options: readonly string[];
@@ -124,6 +131,8 @@ export interface AskInput {
 
 export type AskValidation =
   | {
+      /** home-base-qzftf.34.2 F2: `--default-waits`, labelled default-waits. */
+      defaultWaits: boolean;
       fields: AskFields;
       ok: true;
       priority: number;
@@ -353,6 +362,28 @@ export function validateAsk(input: AskInput): AskValidation {
   else if (options.length > 0) form = 'pick';
   else form = 'answer';
 
+  // home-base-qzftf.34.2 F2: the mark says a default waits for Justin, so it
+  // is refused where no session could go ahead on a default anyway: a P0 (no
+  // default), a P4 (FYI) and --do (his own hands), like --risky-default.
+  const defaultWaits = input.defaultWaits === true;
+  if (defaultWaits) {
+    if (priority === 0) {
+      return refuse(
+        '--default-waits marks a default that waits for Justin, and a P0 has no default. Drop --default-waits',
+      );
+    }
+    if (priority === 4) {
+      return refuse(
+        '--default-waits marks a default that waits for Justin, and a P4 is FYI: no session waits on it. Drop --default-waits, or use P2 or P3',
+      );
+    }
+    if (form === 'do') {
+      return refuse(
+        '--default-waits is refused with --do: a step Justin has to do has no default a session could take. Drop --default-waits',
+      );
+    }
+  }
+
   const timer = resolveTimer({
     askDefault,
     form,
@@ -364,6 +395,7 @@ export function validateAsk(input: AskInput): AskValidation {
   if (!timer.ok) return refuse(timer.reason);
 
   return {
+    defaultWaits,
     fields: {
       context: input.context.map(oneLine).filter((line) => line !== ''),
       default: askDefault,
@@ -630,6 +662,7 @@ export async function fileAsk(
   const labels = [ASK_LABEL, sidLabel(session.id)];
   if (valid.fields.default.kind === 'text') labels.push(DEFAULT_JUDGED_LABEL);
   if (valid.riskyDefault) labels.push(RISKY_DEFAULT_LABEL);
+  if (valid.defaultWaits) labels.push(DEFAULT_WAITS_LABEL);
   // home-base-nt6em.5.3 T1: the resolved timer, written whether or not
   // --timeout was given, so a later change to the default never moves this
   // question's deadline.

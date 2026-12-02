@@ -1,12 +1,16 @@
 /**
  * `thread focus` (home-base-9uzxw.1, epic D-FOCUS): the decision core over
- * fake readers. No test reaches br, ps or cmux: a live focus would switch
- * Justin's screen, and the session guard refuses focus-panel anyway.
+ * fake readers. No test reaches ps or cmux: a live focus would switch
+ * Justin's screen, and the session guard refuses focus-panel anyway. The
+ * dfilh.10 tests build their head's labels and notes with real br in a
+ * $TMPDIR workspace (refused-handoff-fixture.ts), then hand them to the fake
+ * readers; no test reaches Justin's beads.
  */
 
 import type {CmuxCall} from '../src/thread/cmux';
 import type {
   ContinuingRead,
+  FocusBead,
   FocusBeadRead,
   FocusReaders,
   FocusRefusal,
@@ -15,8 +19,9 @@ import type {
   SessionLookup,
 } from '../src/thread/focus';
 import type {PaneFact} from '../src/thread/session-card';
+import type {Sandbox} from './sandbox';
 
-import {describe, expect, test} from 'bun:test';
+import {afterEach, describe, expect, test} from 'bun:test';
 
 import {
   FOCUS_EXIT,
@@ -29,6 +34,14 @@ import {
 } from '../src/thread/focus';
 import {CHAIN_WALK_LIMIT} from '../src/thread/handoff-chain';
 import {captureWriteStdout} from './capture-stdout';
+import {
+  addLabels,
+  defer,
+  handOffHere,
+  refuse,
+  refusedHandoffWorld,
+  sessionBeadNow,
+} from './refused-handoff-fixture';
 
 const SURFACE = '312CECAD-F1A2-4176-930A-AD7BBCFB18C0';
 const WORKSPACE = '29A160E5-340C-4A1C-8082-4CFD9AB6B306';
@@ -811,6 +824,77 @@ describe('thread focus: refusal codes (F9)', () => {
     expect(
       focusJsonOf(await resolveFocus('not a target', readers, dry)).refusal,
     ).toBeNull();
+  });
+});
+
+// home-base-dfilh.10: a head whose `thread handoff` the gate refused or
+// deferred, with no successor, from the bead the real handOff() and
+// recordRefusal / recordDeferral leave behind (real br in $TMPDIR). It
+// carries handed-off and the "handed off" note line too, which once read as
+// handed off here.
+describe('thread focus: a refused or deferred handoff, from the real records (dfilh.10)', () => {
+  const sandboxes: Sandbox[] = [];
+  afterEach(() => {
+    for (const sb of sandboxes.splice(0)) sb.cleanup();
+  });
+
+  async function headAfter(
+    verdict: 'deferred' | 'refused',
+    extra: string[] = [],
+  ): Promise<FocusBead> {
+    const w = await refusedHandoffWorld(sandboxes);
+    await handOffHere(w);
+    if (verdict === 'refused') refuse(w);
+    else defer(w);
+    if (extra.length > 0) addLabels(w, extra);
+    const now = sessionBeadNow(w);
+    return {
+      db: w.db,
+      id: w.beadId,
+      labels: now.labels,
+      notes: now.notes,
+      title: now.title,
+    };
+  }
+
+  function readersFor(bead: FocusBead): FocusReaders {
+    const {readers} = fake({
+      [bead.id]: {labels: [...bead.labels], notes: bead.notes ?? undefined},
+    });
+    return readers;
+  }
+
+  test('refused, no successor: refused as handoffStopped (it was refused), not handedOffUnlinked', async () => {
+    const head = await headAfter('refused');
+    expect(head.labels).toContain('handed-off');
+    expect(head.notes ?? '').toMatch(/: handed off — /u);
+    const result = await resolveFocus(head.id, readersFor(head), dry);
+    expect(focusJsonOf(result).refusal).toBe('handoffStopped');
+    expect(refusedReason(result)).toContain(
+      `${head.id}'s handoff was refused (usageHigh): the week window is at 92 %. No successor is linked`,
+    );
+    expect(refusedReason(result)).not.toContain('successor not linked yet');
+  });
+
+  test('deferred, no successor: handoffStopped too', async () => {
+    const head = await headAfter('deferred');
+    const result = await resolveFocus(head.id, readersFor(head), dry);
+    expect(focusJsonOf(result).refusal).toBe('handoffStopped');
+    expect(refusedReason(result)).toContain('handoff was deferred (cmuxSlow)');
+  });
+
+  test('refused, then a real handoff (successor-started, dfilh.9 D3): handedOffUnlinked, as before', async () => {
+    const head = await headAfter('refused', ['successor-started']);
+    const result = await resolveFocus(head.id, readersFor(head), dry);
+    expect(focusJsonOf(result).refusal).toBe('handedOffUnlinked');
+  });
+
+  test('handedOffSignOf: none on the refused or deferred head; handed-off once a successor started', async () => {
+    expect(handedOffSignOf(await headAfter('refused'))).toBeNull();
+    expect(handedOffSignOf(await headAfter('deferred'))).toBeNull();
+    expect(
+      handedOffSignOf(await headAfter('refused', ['successor-started'])),
+    ).toBe('handed-off');
   });
 });
 

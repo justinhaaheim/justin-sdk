@@ -133,6 +133,15 @@ export const THREAD_DEFAULT_REQUEST_MESSAGE = false;
 export const THREAD_DEFAULT_TRIM_GUARD = false;
 
 /**
+ * home-base-qzftf.34.2 F1 (2026-12-02): `thread status`'s What to mark names
+ * each open question whose timer ran out, with its `thread default-used`
+ * command. Off by default (feature-knobs rule): no real question had been
+ * marked when it landed, and on main it named defaults that wait for Justin.
+ * `thread default-used` and `thread defaults-used` work either way.
+ */
+export const THREAD_DEFAULT_DEFAULT_USED_PROMPT = false;
+
+/**
  * home-base-qx61b.5 (2026-11-28): `thread done` / `thread archive` on the
  * newest session of a handoff chain close or release the requests and
  * questions it carried from the sessions before it. Off by default

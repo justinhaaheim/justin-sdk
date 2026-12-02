@@ -81,7 +81,7 @@ import {runSyncRules} from './sync-rules';
 import {threadCommand, usageNowCommand} from './thread/command';
 import {runTimeCheck} from './time-check';
 import {runUpdate} from './update';
-import {runUsageCheckCommand} from './usage-check';
+import {runUsageCheck} from './usage-check';
 import {worktreeNew} from './worktree-new';
 // By reference, like thread: command.ts imports only yargs TYPES and loads each
 // handler on demand (home-base-us739 D1).
@@ -1119,9 +1119,9 @@ void yargs(ARGV)
     'usage-check',
     "UserPromptSubmit + PostToolBatch hook: tell the session how many tokens of its OWN CONTEXT it has used (NOT subscription quota), as an FYI at preset token counts — by default every 100k tokens. When the payload carries an agent_id the number measured is the SUBAGENT's own, read from its own transcript, and componentConfig[\"usage-check\"].roles.player overrides the budget for it. The wind-down notice (the directive to finish the work in progress and hand off; its threshold is not a limit) is off until a wrapUpAt names a token count, read from the repo's justin-sdk.config.json and from the user file ($XDG_CONFIG_HOME/justin-sdk/config.json): the repo's number wins, a repo's 0 turns it off there, a repo's null or no key uses the user file's number, and no number anywhere means off. The user file never turns the hook on in a repo whose own file has no usage-check block. (Reads stdin, prints nothing when not due; a subagent whose transcript cannot be found prints UNKNOWN to stderr and measures nothing; a user file that cannot be read is named on stderr and ignored.)",
     (y) => y,
-    async () => {
+    () => {
       // Always exits 0: a failing UserPromptSubmit hook can block the prompt.
-      process.exit(await runUsageCheckCommand());
+      process.exit(runUsageCheck());
     },
   )
   .command(

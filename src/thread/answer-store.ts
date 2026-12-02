@@ -30,12 +30,29 @@ import {
 import {dirname} from 'path';
 
 import {answersDeliveredPath} from './archive';
-import {ANSWER_PREFIX, ASK_LABEL, QUESTION_BEAD_TYPE} from './ask-format';
+import {
+  ANSWER_AFTER_DEFAULT_PREFIX,
+  ANSWER_PREFIX,
+  ASK_LABEL,
+  parseAnswerAfterDefault,
+  QUESTION_BEAD_TYPE,
+} from './ask-format';
 import {probeErrorMessage} from './paths';
 
-/** Justin's answer, verbatim, or null when the close reason is not an answer. */
+/**
+ * Justin's answer, verbatim, or null when the close reason is not an answer.
+ * An answer he gave after a session used the default (home-base-qzftf.34
+ * DU5) is an answer too: his text, or, when its tail does not read back, all
+ * of it after the prefix (never null: that would hide his answer).
+ */
 export function answerFrom(closeReason: string | null): string | null {
   if (closeReason == null) return null;
+  if (closeReason.startsWith(ANSWER_AFTER_DEFAULT_PREFIX)) {
+    return (
+      parseAnswerAfterDefault(closeReason)?.text ??
+      closeReason.slice(ANSWER_AFTER_DEFAULT_PREFIX.length)
+    );
+  }
   if (!closeReason.startsWith(ANSWER_PREFIX)) return null;
   return closeReason.slice(ANSWER_PREFIX.length);
 }

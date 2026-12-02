@@ -24,7 +24,9 @@
  *    step, the one every chain reader takes (home-base-lasun.1 F1).
  * 4. A head whose handoff ran (its `handed-off` label or "handed off" note
  *    line, a refused or deferred handoff, or a successor's recorded pickup
- *    failure naming it) with no successor linked is refused.
+ *    failure naming it) with no successor linked is refused. A refused or
+ *    deferred one is refused as handoffStopped, never as handedOffUnlinked
+ *    (handedOffSignOf, home-base-dfilh.10).
  * 5. The head needs exactly one `sid:` label. Its pane comes from a fresh
  *    live lookup (pane-join.ts, as the inbox does), and only a `live` pane is
  *    focused: `cmux focus-panel --panel <surface> --workspace <workspace>`
@@ -56,7 +58,7 @@ import {CMUX_TIMEOUT_MS, readCmuxTree, realCmuxRunner} from './cmux';
 import {continuingInDb} from './continuing-read';
 import {readPickupFailure} from './handoff-auto-pickup';
 import {CHAIN_WALK_LIMIT} from './handoff-chain';
-import {continuedByOf, handoffStopOf} from './handoff-view';
+import {handoffStopOf} from './handoff-view';
 import {inboxJsonWithTimings, startTimings} from './inbox-timings';
 import {threadsStateDir} from './paths';
 import {zshWord} from './respawn';
@@ -64,6 +66,7 @@ import {
   CONTINUED_BY_LABEL_PREFIX,
   CONTINUES_LABEL_PREFIX,
   HANDED_OFF_LABEL,
+  handoffLabelState,
   SID_LABEL_PREFIX,
 } from './session-bead';
 import {hasHandoffNote} from './session-card';
@@ -284,19 +287,30 @@ export function focusArgv(surfaceId: string, workspaceId: string): string[] {
  * a `continued-by:` label, the `handed-off` label, or `thread handoff`'s note
  * line (session-card.ts's hasHandoffNote, the one definition: F2). Null when
  * it carries none. The dashboard asks this of a fresh read before it records
- * an answer.
+ * an answer, and focus's step 4 asks it of the head.
+ *
+ * home-base-dfilh.10: the labels are read through session-bead.ts's
+ * handoffLabelState, the one reading the derived status and the prompt-time
+ * notice share (dfilh.9 D1). A handoff the gate refused or deferred, with no
+ * successor, is no sign: `thread handoff` wrote `handed-off` and its note
+ * line before the gate's verdict, and no new session started, so that
+ * session is still the live one. On 2026-12-01 such a session read as handed
+ * off here, so focus refused it and the dashboard would not record an answer
+ * on it. The note line counts only where the labels say nothing about a
+ * handoff: the refused run wrote it too.
  */
 export function handedOffSignOf(bead: {
   labels: readonly string[];
   notes: string | null;
 }): string | null {
-  const successors = continuedByOf(bead.labels);
-  if (successors.length > 0) {
-    return successors
+  const state = handoffLabelState(bead.labels);
+  if (state?.kind === 'continued') {
+    return state.successors
       .map((id) => `${CONTINUED_BY_LABEL_PREFIX}${id}`)
       .join(', ');
   }
-  if (bead.labels.includes(HANDED_OFF_LABEL)) return HANDED_OFF_LABEL;
+  if (state?.kind === 'awaiting') return HANDED_OFF_LABEL;
+  if (state?.kind === 'noSuccessor') return null;
   if (hasHandoffNote(bead.notes)) return 'a "handed off" note';
   return null;
 }
@@ -565,10 +579,10 @@ export async function resolveFocus(
     title: head.title,
   };
 
-  // Step 4: its handoff ran, and nothing continues it yet.
-  const handedOff =
-    head.labels.includes(HANDED_OFF_LABEL) || hasHandoffNote(head.notes);
-  if (handedOff) {
+  // Step 4: its handoff ran, and nothing continues it yet. A handoff the gate
+  // refused or deferred is not one (handedOffSignOf, home-base-dfilh.10): it
+  // falls through to handoffStopped below, which says it was refused.
+  if (handedOffSignOf(head) != null) {
     return refuse(
       'handedOffUnlinked',
       `${head.id} handed off, successor not linked yet: it carries no ${CONTINUED_BY_LABEL_PREFIX} label and no session bead says ${CONTINUES_LABEL_PREFIX}${head.id}`,

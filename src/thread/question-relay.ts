@@ -63,6 +63,11 @@ import {
   describeBrFailed,
   resolveRecordedBeadsDb,
 } from '../beads/br';
+import {
+  answerAfterDefaultFor,
+  closedByDefaultUsed,
+  writeAnswerAfterDefault,
+} from './answer-after-default';
 import {QUESTION_BEAD_TYPE} from './ask-format';
 import {
   EXPORT_MAY_TRAIL,
@@ -378,11 +383,13 @@ function freshRefusal(
   issue: BrIssue,
   short: null | TypedShortId,
   db: string,
+  afterDefault: boolean,
 ): null | string {
   if (issue.issueType !== QUESTION_BEAD_TYPE) {
     return `${issue.id} is a ${issue.issueType}, not a question`;
   }
-  if (issue.status === 'closed') {
+  // home-base-qzftf.34 DU5: closed as default used, it still takes an answer.
+  if (issue.status === 'closed' && !afterDefault) {
     return `${issue.id} is already closed at its source (${issue.closeReason ?? 'no reason recorded'})`;
   }
   if (issue.status === 'tombstone') {
@@ -413,6 +420,11 @@ export function relayAnswer(input: {
   dryRun?: boolean;
   env: EnvLike;
   reason: string;
+  /**
+   * His answer's text (home-base-qzftf.34 DU5): with it, a question closed as
+   * default used takes the answer; without it, it is refused as closed.
+   */
+  text?: string;
 }): RelayOutcome {
   const {env, reason} = input;
   // Filled in as each step settles it; a refusal carries what is set so far.
@@ -482,12 +494,24 @@ export function relayAnswer(input: {
   }
   known.shortId = shortIdOfLabels(fresh.issue.labels);
   known.title = fresh.issue.title;
-  const refusal = freshRefusal(fresh.issue, short, candidate.db);
+  // home-base-qzftf.34 DU5: his answer to a question whose default a session
+  // used. Only with the answer's own text: the reason is built from it.
+  const afterDefault =
+    input.text != null && closedByDefaultUsed(fresh.issue) ? input.text : null;
+  const refusal = freshRefusal(
+    fresh.issue,
+    short,
+    candidate.db,
+    afterDefault != null,
+  );
   if (refusal != null) return refused(`${refusal}. Nothing was recorded.`);
   const write: RelayWrite = {
     db: candidate.db,
     id,
-    reason,
+    reason:
+      afterDefault == null
+        ? reason
+        : answerAfterDefaultFor(fresh.issue, afterDefault),
     repo: candidate.repo,
     session,
     shortId: known.shortId,
@@ -500,6 +524,19 @@ export function relayAnswer(input: {
   // home-base-qx61b.1: a dry run stops here, after every check and before
   // the write, so brClose and everything it does are never reached.
   if (input.dryRun === true) return {...write, kind: 'wouldRelay'};
+  if (afterDefault != null) {
+    const after = writeAnswerAfterDefault(target, fresh.issue, afterDefault);
+    if (after.kind === 'written') return {...write, kind: 'relayed'};
+    const may =
+      after.closeFailure != null && brFailureMayHaveWritten(after.closeFailure);
+    return {
+      kind: may ? 'unknown' : 'failed',
+      known: {...known},
+      reason: may
+        ? `${after.reason}. ${RELAY_UNKNOWN_ADVICE}`
+        : `${after.reason} (${candidate.repo}, ${candidate.db})`,
+    };
+  }
   const closed = brClose(target, id, reason);
   if (closed.kind === 'failed' && brFailureMayHaveWritten(closed)) {
     // home-base-1cyif C2: br was stopped before it exited on its own, and may

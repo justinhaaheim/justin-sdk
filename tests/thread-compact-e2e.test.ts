@@ -7,14 +7,16 @@
  *    (`compactAddition` returning nothing), so the knob-off output owes nothing
  *    to thread/compact.
  *  - usage-check: `runUsageCheck` on a transcript past wrapUpAt gives
- *    HANDOFF_WRAP_UP_DIRECTIVE with the knob off, even with a reader that says
- *    "mayor", and COMPACT_WRAP_UP_DIRECTIVE with the knob on and a mayor reader.
+ *    HANDOFF_WRAP_UP_DIRECTIVE with the compaction knob off AND on: since
+ *    home-base-13h2s.7.9 (D3c) `thread handoff` itself hands a mayor off by
+ *    compaction, so the directive never names compaction.
  *
  * NEGATIVE CONTROLS (run by hand, recorded on home-base-13h2s.7.2):
  *  - make compactSessionStartAddition add its context whatever the scope:
  *    "knob off: byte-identical" fails;
- *  - drop `layers.handoffCompact &&` from runUsageCheck's compactMayor:
- *    "knob off, a mayor reader: still the handoff directive" fails.
+ *  - make wrapUpDirectiveFor return a compaction text for a session (as
+ *    home-base-13h2s.7.1 did): "the compaction knob on: still the handoff
+ *    directive" fails.
  */
 
 import {afterEach, describe, expect, test} from 'bun:test';
@@ -24,7 +26,6 @@ import {join} from 'path';
 
 import {runSessionStart} from '../src/session-start';
 import {
-  COMPACT_WRAP_UP_DIRECTIVE,
   HANDOFF_WRAP_UP_DIRECTIVE,
   runUsageCheck,
   USAGE_CHECK_CONFIG_KEY,
@@ -174,9 +175,8 @@ function usageFixture(compact: boolean): {env: Env; root: string} {
   return {env: {XDG_CONFIG_HOME: join(box, 'xdg')}, root};
 }
 
-function directiveAt(input: {compact: boolean; mayor: boolean}): {
+function directiveAt(input: {compact: boolean}): {
   directive: null | string;
-  readerCalls: number;
 } {
   const fx = usageFixture(input.compact);
   const transcript = join(fx.root, `${SID}.jsonl`);
@@ -197,17 +197,12 @@ function directiveAt(input: {compact: boolean; mayor: boolean}): {
       type: 'assistant',
     })}\n`,
   );
-  let readerCalls = 0;
   const out: string[] = [];
   const capture = captureWriteStdout((text) => out.push(text));
   try {
     expect(
       runUsageCheck({
         env: fx.env,
-        readCompactMayor: () => {
-          readerCalls += 1;
-          return input.mayor;
-        },
         stdin: JSON.stringify({
           cwd: fx.root,
           hook_event_name: 'PostToolBatch',
@@ -220,33 +215,26 @@ function directiveAt(input: {compact: boolean; mayor: boolean}): {
     capture.mockRestore();
   }
   const stdout = out.join('');
-  if (stdout === '') return {directive: null, readerCalls};
+  if (stdout === '') return {directive: null};
   const parsed = JSON.parse(stdout) as {
     hookSpecificOutput?: {additionalContext?: string};
   };
   return {
     directive:
       parsed.hookSpecificOutput?.additionalContext?.split('\n')[1] ?? null,
-    readerCalls,
   };
 }
 
-describe('usage-check past wrapUpAt (F3, AC1(c))', () => {
-  test('knob off, a mayor reader: still the handoff directive, and the role is never read', () => {
-    const run = directiveAt({compact: false, mayor: true});
-    expect(run.directive).toBe(HANDOFF_WRAP_UP_DIRECTIVE);
-    expect(run.readerCalls).toBe(0);
-  });
-
-  test('knob on, a mayor reader: the compaction directive', () => {
-    const run = directiveAt({compact: true, mayor: true});
-    expect(run.directive).toBe(COMPACT_WRAP_UP_DIRECTIVE);
-    expect(run.readerCalls).toBe(1);
-  });
-
-  test('knob on, not a mayor: the handoff directive', () => {
-    expect(directiveAt({compact: true, mayor: false}).directive).toBe(
+describe('usage-check past wrapUpAt (F3, AC1(c); D3c)', () => {
+  test('the compaction knob off: the handoff directive', () => {
+    expect(directiveAt({compact: false}).directive).toBe(
       HANDOFF_WRAP_UP_DIRECTIVE,
     );
+  });
+
+  test('the compaction knob on: still the handoff directive (thread handoff decides how)', () => {
+    const run = directiveAt({compact: true});
+    expect(run.directive).toBe(HANDOFF_WRAP_UP_DIRECTIVE);
+    expect(run.directive).not.toContain('compact');
   });
 });

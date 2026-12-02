@@ -85,8 +85,11 @@ bun run justin-sdk thread ask "<one-line question>" --priority <0-4> [--header "
 - Give two or more options, or none. Name the one you recommend with `--recommend`.
 - `--approve` makes it a yes/no. `--do` marks something he has to do himself, such as testing on a device.
 - Add `--risky-default` when the default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: no tool then restarts the session on that default. A P0 refuses it, since a P0 has no default.
+- Add `--default-waits` when the default builds, changes or runs nothing until he answers ("nothing moves until you answer", "it stays off until you turn it on", "I do not run it"). Such a default is never used, so the question stays in his inbox until he answers. A P0, a P4 and `--do` refuse it.
 - A P0 takes no `--default`. P1–P3 require one. A P4 needs none.
 - A P2 or P3 question with a default gets a 24-hour timer, or the one you set with `--timeout <N>h` or `--timeout <N>d` (1 hour to 90 days). When it runs out unanswered, a restart of the session may act on the default; set it longer when he needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers. `--do` and `--risky-default` questions get no timer either, and a P0, P1, P4, `--do` or `--risky-default` question refuses `--timeout`.
+- Run `bun run justin-sdk thread default-used <id>` only when What to mark names the question, because its timer has run out unanswered, and you go ahead on a default that builds or changes something. It closes the question as "no answer, default used", so it leaves his inbox, and `thread defaults-used` lists it later. A default that waits for his answer is never used: leave that question open, so it stays in his inbox. Before the timer runs out, leave the question open.
+- He may answer such a question afterwards: `thread answers` then shows his answer and the default that was used. If they differ, file a request to change what the default built, and say so in your report.
 - An incomplete ask is refused with exit 2 and a one-line reason. Fix it and run it again.
 - Put every command, path and flag in backticks. Give each step its own `--context`, starting `Step N:`, never `N.`: several numbered steps in one context run together when he reads them.
 

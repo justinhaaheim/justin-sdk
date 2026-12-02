@@ -55,6 +55,7 @@ import {
   THREAD_DEFAULT_CHAIN_NAMES,
   THREAD_DEFAULT_COMPACT_QUESTIONS,
   THREAD_DEFAULT_DASHBOARD_UI,
+  THREAD_DEFAULT_DEFAULT_USED_PROMPT,
   THREAD_DEFAULT_DONE_CLOSES_CARRIED,
   THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
   THREAD_DEFAULT_EMOJI_HEADER,
@@ -393,6 +394,12 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'Which dashboard `thread dashboard` opens (home-base-yukaf.11 D-WEB, built 2026-10-18). DEFAULT "tui": the full-screen terminal dashboard (`bun run threads` in home-base). "web" is the EXPERIMENT: a page on 127.0.0.1 (ephemeral port, a per-run token in the URL) listing the inbox sections as cards with Open in cmux / Archive / Done / Mark read or unread buttons. Each button names the session by id and session bead id plus the card’s version; the server re-reads the inbox and refuses (409, reason shown on the page) when the session is gone, its bead id differs or the card changed since the page showed it, and only then runs the same command the TUI key runs. Every action is logged to ~/.local/state/justin-threads/dashboard-web.jsonl. Overridden per run by `thread dashboard --web` / `--tui`.',
+          ),
+        defaultUsedPrompt: z
+          .boolean()
+          .optional()
+          .describe(
+            'DEFAULT-USED PROMPT (home-base-qzftf.34.2 F1, built 2026-12-02). DEFAULT FALSE. On: `thread status`’s What to mark names each open P2 or P3 question of the session (and of the sessions it continues) whose timer ran out unanswered, with the `thread default-used` command that marks it once the session goes ahead on its default; a question labelled default-waits (`thread ask --default-waits`) is never named. Off: What to mark names none, and judges no timer. `thread default-used` and `thread defaults-used` work either way.',
           ),
         doneClosesCarried: z
           .boolean()
@@ -1096,6 +1103,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     chainNames: THREAD_DEFAULT_CHAIN_NAMES,
     compactQuestions: THREAD_DEFAULT_COMPACT_QUESTIONS,
     dashboardUi: THREAD_DEFAULT_DASHBOARD_UI,
+    defaultUsedPrompt: THREAD_DEFAULT_DEFAULT_USED_PROMPT,
     doneClosesCarried: THREAD_DEFAULT_DONE_CLOSES_CARRIED,
     draftsScanHook: THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
     enabled: THREAD_DEFAULT_ENABLED,

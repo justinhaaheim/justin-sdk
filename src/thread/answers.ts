@@ -30,7 +30,12 @@ import {
   markAnswersDelivered,
   readDeliveredAnswers,
 } from './answer-store';
-import {ASK_LABEL, parseAsk, QUESTION_BEAD_TYPE} from './ask-format';
+import {
+  ASK_LABEL,
+  parseAnswerAfterDefault,
+  parseAsk,
+  QUESTION_BEAD_TYPE,
+} from './ask-format';
 import {renderAsk, sortAsks} from './ask-render';
 import {questionIdOf, shortIdText} from './question-ids';
 import {resolveSession} from './session-bead';
@@ -134,6 +139,25 @@ function answerLine(
 }
 
 /**
+ * home-base-qzftf.34 DU5: for an answer he gave after a session used the
+ * default, the default that was used and what to do about it; none otherwise.
+ */
+export function afterDefaultLines(
+  closeReason: null | string,
+  style: OutputStyle,
+  indent: number,
+): string[] {
+  const after = parseAnswerAfterDefault(closeReason);
+  if (after == null) return [];
+  const {mark} = after;
+  return [
+    `${pad(indent)}${paint('He answered after the default was used:', ['bold', 'yellow'], style.color)} ${mark.defaultText} (${mark.session} went ahead at ${mark.usedAt})`,
+    `${pad(indent)}If his answer differs from that default, file a request to change what the default built, and say so in your report.`,
+    '',
+  ];
+}
+
+/**
  * home-base-vy95a.17.1 D5: for an answered question with a `Run:` line, the
  * exact `thread run-approved` command to run, or null. It is printed whatever
  * the answer says: run-approved itself checks Justin's typed yes.
@@ -194,11 +218,13 @@ export function describeAnswersOutcome(
           outcome.runApprovedOn === true
             ? runApprovedLine(issue, style, indent)
             : null;
+        const after = afterDefaultLines(issue.closeReason, style, indent);
         lines.push(
           renderAsk(issue, number, style, 2),
           '',
           answerLine(answerFrom(issue.closeReason) ?? '', style, indent),
           '',
+          ...after,
           ...(run == null ? [] : [run, '']),
           ...(style.color ? [] : ['']),
         );

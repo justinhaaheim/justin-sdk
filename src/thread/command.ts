@@ -27,22 +27,28 @@ import {SDK_BIN_BY_PATH, SDK_HANDOFF_CALL} from '../sdk-invocation';
 const HANDOFF_SUMMARY =
   'Hand this session on: label its bead handed-off (the inbox then says 🤝), append a dated "handed off — <note>" to its notes, and print a block for the next session (title, requests with status and stage, open questions, how to resume, and the `thread request --continues` the new session runs first). With componentConfig.thread.handoff.successor on, it also starts that next session in a new tab of this cmux workspace, or refuses and says why. Needs componentConfig.thread.sessionBeads. Exit 0 handed off (and the successor started) · 1 a step failed · 2 nothing written · 3 refused by the handoff gate · 4 deferred: cmux was too slow to decide, or the beads database stayed locked, so run the same command again.';
 
+const DEFAULT_USED_SUMMARY =
+  'Mark a question as unanswered, default used (home-base-qzftf.34): run it when its timer ran out with no answer from Justin and you go ahead on its default. It closes the question at its source with the close reason `default used: <default> (no answer by <deadline>; <session bead> went ahead at <time>)` and adds the label default-used, so it leaves his inbox and `thread defaults-used` lists it. Refused, writing nothing, for a closed question, a P0, a P1, a P4, a do question, a risky-default one, a default-waits one (its default builds nothing until Justin answers, so it is never used: leave it open), one with no default, one whose timer has not run out or cannot be read, and when the session going ahead cannot be told. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, closeReason, labels, defaultText, deadline, sessionBead, usedAt. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.';
+
+const DEFAULTS_USED_SUMMARY =
+  'List every question whose default a session used because Justin did not answer in time (home-base-qzftf.34): the question, the default used, when, the session that went ahead, its request, and his answer when he gave one afterwards. Reads every repo the sessions index knows. --chain keeps one handoff chain’s questions, --request one request’s. Each repo that could not be read is named with why, and "No question has had its default used" prints only when every repo was read; otherwise it says how many were not (home-base-qzftf.34.2 F3). --json prints entries, indexProblem, problems, readRepos and unread (repo, path, reason). Exit 0 listed, or none · 1 a repo or the chain could not be read (named; the list may be incomplete) · 2 usage.';
+
 const COMPACT_SUMMARY =
-  'Prepare a MAYOR session to continue in this same tab by compaction instead of a handoff (home-base-13h2s.7). Files a P0 question asking Justin to type /compact in this tab, appends a dated "compaction prepared — <note>" to the session bead’s notes, saves the note for the PreCompact hook, and prints the summary guidance and the handoff block. `--done`, after the compaction: answers that question "compacted", appends "continued by compaction #N (<trigger>)", and prints the fresh block and the saved note. Exit 0 done · 1 a step failed (the output names it) · 2 refused, nothing written.';
+  'The step AFTER a compaction (home-base-13h2s.7). `--done`: answers the pending question "compacted", appends "continued by compaction #N (<trigger>)" to the session bead’s notes, and prints the fresh block and the saved note; when the compact-handoff mod said its compaction did not start, it files a P0 question asking Justin to type /compact instead. Bare `thread compact` refuses: since home-base-13h2s.7.9 a compaction is a way `thread handoff` hands off. Exit 0 done · 1 a step failed (the output names it) · 2 refused, nothing written.';
 
 const COMPACT_NARRATIVE = `
-THE KNOB. componentConfig.thread.handoff.compact, default false. It applies to MAYOR sessions only: the session bead must carry session-role:mayor. Off, out of scope, a subagent, a role that cannot be read, or no session bead: exit 2 and nothing is written; the message names the knob. \`thread handoff\` is unchanged whatever this says.
+THE KNOB. componentConfig.thread.handoff.compact, default false. It applies to MAYOR sessions only: the session bead must carry session-role:mayor. Off, out of scope, a subagent, a role that cannot be read, or no session bead: exit 2 and nothing is written; the message names the knob.
 
-WHAT IT NEVER DOES. It never starts a compaction, never types into a tab, never calls cmux and never starts claude. Only Justin starts a compaction, by typing /compact.
+BEFORE. Run \`thread handoff\` as always. With the knob on in a mayor session it notes the bead, prints and saves the block, and writes the compaction request <threads state dir>/compactions/<session id>.json. The compact-handoff mod (home-base mods/compact-handoff) compacts the tab when the turn ends and then asks the session to run \`thread compact --done\`.
 
-AFTER --note. End your turn now and start nothing new. Your final message tells Justin to type /compact in this tab, with no text after it, and then to send any message.
+DURING. With the knob on, install writes a PreCompact hook, \`thread compact-guidance --hook\`, which gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions, under 9,000 characters. Its log: <threads state dir>/compactions/<session id>.jsonl.
 
-DURING. With the knob on, install writes a PreCompact hook, \`thread compact-guidance --hook\`, which gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions, under 9,000 characters. Saved state: <threads state dir>/compactions/<session id>.json (the note) and .jsonl (one line per compaction the hook saw).
-
-AFTER. session-start tells the session it continued by compaction #N. Run \`thread compact --done\` then. N and the trigger come from the transcript's compact_boundary records. With nothing prepared (an automatic compaction) it still records and prints, and says no question was pending.
+AFTER. session-start tells the session it continued by compaction #N. Run \`thread compact --done\` then. N and the trigger come from the transcript's compact_boundary records. With nothing requested (an automatic compaction) it still records and prints, and says no question was pending.
 `;
 
 const HANDOFF_NARRATIVE = `
+BY COMPACTION (home-base-13h2s.7.9). With componentConfig.thread.handoff.compact on, in a session whose bead carries session-role:mayor, and without --to: no tab opens and no gate runs. It notes "handed off by compaction — <note>" on the bead (no handed-off label: this session continues), prints and saves the block, writes the compaction request the compact-handoff mod acts on when the turn ends, and exits 0 with a summary headed "Handed off by compaction". When the mod has not recorded that it loaded in this session, it files a P0 question asking Justin to type /compact, and the summary says so. --model is refused (exit 2); --dry-run writes nothing.
+
 THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-base-mbnjv D10). OFF: thread handoff labels, notes and prints the block, exactly as before, and starts nothing; --dry-run and --model are refused (exit 2). ON, it also starts the successor, in this order:
 
   1. Refuses (exit 2, nothing written) without a session bead, when this session's checkout is gone, or when --session names a session other than the one it runs in.
@@ -769,7 +775,7 @@ does not block the turn.
 PRIORITY (unchanged from the status-report rule): P0 = the session stops
 without the answer, so it has NO --default; P1–P3 go on with the --default;
 P4 = FYI, no default needed. Options: none, or two or more. --do marks
-something Justin has to do; --approve a yes/no. --risky-default labels the question risky-default when its default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: no tool then restarts the session on that default.
+something Justin has to do; --approve a yes/no. --risky-default labels the question risky-default when its default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: no tool then restarts the session on that default. --default-waits labels the question default-waits when its default builds, changes or runs nothing until he answers ("nothing moves until you answer", "it stays off until you turn it on", "I do not run it"): such a default is never used, so thread default-used refuses the question and What to mark never names it.
 
 TIMER (home-base-nt6em.5.3): a P2 or P3 question with a --default, not --do and not --risky-default, gets a 24-hour timer, or the one set with --timeout <N>h or <N>d (1h to 90d), counted from when it is filed. It is written on the question as the label timeout:<N>h (3d is written timeout:72h). When it runs out with no answer, a restart of the session may act on the default; set it longer when Justin needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers. A P0, a P4, --do and --risky-default questions get none either.
 
@@ -778,7 +784,8 @@ TIMER (home-base-nt6em.5.3): a P2 or P3 question with a --default, not --do and 
 REFUSED (exit 2, one line): no --priority; a P0 with --default; a P1–P3
 without one; exactly one --option; --recommend naming a missing option; a
 question over 200 characters (put the detail in --context); a --header over
-12 characters; --risky-default on a question with no default (a P0); --run
+12 characters; --risky-default on a question with no default (a P0);
+--default-waits on a P0, a P4 or --do; --run
 without --approve, given twice, empty, over 500 characters, or holding a
 newline, a single quote, a backslash, a backtick, a tab, a run of spaces, or a
 leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h).
@@ -1410,7 +1417,7 @@ export const threadCommand: CommandModule = {
             .epilogue(COMPACT_NARRATIVE)
             .option('note', {
               describe:
-                'One line the session must keep: appended to the session bead’s notes, saved for the PreCompact hook, and printed in the block',
+                'Unused since home-base-13h2s.7.9: bare thread compact refuses; pass the note to thread handoff',
               type: 'string' as const,
             })
             .option('done', {
@@ -2063,6 +2070,81 @@ export const threadCommand: CommandModule = {
         },
       )
       .command(
+        'default-used <id>',
+        DEFAULT_USED_SUMMARY,
+        (yy) =>
+          yy
+            .usage(
+              `${helpHeader('justin-sdk', dirname(import.meta.dirname))}\n\n$0 thread default-used <Q id or bead id> [--dry-run] [--json] [--session <id>]\n\n${DEFAULT_USED_SUMMARY}`,
+            )
+            .positional('id', {
+              demandOption: true,
+              describe: 'The question: its Q id or bead id',
+              type: 'string' as const,
+            })
+            .option('dry-run', {
+              default: false,
+              describe: 'Check everything, write nothing',
+              type: 'boolean' as const,
+            })
+            .option('json', {
+              default: false,
+              describe: 'Print one JSON object',
+              type: 'boolean' as const,
+            })
+            .option('session', {
+              describe:
+                'The session that goes ahead (default: $CLAUDE_CODE_SESSION_ID)',
+              type: 'string' as const,
+            }),
+        async (argv) => {
+          const {runThreadDefaultUsed} = await import('./default-used');
+          process.exit(
+            await runThreadDefaultUsed({
+              dryRun: argv.dryRun,
+              env: process.env,
+              id: argv.id,
+              json: argv.json,
+              sessionId: argv.session ?? null,
+            }),
+          );
+        },
+      )
+      .command(
+        'defaults-used',
+        DEFAULTS_USED_SUMMARY,
+        (yy) =>
+          yy
+            .usage(
+              `${helpHeader('justin-sdk', dirname(import.meta.dirname))}\n\n$0 thread defaults-used [--chain <name|bead|session>] [--request <id>] [--json]\n\n${DEFAULTS_USED_SUMMARY}`,
+            )
+            .option('chain', {
+              describe:
+                'Only the questions of this handoff chain: its name, a session bead or a session id',
+              type: 'string' as const,
+            })
+            .option('request', {
+              describe: 'Only the questions filed for this request bead',
+              type: 'string' as const,
+            })
+            .option('json', {
+              default: false,
+              describe: 'Print one JSON object: entries, problems',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runThreadDefaultsUsed} = await import('./defaults-used');
+          process.exit(
+            await runThreadDefaultsUsed({
+              chain: argv.chain ?? null,
+              env: process.env,
+              json: argv.json,
+              request: argv.request ?? null,
+            }),
+          );
+        },
+      )
+      .command(
         'workspace-name',
         'Name this session’s cmux workspace "[REPO] <session title>", keeping a name Justin set in parentheses (home-base-j8q3e.5). Every name it sets is written first to workspace-names.jsonl under the threads state dir. Needs componentConfig.thread.nameWorkspaces, except --dry-run. Exit 0 done or nothing to do · 1 not set (the reason is printed) · 2 usage.',
         (yy) =>
@@ -2179,6 +2261,12 @@ export const threadCommand: CommandModule = {
                 'The --default deletes, publishes, spends, touches a real account, or cannot be undone cheaply: labels the question risky-default, so no tool restarts the session on that default. Refused on a P0, which has no default.',
               type: 'boolean' as const,
             })
+            .option('default-waits', {
+              default: false,
+              describe:
+                'The --default builds, changes or runs nothing until Justin answers ("nothing moves until you answer", "it stays off until you turn it on", "I do not run it"): labels the question default-waits, so its default is never "used": thread default-used refuses it and What to mark never names it, and it stays in his inbox. Refused on a P0, a P4 and --do.',
+              type: 'boolean' as const,
+            })
             .option('run', {
               describe:
                 'EXPERIMENTAL AND OFF: refused (exit 2) unless componentConfig.thread.runApproved.enabled is true in the user config. Not an approval path. With --approve, the one command, recorded as a Run: line. One line, at most 500 characters, no single quote, backslash or backtick.',
@@ -2205,6 +2293,7 @@ export const threadCommand: CommandModule = {
               approve: argv.approve === true,
               context: repeated(argv.context),
               default: flagText(flags.default),
+              defaultWaits: argv['default-waits'] === true,
               do: argv.do === true,
               header: flagText(flags.header),
               options: repeated(argv.option),

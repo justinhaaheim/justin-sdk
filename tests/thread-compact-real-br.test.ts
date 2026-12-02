@@ -1,19 +1,22 @@
 /**
- * `thread compact` and `thread compact --done` with the REAL CompactDeps
- * against a real br in a $TMPDIR workspace (home-base-13h2s.7.2 F2), the way
- * tests/thread-handoff.test.ts drives `thread handoff`. Each real write is
- * exercised once: fileAsk (a P0 `--do` question), brUpdate (the bead's notes),
- * handoffBlock (the block) and answerSessionQuestions (the answer).
+ * `thread handoff` by compaction and `thread compact --done` with the REAL
+ * deps against a real br in a $TMPDIR workspace (home-base-13h2s.7.2 F2,
+ * home-base-13h2s.7.9), the way tests/thread-handoff.test.ts drives
+ * `thread handoff`. Each real write is exercised: fileAsk (a P0 `--do`
+ * question, only when the mod has not loaded), brUpdate (the bead's notes),
+ * handoffBlock (the block), the request file the mod reads, and
+ * answerSessionQuestions (the answer).
  *
- * NEGATIVE CONTROL (run by hand, recorded on home-base-13h2s.7.2): file the
+ * NEGATIVE CONTROLS (run by hand, recorded on home-base-13h2s.7.9): file the
  * question as an ordinary one (`do: false` in realCompactDeps.fileQuestion) and
- * "prepare files a P0 --do question" fails on the question's `Form: do`.
+ * the first test fails on the question's `Form: do`; make modLoaded always
+ * false and "the mod loaded" fails on its question count.
  */
 
 import type {Sandbox} from './sandbox';
 
 import {afterEach, describe, expect, test} from 'bun:test';
-import {mkdirSync, writeFileSync} from 'fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
 import {brList, brShow, brUpdate, runBr} from '../src/beads/br';
@@ -24,6 +27,11 @@ import {
   readPreparedState,
   runThreadCompact,
 } from '../src/thread/compact';
+import {
+  COMPACTION_CONTINUE_PROMPT,
+  modMarkerPath,
+} from '../src/thread/handoff-compaction';
+import {threadHandoffCommand} from '../src/thread/handoff-successor';
 import {ensureSessionBead, MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
@@ -101,20 +109,72 @@ function shown(w: World, id: string) {
   return read.issue;
 }
 
-describe('thread compact with the real CompactDeps and a real br (F2)', () => {
-  test('prepare files a P0 --do question, notes the bead, saves the state, prints the block; --done answers it and notes #1', async () => {
+function handOff(w: World) {
+  return threadHandoffCommand({
+    cwd: w.repo,
+    dryRun: false,
+    env: w.env,
+    model: null,
+    note: 'resume the sweep at repo 4',
+    now: NOW,
+    sessionId: null,
+    style: {color: false, width: null},
+    to: null,
+  });
+}
+
+describe('thread handoff by compaction with the real deps and a real br (F2, 7.9)', () => {
+  test('the mod loaded: no question, the request it reads, the summary, no handed-off label', async () => {
+    const w = world();
+    mkdirSync(
+      join(w.env.JUSTIN_THREADS_STATE_DIR ?? '', 'compactions', 'mod'),
+      {
+        recursive: true,
+      },
+    );
+    writeFileSync(modMarkerPath(w.env, SID), '{}\n');
+    const result = await handOff(w);
+    const text = result.lines.join('\n');
+    expect(result.exitCode).toBe(0);
+    expect(result.launch).toBeNull();
+    expect(text).toContain('🤝 **Handed off by compaction**');
+    expect(text).toContain('this tab compacts when this turn ends');
+    expect(text).toContain('🤝 **HANDOFF**');
+    const open = brList({cwd: w.repo}, {all: false, labels: []});
+    if (open.kind === 'failed') throw new Error('br list failed');
+    expect(open.issues.filter((issue) => issue.id !== w.bead)).toEqual([]);
+    const bead = shown(w, w.bead);
+    expect(bead.labels ?? []).not.toContain('handed-off');
+    expect(bead.notes ?? '').toMatch(
+      /handed off by compaction — resume the sweep at repo 4$/,
+    );
+    const request = JSON.parse(
+      readFileSync(preparedStatePath(w.env, SID), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(request.kind).toBe('compaction-request');
+    expect(request.sessionId).toBe(SID);
+    expect(request.askId).toBeNull();
+    expect(request.continuePrompt).toBe(COMPACTION_CONTINUE_PROMPT);
+    // home-base-13h2s.7.12: the prompt the mod submits says how to run --done.
+    expect(String(request.continuePrompt)).toContain(
+      'thread compact --done` with the sandbox off',
+    );
+    expect(String(request.instructions)).toContain('8. Identifiers.');
+    expect(String(request.instructions)).toContain(
+      'resume the sweep at repo 4',
+    );
+  }, 60_000);
+
+  test('the mod not loaded: files a P0 --do question, notes the bead, saves the request, prints the block; --done answers it and notes #1', async () => {
     const w = world();
 
-    const prepared = await runThreadCompact({
-      cwd: w.repo,
-      done: false,
-      env: w.env,
-      note: 'resume the sweep at repo 4',
-      now: NOW,
-      sessionId: SID,
-    });
-    expect(prepared.stderr).toBe('');
+    const handed = await handOff(w);
+    const prepared = {
+      exitCode: handed.exitCode,
+      stdout: handed.lines.join('\n'),
+    };
     expect(prepared.exitCode).toBe(0);
+    expect(prepared.stdout).toContain('asks Justin to type /compact');
 
     // fileAsk: one open question, P0, a --do, with the question's text.
     const state = readPreparedState(preparedStatePath(w.env, SID));
@@ -129,7 +189,7 @@ describe('thread compact with the real CompactDeps and a real br (F2)', () => {
 
     // brUpdate: the dated note on the session bead.
     expect(shown(w, w.bead).notes ?? '').toMatch(
-      /compaction prepared — resume the sweep at repo 4$/,
+      /handed off by compaction — resume the sweep at repo 4$/,
     );
     // handoffBlock: the real block, with the note.
     expect(prepared.stdout).toContain('🤝 **HANDOFF**');

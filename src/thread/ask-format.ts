@@ -48,7 +48,8 @@
  *
  * Other labels on a question, each spelled only by a constant below and never
  * in the description, so the grammar above stays fixed and an older SDK still
- * parses every question: `default-judged`, `risky-default`, `run-approval`,
+ * parses every question: `default-judged`, `risky-default`, `default-waits`,
+ * `run-approval`,
  * `run-used`, and `timeout:<N>h`, the timer on an optional question
  * (home-base-nt6em.5.3 T1): N whole hours, 1 to 2160, counted from the bead's
  * created time. `thread ask` writes it on every question that gets a timer, so
@@ -68,6 +69,16 @@ export const QUESTION_BEAD_TYPE = 'question';
  * below is unchanged and every older question still parses.
  */
 export const RISKY_DEFAULT_LABEL = 'risky-default';
+
+/**
+ * home-base-qzftf.34.2 F2: `thread ask --default-waits` labels the question
+ * this way when its default builds, changes or runs nothing until Justin
+ * answers ("nothing moves until you answer", "it stays off until you turn it
+ * on", "I do not run it"). Such a default is never "used": `thread
+ * default-used` refuses the question, and What to mark never names it, so
+ * his pending decision stays in his inbox. A label, like `risky-default`.
+ */
+export const DEFAULT_WAITS_LABEL = 'default-waits';
 
 /**
  * home-base-nt6em.5.1 F2: `thread ask` puts this label on EVERY question it
@@ -256,6 +267,112 @@ export const DEFAULT_TAKEN_PREFIX = 'default taken — ';
 export const DONE_PREFIX = 'done: Justin';
 export const ARCHIVED_PREFIX = 'archived: ';
 export const ARCHIVED_LABEL = 'archived';
+
+/**
+ * home-base-qzftf.34 DU1: a session went ahead on the question's default
+ * because Justin did not answer before its timer ran out. Kept distinct from
+ * `DEFAULT_TAKEN_PREFIX`, which is HIS choice of the default (it is written
+ * after `answer: `); `default used` is a session's, and is not an answer. The
+ * question is closed with `defaultUsedReason` and labelled
+ * `DEFAULT_USED_LABEL`, so it leaves every open-question list.
+ */
+export const DEFAULT_USED_PREFIX = 'default used: ';
+export const DEFAULT_USED_LABEL = 'default-used';
+/**
+ * DU5: he answered a question after its default was used. The close reason
+ * becomes `answer after default used: <his text> (earlier: <the DU1 reason>)`
+ * and the question gets `ANSWERED_AFTER_DEFAULT_LABEL`, keeping
+ * `DEFAULT_USED_LABEL`, so it is still found as one whose default was used.
+ */
+export const ANSWER_AFTER_DEFAULT_PREFIX = 'answer after default used: ';
+export const ANSWERED_AFTER_DEFAULT_LABEL = 'answered-after-default';
+const EARLIER_OPEN = ' (earlier: ';
+
+/** DU1: what the mark says, each part as written in the close reason. */
+export interface DefaultUsedMark {
+  /** When the timer ran out, ISO 8601. */
+  deadline: string;
+  /** The default's text, as the question's `Default:` line holds it. */
+  defaultText: string;
+  /** The session bead of the session that went ahead. */
+  session: string;
+  /** When it went ahead, ISO 8601. */
+  usedAt: string;
+}
+
+/** DU1: the close reason `thread default-used` writes. Pure. */
+export function defaultUsedReason(mark: DefaultUsedMark): string {
+  return `${DEFAULT_USED_PREFIX}${mark.defaultText} (no answer by ${mark.deadline}; ${mark.session} went ahead at ${mark.usedAt})`;
+}
+
+// The tail is anchored at the end and holds no spaces in its values, so a
+// default text that itself holds parentheses still reads back whole.
+const DEFAULT_USED_TAIL =
+  / \(no answer by ([^\s;()]+); ([^\s;()]+) went ahead at ([^\s;()]+)\)$/u;
+
+/**
+ * DU1: a `defaultUsedReason` read back, or null when `reason` is not one
+ * (critical rule 7: never a half-read mark). Pure.
+ */
+export function parseDefaultUsedReason(
+  reason: null | string,
+): DefaultUsedMark | null {
+  if (reason?.startsWith(DEFAULT_USED_PREFIX) !== true) return null;
+  const rest = reason.slice(DEFAULT_USED_PREFIX.length);
+  const tail = DEFAULT_USED_TAIL.exec(rest);
+  if (tail == null) return null;
+  const [, deadline, session, usedAt] = tail;
+  const defaultText = rest.slice(0, tail.index);
+  if (
+    defaultText === '' ||
+    deadline == null ||
+    session == null ||
+    usedAt == null
+  ) {
+    return null;
+  }
+  return {deadline, defaultText, session, usedAt};
+}
+
+/** DU5: the close reason an answer given after DU1 is stored as. Pure. */
+export function answerAfterDefaultReason(
+  text: string,
+  defaultUsed: string,
+): string {
+  return `${ANSWER_AFTER_DEFAULT_PREFIX}${text}${EARLIER_OPEN}${defaultUsed})`;
+}
+
+/** DU5: an `answerAfterDefaultReason` read back. */
+export interface AnswerAfterDefault {
+  /** The DU1 close reason it replaced, whole. */
+  earlier: string;
+  /** That reason read back. */
+  mark: DefaultUsedMark;
+  /** His answer, verbatim. */
+  text: string;
+}
+
+/**
+ * DU5: read an `answerAfterDefaultReason` back, or null when `reason` is not
+ * one. His text may itself hold ` (earlier: `, so each place it occurs is
+ * tried from the last, and the first whose remainder is a whole DU1 reason
+ * wins. Pure.
+ */
+export function parseAnswerAfterDefault(
+  reason: null | string,
+): AnswerAfterDefault | null {
+  if (reason?.startsWith(ANSWER_AFTER_DEFAULT_PREFIX) !== true) return null;
+  const rest = reason.slice(ANSWER_AFTER_DEFAULT_PREFIX.length);
+  if (!rest.endsWith(')')) return null;
+  let at = rest.lastIndexOf(EARLIER_OPEN);
+  while (at >= 0) {
+    const earlier = rest.slice(at + EARLIER_OPEN.length, -1);
+    const mark = parseDefaultUsedReason(earlier);
+    if (mark != null) return {earlier, mark, text: rest.slice(0, at)};
+    at = at === 0 ? -1 : rest.lastIndexOf(EARLIER_OPEN, at - 1);
+  }
+  return null;
+}
 
 /**
  * home-base-qx61b.2 R1: the light records `thread fyi` and `thread reply` file,

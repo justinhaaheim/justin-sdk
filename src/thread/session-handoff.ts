@@ -767,14 +767,29 @@ export function earlierSuccessorsLine(
  * from the session's labels, as before (`--to`, other callers).
  */
 export type HandoffBlockStatus =
+  /** home-base-13h2s.7.9: this session continues in its own tab after a compaction. */
+  | {kind: 'compaction'}
   | {detail: string; kind: 'deferred'; reason: string}
   | {detail: string; kind: 'refused'; reason: string}
   | {kind: 'newTab'}
-  | {kind: 'noTab'};
+  | {kind: 'noTab'}
+  /**
+   * home-base-dfilh.8: the handoff was recorded and the block saved as
+   * `newTab`, then a later step failed before any tab opened (exit 1).
+   */
+  | {detail: string; kind: 'notStarted'}
+  /**
+   * home-base-dfilh.8: the same, but the successor's tab may have opened:
+   * cmux timed out or printed no tab, or the tab is waiting on a dialog, or
+   * Claude Code was not seen in it (exit 1).
+   */
+  | {detail: string; kind: 'startUnconfirmed'};
 
 /** The Status line's words for `status` (dfilh.6 F2). */
 export function handoffBlockStatusWords(status: HandoffBlockStatus): string {
   switch (status.kind) {
+    case 'compaction':
+      return '🤝 Handed off by compaction: this session continues in this tab once it has compacted';
     case 'newTab':
       return '🤝 Handed off: the next session is opening in a new tab';
     case 'noTab':
@@ -783,7 +798,34 @@ export function handoffBlockStatusWords(status: HandoffBlockStatus): string {
       return `⛔ Handoff refused (${status.reason}): no new session started. ${oneLine(status.detail)}`;
     case 'deferred':
       return `⏳ Handoff deferred (${status.reason}): no new session started; try the handoff again. ${oneLine(status.detail)}`;
+    case 'notStarted':
+      return `⚠️ Handed off, but no new session started: ${oneLine(status.detail)}. Start the next session from this block.`;
+    case 'startUnconfirmed':
+      return `⚠️ Handed off, but the next session was not confirmed started: ${oneLine(status.detail)}. Look at that tab before starting another session from this block.`;
   }
+}
+
+/**
+ * home-base-dfilh.8: `block` with its Status line changed from `from`'s words
+ * to `to`'s. The block is saved before the successor's tab opens, so a step
+ * that fails after that must correct the saved copy: on 2026-12-01 a block
+ * file still said "the next session is opening in a new tab" after the tab
+ * failed to open. The line is matched whole, so nothing else in the block
+ * can be taken for it; null when it is not there exactly once (rule 7: the
+ * caller says the block could not be corrected, never that it was).
+ */
+export function restatedBlock(
+  block: string,
+  from: HandoffBlockStatus,
+  to: HandoffBlockStatus,
+): null | string {
+  const old = `- **Status:** ${tildeText(handoffBlockStatusWords(from))}`;
+  const lines = block.split('\n');
+  const at = lines.flatMap((line, index) => (line === old ? [index] : []));
+  const [only] = at;
+  if (at.length !== 1 || only == null) return null;
+  lines[only] = `- **Status:** ${tildeText(handoffBlockStatusWords(to))}`;
+  return lines.join('\n');
 }
 
 export interface ThreadHandoffOptions {

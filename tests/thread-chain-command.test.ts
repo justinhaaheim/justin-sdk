@@ -10,6 +10,7 @@ import type {
   ChainWalkReaders,
 } from '../src/thread/chain-walk';
 import type {MessageLogRead} from '../src/thread/message-log';
+import type {Sandbox} from './sandbox';
 
 import {afterEach, describe, expect, test} from 'bun:test';
 import {mkdtempSync, rmSync, writeFileSync} from 'fs';
@@ -26,6 +27,13 @@ import {
 } from '../src/thread/chain-command';
 import {walkChain} from '../src/thread/chain-walk';
 import {captureWriteStdout} from './capture-stdout';
+import {
+  addLabels,
+  handOffHere,
+  refuse,
+  refusedHandoffWorld,
+  sessionBeadNow,
+} from './refused-handoff-fixture';
 
 function bead(
   id: string,
@@ -157,6 +165,56 @@ describe('thread chain (home-base-lasun L3)', () => {
       '⚠️ The chain is incomplete: d names continues:gone',
     );
     expect(printed).toContain('title of d (the session you named)');
+  });
+});
+
+// home-base-dfilh.10: the chain's last session ran `thread handoff` and the
+// gate refused it, so no new session started and it is still the live one.
+// Its bead comes from the real handOff() and recordRefusal (real br in
+// $TMPDIR): it carries handed-off and a dated "handed off" note line.
+describe('thread chain: a refused last session (dfilh.10)', () => {
+  const sandboxes: Sandbox[] = [];
+  afterEach(() => {
+    for (const sb of sandboxes.splice(0)) sb.cleanup();
+  });
+
+  async function lastEnding(refused: boolean): Promise<string> {
+    const w = await refusedHandoffWorld(sandboxes);
+    addLabels(w, ['continues:t-prev']);
+    await handOffHere(w);
+    if (refused) refuse(w);
+    const now = sessionBeadNow(w);
+    const last: ChainBead = {
+      beadsDir: '/fake/.beads',
+      id: w.beadId,
+      labels: now.labels,
+      notes: now.notes,
+      status: now.status,
+      title: now.title,
+    };
+    const walk = walkChain(
+      w.beadId,
+      readersOf([
+        bead('t-prev', {continuedBy: w.beadId, extra: ['handed-off']}),
+        last,
+      ]),
+    );
+    if (walk.kind === 'failed') throw new Error(walk.reason);
+    const entries = chainListing(walk, readLog);
+    expect(entries.map((entry) => entry.member.beadId)).toEqual([
+      't-prev',
+      w.beadId,
+    ]);
+    expect(entries[0]?.ending.kind).toBe('handedOff');
+    return endingText(entries[1]?.ending ?? {kind: 'open'});
+  }
+
+  test('refused, no successor: the last session is open, never handed off', async () => {
+    expect(await lastEnding(true)).toBe('open');
+  });
+
+  test('the same handoff not refused: handed off at its note line', async () => {
+    expect(await lastEnding(false)).toMatch(/^handed off \d{4}-\d{2}-\d{2} /u);
   });
 });
 

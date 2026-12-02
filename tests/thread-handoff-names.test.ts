@@ -2,7 +2,9 @@
  * home-base-mbnjv.3: the workspace name follows the handoff chain (D8, C7,
  * AC3), tab titles follow it (D8, AC4), and the chain view reads both halves
  * of every link (D9, C9). Fake cmux runners and fake bead readers only: no
- * test here reaches the real cmux or br.
+ * test here reaches the real cmux. One test (home-base-dfilh.10) builds its
+ * session's labels with real br in a $TMPDIR workspace
+ * (refused-handoff-fixture.ts); none reaches Justin's beads.
  */
 
 import type {CmuxCall} from '../src/thread/cmux';
@@ -38,6 +40,13 @@ import {
   syncWorkspaceName,
 } from '../src/thread/workspace-name';
 import {previewWorkspaceNames} from '../src/thread/workspace-name-preview';
+import {
+  addLabels,
+  handOffHere,
+  refuse,
+  refusedHandoffWorld,
+  sessionBeadNow,
+} from './refused-handoff-fixture';
 import {createSandbox} from './sandbox';
 
 const WS = 'AAAA0000-1111-4222-8333-0000000000b2';
@@ -541,6 +550,50 @@ describe('syncTabTitle: a successor titles its own tab (D8)', () => {
       expect(cmux.calls).toEqual([]);
       expect(describeTabTitle(outcome)).toContain('tab title');
     }
+  });
+
+  // home-base-dfilh.10: a successor whose own handoff the gate refused never
+  // got the handed-off mark (step 7 runs only after a tab opened), so its tab
+  // keeps following its name. Its labels come from the real handOff() and
+  // recordRefusal; with successor-started (a later real handoff, dfilh.9 D3)
+  // it is skipped again.
+  test('dfilh.10: a refused successor is renamed; once it really hands off, it is not', async () => {
+    const w = await refusedHandoffWorld(sandboxes);
+    addLabels(w, ['continues:t-a', 'handoff-number:1', `cmux-surface:${S_B}`]);
+    await handOffHere(w);
+    refuse(w);
+    const refused = sessionBeadNow(w);
+    expect(refused.labels).toContain('handed-off');
+    expect(refused.labels).toContain('handoff-refused');
+    const cmux = fakeCmux({name: null, surfaces: [S_B]});
+    const outcome = await syncTabTitle({
+      enabled: true,
+      env: stateEnv(),
+      now: NOW,
+      run: cmux.run,
+      session: session(w.beadId, refused.labels),
+    });
+    expect(outcome).toMatchObject({
+      kind: 'renamed',
+      surfaceId: S_B,
+      title: '[HOME-BASE][#1] continue the migration',
+    });
+
+    addLabels(w, ['successor-started']);
+    const handed = sessionBeadNow(w);
+    const later = fakeCmux({name: null, surfaces: [S_B]});
+    const skipped = await syncTabTitle({
+      enabled: true,
+      env: stateEnv(),
+      now: NOW,
+      run: later.run,
+      session: session(w.beadId, handed.labels),
+    });
+    expect(skipped).toEqual({
+      kind: 'skipped',
+      reason: 'the session handed off, so its tab keeps the handed-off mark',
+    });
+    expect(later.calls).toEqual([]);
   });
 
   test('home-base-9ihcl.10: the handed-off mark names this session and its successor', () => {

@@ -55,7 +55,12 @@ import {
   zshWord,
 } from '../src/thread/respawn';
 import {ensureSessionBead, MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
-import {describeHandoffOutcome, handOff} from '../src/thread/session-handoff';
+import {
+  describeHandoffOutcome,
+  handOff,
+  handoffBlockStatusWords,
+  restatedBlock,
+} from '../src/thread/session-handoff';
 import {selectSession} from '../src/thread/session-select';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
@@ -973,6 +978,128 @@ describe('knob on: the gate passes', () => {
     );
     expect(result.exitCode).toBe(1);
     expect(result.lines.join('\n')).toContain('cmux printed ""');
+  });
+});
+
+// home-base-dfilh.8: the block is saved before the tab opens, saying the next
+// session "is opening in a new tab". After an exit 1 at the tab-opening step
+// the saved file (what Justin is sent) says no new session started and why.
+describe('home-base-dfilh.8: the saved block says what became of the tab', () => {
+  const OPENING =
+    '- **Status:** 🤝 Handed off: the next session is opening in a new tab';
+  const savedStatus = (w: World): string =>
+    readFileSync(blockPathOf(w), 'utf8')
+      .split('\n')
+      .find((line) => line.startsWith('- **Status:** ')) ?? '(no Status line)';
+
+  test('new-surface failing: the saved Status line says no new session started, and why', async () => {
+    const w = world(ON);
+    const cmux = fakeCmux({
+      newSurface: {
+        kind: 'failed',
+        reason: 'cmux new-surface --workspace x failed: Error: pane not found',
+        timedOut: false,
+      },
+    });
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(1);
+    const status =
+      '- **Status:** ⚠️ Handed off, but no new session started: the new tab did not open (cmux new-surface --workspace x failed: Error: pane not found). Start the next session from this block.';
+    expect(savedStatus(w)).toBe(status);
+    // The printed block says the same, and nothing says it is opening.
+    const text = result.lines.join('\n');
+    expect(text).toContain(status);
+    expect(text).not.toContain(OPENING);
+    expect(text).toContain(`The handoff block is saved in ${blockPathOf(w)}.`);
+  });
+
+  test('new-surface timing out: not confirmed either way, never "no new session"', async () => {
+    const w = world(ON);
+    const cmux = fakeCmux({
+      newSurface: {kind: 'failed', reason: 'Command timed out', timedOut: true},
+    });
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(savedStatus(w)).toBe(
+      '- **Status:** ⚠️ Handed off, but the next session was not confirmed started: cmux did not confirm that the new tab opened (Command timed out). Look at that tab before starting another session from this block.',
+    );
+  });
+
+  test('a dialog in the new tab: the saved Status line names the tab and the dialog', async () => {
+    const w = world(ON);
+    const cmux = fakeCmux({screens: [ZSH_BEFORE_CLAUDE, TRUST_DIALOG]});
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(savedStatus(w)).toBe(
+      '- **Status:** ⚠️ Handed off, but the next session was not confirmed started: its tab surface:306 ("[HANDOFF-REPO][#1] migrate the db") is waiting on the folder-trust dialog, which Justin answers on the Mac. Look at that tab before starting another session from this block.',
+    );
+  });
+
+  test('a launch record that cannot be written (exit 1): no new session started, and why', async () => {
+    const w = world(ON);
+    const result = await threadHandoffCommand(opts(w), {
+      ...deps(fakeCmux(), gateOf(PASS)),
+      recordLaunch: () => ({kind: 'failed', reason: 'br exited 2: disk full'}),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(savedStatus(w)).toBe(
+      '- **Status:** ⚠️ Handed off, but no new session started: the launch record could not be written, so no tab was opened (br exited 2: disk full). Start the next session from this block.',
+    );
+  });
+
+  test('a launch record refused by a locked database (exit 4): deferred, no new session started', async () => {
+    const w = world(ON);
+    const result = await threadHandoffCommand(opts(w), {
+      ...deps(fakeCmux(), gateOf(PASS)),
+      recordLaunch: () => ({kind: 'failed', reason: 'database is locked'}),
+    });
+    expect(result.exitCode).toBe(4);
+    expect(savedStatus(w)).toBe(
+      '- **Status:** ⏳ Handoff deferred (beadsLocked): no new session started; try the handoff again. the launch record could not be written (database is locked)',
+    );
+  });
+
+  test('exit 0: the saved Status line still says the next session is opening', async () => {
+    const w = world(ON);
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(fakeCmux(), gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(savedStatus(w)).toBe(OPENING);
+  });
+});
+
+describe('restatedBlock (home-base-dfilh.8)', () => {
+  const from = {kind: 'newTab'} as const;
+  const to = {detail: 'x', kind: 'notStarted'} as const;
+  const line = `- **Status:** ${handoffBlockStatusWords(from)}`;
+
+  test('changes the one Status line and nothing else', () => {
+    const block = [
+      '🤝 **HANDOFF**',
+      '',
+      '- **Session:** s',
+      line,
+      '- **Note:** n',
+    ].join('\n');
+    expect(restatedBlock(block, from, to)).toBe(
+      block.replace(line, `- **Status:** ${handoffBlockStatusWords(to)}`),
+    );
+  });
+
+  test('null when the line is missing or there twice: never a guess', () => {
+    expect(restatedBlock('- **Session:** s', from, to)).toBeNull();
+    expect(restatedBlock([line, line].join('\n'), from, to)).toBeNull();
   });
 });
 

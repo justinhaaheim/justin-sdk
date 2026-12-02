@@ -42,9 +42,8 @@ import {
   sessionBeadOf,
   walkChain,
 } from './chain-walk';
-import {continuedByOf} from './handoff-view';
 import {readMessageLog} from './message-log';
-import {HANDED_OFF_LABEL} from './session-bead';
+import {handedOffByLabels} from './session-bead';
 
 /** How a session of the chain ended. */
 export type ChainEnding =
@@ -65,13 +64,17 @@ export interface ChainListingEntry {
   startedAt: null | string;
 }
 
-/** A session that is not the chain's last handed off by definition; the last one by its own records. */
+/**
+ * A session that is not the chain's last handed off by definition; the last
+ * one by its own records, read through session-bead.ts's handedOffByLabels
+ * (home-base-dfilh.10), the reading the derived status uses. A last session
+ * whose handoff the gate refused or deferred, with no successor, is still the
+ * live one: it ends open, done or archived, never handed off. Its labels say
+ * `handed-off` (and so `member.handedOffAt` is set) because `thread handoff`
+ * writes that before the gate's verdict.
+ */
 export function chainEnding(member: ChainMember, isLast: boolean): ChainEnding {
-  const handedOff =
-    member.handedOffAt != null ||
-    member.labels.includes(HANDED_OFF_LABEL) ||
-    continuedByOf(member.labels).length > 0;
-  if (!isLast || handedOff) {
+  if (!isLast || handedOffByLabels(member.labels)) {
     return {at: member.handedOffAt, kind: 'handedOff'};
   }
   if (member.status === 'closed') {

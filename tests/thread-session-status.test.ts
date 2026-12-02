@@ -1528,6 +1528,9 @@ describe('fixture 2: a work session with two requests, stages, a P0 and a P3', (
       w,
     );
     const marks = out.slice(out.indexOf('**What to mark:**'));
+    // home-base-qzftf.34.2 F1: NOW is in 2030, so the P3's 24-hour timer has
+    // run out, but componentConfig.thread.defaultUsedPrompt is absent here
+    // (default off), so What to mark names no default-used item.
     expect(marks.split('\n').filter((line) => line.startsWith('- '))).toEqual([
       '- Request t-SESS.2 ("Write the export runbook") has no stage, and this session made 2 commits. Mark the stage it reached (code-done, tested, built, link-sent, approved): `bun run justin-sdk thread stage t-SESS.2 <stage>`',
     ]);

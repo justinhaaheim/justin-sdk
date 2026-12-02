@@ -2,7 +2,7 @@
 
 This conversation is being compacted so the same session can keep working with a fresh context. The summary you write is the only memory the session keeps of everything above. Write it for a reader who must carry on Justin's work without asking him to repeat himself. Keep each item below; drop the play-by-play of tool calls.
 
-1. Justin's words. Quote, word for word, every request, correction, preference and decision he typed in this conversation that still matters, with its date and time when shown. Never paraphrase his words into yours. Include the ones that changed how the session should work ("don't ask me about X", "always do Y").
+1. Justin's words. Quote, word for word, every request, correction, preference and decision he typed in this conversation that still matters, with its date and time when shown. Never paraphrase his words into yours. Include the ones that changed how the session should work ("don't ask me about X", "always do Y"). A message a tool wrote (a handoff kickoff, a relayed notice, an automated prompt) is not Justin's words: leave it out of 1. A rule the session made is never quoted or paraphrased under 1, even when he approved its effect.
 
 2. Requests. For each request he made: its bead id and title, what done means, how far it got, and what happens next. Keep open and finished requests apart.
 
