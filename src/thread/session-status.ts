@@ -9,7 +9,10 @@
  *                          under 15 minutes old (F10, home-base-j8q3e.1.10;
  *                          counted "if you stop now" too); or the transcript's
  *                          last record is under 3 minutes old
- *   3. 🤝 Handed off       the session bead carries `handed-off`
+ *   3. 🤝 Handed off       the session bead carries `handed-off` or
+ *                          `continued-by:`; not when its handoff was refused
+ *                          or deferred and no successor exists
+ *                          (handedOffByLabels, home-base-dfilh.9 D1)
  *   4. ✅ Done             Justin closed the session (`done: Justin…`, and —
  *                          a decision of dispatch 3 — `archived: …`), whatever
  *                          git says; or every request closed (at least one)
@@ -84,7 +87,7 @@ import {
   AUTO_TITLE_LABEL,
   CONTINUED_BY_LABEL_PREFIX,
   CONTINUES_LABEL_PREFIX,
-  HANDED_OFF_LABEL,
+  handedOffByLabels,
   labelValue,
   PICKUP_EXPECTED_LABEL,
   REQUEST_LABEL,
@@ -531,13 +534,10 @@ export function statusFactsOf(model: SessionModel): StatusFacts {
     // home-base-5uu56.2: a session another one continues is handed off, whether
     // the link came from its own `thread handoff` or from a session started by
     // hand to continue it (2ignt, continued on 2026-10-24 with no handed-off
-    // label, read as live work for two weeks).
-    handedOff:
-      session?.labels.some(
-        (label) =>
-          label === HANDED_OFF_LABEL ||
-          label.startsWith(CONTINUED_BY_LABEL_PREFIX),
-      ) === true,
+    // label, read as live work for two weeks). home-base-dfilh.9 D1, D3: one
+    // whose handoff was refused or deferred, with no successor, is not: it is
+    // still the live one (the prompt-time notice's reading, shared).
+    handedOff: session != null && handedOffByLabels(session.labels),
     ...(awaited == null ? {} : {pickupAwaitedSince: awaited}),
     ...(model.exportBehind == null ? {} : {exportBehind: model.exportBehind}),
     helpersInFlight: transcript.helpers.ok

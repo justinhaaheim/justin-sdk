@@ -36,6 +36,7 @@
  */
 
 import type {EnvLike} from './paths';
+import type {HandoffLabelState} from './session-bead';
 
 import {existsSync, readFileSync} from 'fs';
 import {dirname, join} from 'path';
@@ -62,15 +63,7 @@ import {
 } from './handoff-auto-pickup';
 import {probeErrorMessage} from './paths';
 // Already in the hook's import graph: capture.ts imports session-bead itself.
-import {
-  CONTINUED_BY_LABEL_PREFIX,
-  HANDED_OFF_LABEL,
-  HANDOFF_DEFERRED_LABEL,
-  HANDOFF_REFUSED_LABEL,
-  REQUEST_LABEL,
-  sidLabel,
-  SUCCESSOR_STARTED_LABEL,
-} from './session-bead';
+import {handoffLabelState, REQUEST_LABEL, sidLabel} from './session-bead';
 import {
   corruptSightingsNote,
   readSessionSightings,
@@ -164,47 +157,19 @@ function oneLine(text: string): string {
 }
 
 /**
- * What the session bead's own labels say about a handoff (home-base-5uu56.2).
- * `continued`: one or more sessions continue this one (`continued-by:`), which
- * is true whether the link came from `thread handoff` or from a session started
- * by hand to continue it (2026-10-24: home-base-0y9i0 continued 2ignt, which
- * was then resumed and worked in for two weeks with nothing saying so).
- * `awaiting`: `thread handoff` ran here and no successor has linked yet.
- * `noSuccessor` (home-base-dfilh.6 R2): `thread handoff` ran here and its
- * gate refused or deferred it, so no new session started and this one is
- * still the live one. Never worded as if a second session might exist: on
- * 2026-12-01 the `awaiting` words, after a refusal, sent Justin looking for a
- * session that was never opened.
- *
- * ORDER: `continued-by:` wins; then `successor-started` (a tab was opened, so
- * a successor may yet link) is `awaiting`; then `handoff-refused`, then
- * `handoff-deferred`. A passing run removes `handoff-deferred` (recordLaunch),
- * and a refusal is final, so neither outlives a later launch.
- * Known residual: a subagent's refused call (guard-refusal.ts) also labels
- * `handoff-refused`; a session that then hands off with the successor knob
- * off reads as refused. Both words are true there: no new session started.
+ * What the session bead's own labels say about a handoff (home-base-5uu56.2;
+ * `noSuccessor` since home-base-dfilh.6 R2). The reading itself is
+ * session-bead.ts handoffLabelState, which the derived status shares
+ * (home-base-dfilh.9 D1). `noSuccessor` is never worded as if a second
+ * session might exist: on 2026-12-01 the `awaiting` words, after a refusal,
+ * sent Justin looking for a session that was never opened.
  */
-export type HandedOffNotice =
-  | {kind: 'awaiting'}
-  | {kind: 'continued'; successors: string[]}
-  | {kind: 'noSuccessor'; why: 'deferred' | 'refused'};
+export type HandedOffNotice = HandoffLabelState;
 
 export function handedOffNotice(
   labels: readonly string[],
 ): HandedOffNotice | null {
-  const successors = labels
-    .filter((label) => label.startsWith(CONTINUED_BY_LABEL_PREFIX))
-    .map((label) => label.slice(CONTINUED_BY_LABEL_PREFIX.length));
-  if (successors.length > 0) return {kind: 'continued', successors};
-  if (!labels.includes(HANDED_OFF_LABEL)) return null;
-  if (labels.includes(SUCCESSOR_STARTED_LABEL)) return {kind: 'awaiting'};
-  if (labels.includes(HANDOFF_REFUSED_LABEL)) {
-    return {kind: 'noSuccessor', why: 'refused'};
-  }
-  if (labels.includes(HANDOFF_DEFERRED_LABEL)) {
-    return {kind: 'noSuccessor', why: 'deferred'};
-  }
-  return {kind: 'awaiting'};
+  return handoffLabelState(labels);
 }
 
 /** The warning line itself. Claude reads it; the hook mirrors it to Justin. */

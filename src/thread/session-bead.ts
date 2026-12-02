@@ -205,6 +205,66 @@ export const HANDOFF_DEFERRED_LABEL = 'handoff-deferred';
 export const SUCCESSOR_STARTED_LABEL = 'successor-started';
 
 /**
+ * What a session bead's own labels say about a handoff: the ONE reading that
+ * the prompt-time notice (session-line.ts handedOffNotice, home-base-dfilh.6
+ * R2) and the derived status (session-status.ts statusFactsOf,
+ * home-base-dfilh.9 D1) share, so the two never disagree.
+ *
+ * `continued`: one or more sessions continue this one (`continued-by:`),
+ * whether the link came from `thread handoff` or from a session started by
+ * hand to continue it (2026-10-24: home-base-0y9i0 continued 2ignt, which was
+ * then resumed and worked in for two weeks with nothing saying so).
+ * `awaiting`: `thread handoff` ran here and no successor has linked yet.
+ * `noSuccessor`: `thread handoff` ran here and its gate refused or deferred
+ * it, so no new session started and this one is still the live one. Never
+ * read as handed off: on 2026-12-01 a refused session's Part 1 said "🤝 Handed
+ * off" while it kept working and no other session existed.
+ *
+ * ORDER: `continued-by:` wins; then `successor-started` (a tab was opened, so
+ * a successor may yet link) is `awaiting`; then `handoff-refused`, then
+ * `handoff-deferred` (D3: a later real handoff still reads as handed off). A
+ * passing run removes `handoff-deferred` (recordLaunch), and a refusal is
+ * final, so neither outlives a later launch. Labels alone: no notes are read,
+ * because the notice runs on every prompt.
+ * Known residual: a subagent's refused call (guard-refusal.ts) also labels
+ * `handoff-refused`; a session that then hands off with the successor knob
+ * off reads as refused. Both words are true there: no new session started.
+ */
+export type HandoffLabelState =
+  | {kind: 'awaiting'}
+  | {kind: 'continued'; successors: string[]}
+  | {kind: 'noSuccessor'; why: 'deferred' | 'refused'};
+
+export function handoffLabelState(
+  labels: readonly string[],
+): HandoffLabelState | null {
+  const successors = labels
+    .filter((label) => label.startsWith(CONTINUED_BY_LABEL_PREFIX))
+    .map((label) => label.slice(CONTINUED_BY_LABEL_PREFIX.length));
+  if (successors.length > 0) return {kind: 'continued', successors};
+  if (!labels.includes(HANDED_OFF_LABEL)) return null;
+  if (labels.includes(SUCCESSOR_STARTED_LABEL)) return {kind: 'awaiting'};
+  if (labels.includes(HANDOFF_REFUSED_LABEL)) {
+    return {kind: 'noSuccessor', why: 'refused'};
+  }
+  if (labels.includes(HANDOFF_DEFERRED_LABEL)) {
+    return {kind: 'noSuccessor', why: 'deferred'};
+  }
+  return {kind: 'awaiting'};
+}
+
+/**
+ * home-base-dfilh.9 D1, D3: the session handed off for the derived status — a
+ * successor is linked, or the handoff ran and was not refused or deferred
+ * with no successor. A refused or deferred session with no successor is still
+ * the live one, and derives its status as if no handoff had run.
+ */
+export function handedOffByLabels(labels: readonly string[]): boolean {
+  const state = handoffLabelState(labels);
+  return state != null && state.kind !== 'noSuccessor';
+}
+
+/**
  * home-base-ys9t7.9.1: when the session's title was last set, as
  * `title-set:<ISO time to the second>Z`, written in the same `br update` as
  * the title by `thread title`, the first request's auto-title and a

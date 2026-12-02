@@ -264,7 +264,7 @@ describe('the card names its neighbours (AC1)', () => {
 });
 
 describe('a refused handoff is shown (AC2)', () => {
-  test('thread show, the card and the inbox status line say "handoff refused: <reason>"', async () => {
+  test('thread show says "handoff refused: <reason>"; the card says it was refused and the session is still the live one, not Handed off', async () => {
     const w = world([E]);
     await handOffAs(w, E);
     const recorded = recordRefusal({
@@ -291,6 +291,11 @@ describe('a refused handoff is shown (AC2)', () => {
     if (inbox.kind !== 'read') throw new Error(JSON.stringify(inbox));
     const row = inbox.read.rows.find((entry) => entry.sessionId === E);
     if (row == null) throw new Error('no row for E');
-    expect(row.card.status).toBe(`🤝 Handed off; ${words}`);
+    // home-base-dfilh.9 D1, D2: no successor, so not Handed off; the card's
+    // status ends with the refused line (thread show above keeps the detail).
+    expect(row.card.status).not.toContain('Handed off');
+    expect(row.card.status).toMatch(
+      /; ⛔ Its handoff was refused at \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(tooManyLiveSessions\): no new session started; this session is still the live one\.$/,
+    );
   });
 });

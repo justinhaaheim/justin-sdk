@@ -37,6 +37,7 @@ import {
   continuesOf,
   HANDOFF_DEFERRED_WORDS,
   handoffRefusalOf,
+  handoffStopLine,
   handoffStopOf,
 } from './handoff-view';
 import {
@@ -1112,6 +1113,12 @@ export function chainFacts(
  * session waiting to run its handoff again does not read as a plain Handed off
  * (home-base-89c8h.3). Once a successor is linked it is history, and `thread
  * show` still prints a refusal.
+ *
+ * home-base-dfilh.9 D2: a session that ran `thread handoff` and was refused or
+ * deferred with no successor is no longer "Handed off" (D1), and gets
+ * handoffStopLine instead of the raw note line: when, why, and that this
+ * session is still the live one. A refusal label with no handoff run (a
+ * subagent's refused call) keeps the raw line.
  */
 export function statusWithRefusal(where: string, model: SessionModel): string {
   const session = model.beads.session;
@@ -1119,11 +1126,12 @@ export function statusWithRefusal(where: string, model: SessionModel): string {
   const stop = handoffStopOf(session.labels, session.notes);
   if (stop == null) return where;
   const text =
-    stop.state === 'refused'
+    handoffStopLine(session.labels, session.notes) ??
+    (stop.state === 'refused'
       ? handoffRefusalOf(session.labels, session.notes)
       : stop.reason == null
         ? `${HANDOFF_DEFERRED_WORDS} ${stop.detail}`
-        : `${HANDOFF_DEFERRED_WORDS} ${stop.reason} — ${stop.detail}`;
+        : `${HANDOFF_DEFERRED_WORDS} ${stop.reason} — ${stop.detail}`);
   if (text == null) return where;
   const flat = tildeText(text.replace(/\s+/g, ' '));
   const cut =

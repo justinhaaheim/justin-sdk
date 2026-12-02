@@ -37,6 +37,7 @@ import {
   HANDED_OFF_LABEL,
   HANDOFF_DEFERRED_LABEL,
   HANDOFF_REFUSED_LABEL,
+  handoffLabelState,
 } from './session-bead';
 import {locateSessionBead} from './session-handoff';
 
@@ -150,6 +151,34 @@ export function handoffStopOf(
     reason: null,
     state: refused ? 'refused' : 'deferred',
   };
+}
+
+/** What D2's line says after its time and reason, refused or deferred alike. */
+export const HANDOFF_STOP_LIVE_WORDS =
+  'no new session started; this session is still the live one.';
+
+/**
+ * home-base-dfilh.9 D2: the line Part 1 and the session card add for a
+ * session that ran `thread handoff` and was refused or deferred with no
+ * successor (handoffLabelState's `noSuccessor`, the reading the derived status
+ * and the prompt-time notice share). Its status is derived as if no handoff
+ * had run (D1), and this line says what happened. Null for every other
+ * session, a later real handoff included (D3). The time and reason are the
+ * newest refused or deferred note line's (handoffStopOf), the stamp as
+ * written; one that cannot be read is said, never dropped (rule 7).
+ */
+export function handoffStopLine(
+  labels: readonly string[],
+  notes: string | null,
+): string | null {
+  const state = handoffLabelState(labels);
+  if (state?.kind !== 'noSuccessor') return null;
+  const stop = handoffStopOf(labels, notes);
+  const why = stop?.state ?? state.why;
+  const at = stop?.at ?? 'an unknown time';
+  const reason = stop?.reason ?? 'reason not recorded';
+  const icon = why === 'refused' ? '⛔' : '⏳';
+  return `${icon} Its handoff was ${why} at ${at} (${reason}): ${HANDOFF_STOP_LIVE_WORDS}`;
 }
 
 /**

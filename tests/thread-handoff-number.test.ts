@@ -1326,7 +1326,9 @@ describe('chain names: a handed-off chain keeps one name', () => {
       );
     const second = marksOf(B);
     const first = marksOf(A);
-    expect(second.chain).toMatch(/^[A-Z][a-z]+$/u);
+    // A pool name is one or more capitalised words run together (Cecil,
+    // FortCondor, ProudClod): home-base-npdie.
+    expect(second.chain).toMatch(/^(?:[A-Z][a-z]+)+$/u);
     expect(first.chain).toBe(second.chain);
     expect(second.handoff).toBe(1);
     const calls = readFileSync(w.brLog, 'utf8')

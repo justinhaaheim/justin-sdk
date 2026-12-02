@@ -1587,7 +1587,8 @@ describe('j8q3e.5.3 F3: the capture child names the workspace', () => {
         outcome.kind === 'ran' && outcome.chainName?.kind === 'named'
           ? outcome.chainName.name
           : null;
-      expect(given).toMatch(/^[A-Z][a-z]+$/u);
+      // A pool name is one or more capitalised words (PinkTail): home-base-npdie.
+      expect(given).toMatch(/^(?:[A-Z][a-z]+)+$/u);
       expect(chainLabels(w)).toEqual([`chain:${given ?? ''}`]);
       expect(outcome).toMatchObject({
         workspaceName: {
@@ -1692,7 +1693,8 @@ describe('j8q3e.5.3 F3: the capture child names the workspace', () => {
         outcome.kind === 'ran' && outcome.chainName?.kind === 'named'
           ? outcome.chainName.name
           : null;
-      expect(given).toMatch(/^[A-Z][a-z]+$/u);
+      // A pool name is one or more capitalised words (PinkTail): home-base-npdie.
+      expect(given).toMatch(/^(?:[A-Z][a-z]+)+$/u);
       expect(chainLabels(w)).toEqual([`chain:${given ?? ''}`]);
       const runRecord = captureRunRecord(SESSION, outcome, 5, new Date());
       expect(runRecord.chainName).toMatchObject({kind: 'named'});

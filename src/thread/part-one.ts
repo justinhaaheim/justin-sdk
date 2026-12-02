@@ -114,6 +114,7 @@ import {parseInstant} from './answer-store';
 import {ARCHIVED_PREFIX, DONE_PREFIX} from './ask-format';
 import {renderAsks, sortAsks} from './ask-render';
 import {exportBehindWords} from './export-behind';
+import {handoffStopLine} from './handoff-view';
 import {questionIdOf, questionIdsShown, shortIdText} from './question-ids';
 import {
   answeredSinceLine,
@@ -171,6 +172,12 @@ export const PART_ONE_SECTION_RULE = '---';
  * PART_ONE_SEPARATOR by the strip rule below.
  */
 const ANSI_SECTION_RULE = '╌'.repeat(28);
+
+/**
+ * home-base-dfilh.9 D2: the label of the line under Status for a session whose
+ * handoff was refused or deferred with no successor (handoffStopLine).
+ */
+export const HANDOFF_STOP_FIELD = 'Handoff';
 
 /** "Your first message" is cut here (design item 6). */
 export const FIRST_MESSAGE_CUT = 160;
@@ -951,11 +958,19 @@ export function partOneView(input: PartOneInput): PartOneView {
   const statusCount = incomplete
     ? `${countText == null ? '' : `${countText}; `}${QUESTION_LIST_INCOMPLETE}`
     : countText;
+  // home-base-dfilh.9 D2: a session whose handoff was refused or deferred with
+  // no successor is still the live one; its status is derived as if no
+  // handoff had run (D1), and one line under it says what happened.
+  const handoffStop =
+    beads.session == null
+      ? null
+      : handoffStopLine(beads.session.labels, beads.session.notes);
   const state: PartField[] = [
     field(
       'Status',
       `${statusWords(status)}${statusCount == null ? '' : ` (${statusCount})`}`,
     ),
+    ...(handoffStop == null ? [] : [field(HANDOFF_STOP_FIELD, handoffStop)]),
     field(
       'You need to',
       ...youNeedTo(input.action),
