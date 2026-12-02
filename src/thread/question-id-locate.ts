@@ -20,7 +20,7 @@ import {basename, dirname} from 'path';
 import {recordedBeadsJsonl} from '../beads/jsonl';
 import {parseQuestionIdLabel} from './question-ids';
 import {readSessionIndex} from './session-index';
-import {readExportIndex} from './session-tree';
+import {newestRecord, readExportIndex} from './session-tree';
 
 /**
  * A recorded dir with no database br would use and no export file: a gone
@@ -86,13 +86,19 @@ export function repoOfBeadsDir(beadsDir: string, named: string | null): string {
   return basename(at === -1 ? checkout : checkout.slice(0, at));
 }
 
-/** Every question, in every export the sessions index knows, holding `number`. */
-export function locateQuestionId(input: {
-  env: EnvLike;
-  /** Dirs to read first (the session's own). */
-  firstDirs?: readonly string[];
-  number: number;
-}): LocatedQuestionId {
+/**
+ * Every beads export the lookups read, once each: `firstDirs`, then every dir
+ * the sessions index knows, without a gone worktree. Each is read whole, once
+ * per path; one that cannot be read is in `problems`, never skipped silently.
+ */
+function knownExports(input: {env: EnvLike; firstDirs?: readonly string[]}): {
+  exports: {
+    dir: string;
+    index: Extract<ReturnType<typeof readExportIndex>, {kind: 'read'}>['index'];
+    named: null | string;
+  }[];
+  problems: string[];
+} {
   const problems: string[] = [];
   const repoOf = new Map<string, null | string>();
   for (const dir of input.firstDirs ?? []) repoOf.set(dir, null);
@@ -109,7 +115,7 @@ export function locateQuestionId(input: {
       }
     }
   }
-  const found = new Map<string, LocatedQuestion>();
+  const exports: ReturnType<typeof knownExports>['exports'] = [];
   const readPaths = new Set<string>();
   for (const [dir, named] of repoOf) {
     if (goneWithoutDatabase(dir)) continue;
@@ -118,9 +124,55 @@ export function locateQuestionId(input: {
       problems.push(`${read.path}: ${read.reason}`);
       continue;
     }
-    const {index: exportIndex} = read;
-    if (readPaths.has(exportIndex.path)) continue;
-    readPaths.add(exportIndex.path);
+    if (readPaths.has(read.index.path)) continue;
+    readPaths.add(read.index.path);
+    exports.push({dir, index: read.index, named});
+  }
+  return {exports, problems};
+}
+
+/**
+ * home-base-5igc3.4 D3: questions by bead id, in the same exports
+ * locateQuestionId reads. Each id maps to the newest record of it in each
+ * export that holds it. An export that could not be read is in `problems`,
+ * so an id missing from `found` is not known to be absent; an id with two
+ * records in one export whose newest cannot be told is in `unsure`.
+ */
+export function locateQuestionBeads(input: {
+  env: EnvLike;
+  firstDirs?: readonly string[];
+  ids: readonly string[];
+}): {
+  found: ReadonlyMap<string, TreeIssue[]>;
+  problems: string[];
+  unsure: ReadonlySet<string>;
+} {
+  const {exports, problems} = knownExports(input);
+  const found = new Map<string, TreeIssue[]>();
+  const unsure = new Set<string>();
+  for (const {index} of exports) {
+    for (const id of input.ids) {
+      const newest = newestRecord(
+        (index.byId.get(id) ?? []).map((record) => record.issue),
+      );
+      if (newest == null) continue;
+      if (!newest.decided) unsure.add(id);
+      found.set(id, [...(found.get(id) ?? []), newest.issue]);
+    }
+  }
+  return {found, problems, unsure};
+}
+
+/** Every question, in every export the sessions index knows, holding `number`. */
+export function locateQuestionId(input: {
+  env: EnvLike;
+  /** Dirs to read first (the session's own). */
+  firstDirs?: readonly string[];
+  number: number;
+}): LocatedQuestionId {
+  const {exports, problems} = knownExports(input);
+  const found = new Map<string, LocatedQuestion>();
+  for (const {dir, index: exportIndex, named} of exports) {
     const holders: {form: 'chain' | 'machine'; issue: TreeIssue}[] = [];
     for (const [label, records] of exportIndex.byLabel) {
       const parsed = parseQuestionIdLabel(label);

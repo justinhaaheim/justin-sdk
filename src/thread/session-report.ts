@@ -40,7 +40,11 @@ import type {ClaudeMessageInput, PartOneView, Piece} from './part-one';
 import type {EnvLike} from './paths';
 import type {QuestionMoveReaders, QuestionMoves} from './question-moved';
 import type {RelatedEpics} from './related-epics';
-import type {ReportDelta, SnapshotBlock} from './report-delta';
+import type {
+  LeftQuestionRead,
+  ReportDelta,
+  SnapshotBlock,
+} from './report-delta';
 import type {CodeReviewsLoad} from './review-findings';
 import type {ActionLine, OptionalLine} from './session-card';
 import type {CreatedBeads} from './session-created';
@@ -80,7 +84,11 @@ import {
   pickupRefusedText,
   pickupRunningWords,
 } from './handoff-auto-pickup';
-import {realChainReaders, walkUnattendedChain} from './handoff-chain';
+import {
+  CHAIN_WALK_LIMIT,
+  realChainReaders,
+  walkUnattendedChain,
+} from './handoff-chain';
 import {walkedSessionMarks} from './handoff-marks';
 import {
   chainLines,
@@ -90,7 +98,7 @@ import {
   realChainViewReaders,
   type UnattendedCountView,
 } from './handoff-view';
-import {resolveMessageQuestions} from './message-questions';
+import {leftQuestionReads, resolveMessageQuestions} from './message-questions';
 import {
   chainRequestList,
   readChainRequests,
@@ -115,6 +123,7 @@ import {
   realQuestionMoveReaders,
 } from './question-moved';
 import {findRelatedEpics, renderRelatedEpics} from './related-epics';
+import {questionsLeftSince} from './report-delta';
 import {
   blockShownIn,
   newestShownMessage,
@@ -1227,6 +1236,10 @@ function statusPartOneView(
   options: {
     changesOnly?: boolean;
     delta?: ReportDelta | null;
+    /** home-base-5igc3.4 D4 (partOneView's foldUnknown). */
+    foldUnknown?: boolean;
+    /** home-base-5igc3.4 D3 (partOneView's leftQuestions). */
+    leftQuestions?: null | ReadonlyMap<string, LeftQuestionRead>;
     /** home-base-88y8m D4: `--message`'s text, shown as `## From Claude`. */
     message?: null | string;
     /** home-base-88y8m D5: the ids that text names, resolved once per run. */
@@ -1242,7 +1255,9 @@ function statusPartOneView(
     codeReviews: load.codeReviews,
     counts: load.counts,
     delta: options.delta ?? null,
+    foldUnknown: options.foldUnknown === true,
     jobs: load.jobHealth,
+    leftQuestions: options.leftQuestions ?? null,
     marks: load.marks,
     message: options.message == null ? null : {at: null, text: options.message},
     messageQuestions: options.messageQuestions ?? null,
@@ -1268,6 +1283,10 @@ export function renderThreadStatus(
      * markers, every question in full.
      */
     delta?: ReportDelta | null;
+    /** home-base-5igc3.4 D4 (partOneView's foldUnknown). */
+    foldUnknown?: boolean;
+    /** home-base-5igc3.4 D3 (partOneView's leftQuestions). */
+    leftQuestions?: null | ReadonlyMap<string, LeftQuestionRead>;
     /** home-base-88y8m D4: `--message`'s text. */
     message?: null | string;
     /** home-base-88y8m D5: the ids the message names, resolved. */
@@ -1529,6 +1548,17 @@ export async function runThreadStatus(
   // run is after the previous turn ended, so its snapshot is never chosen.
   const delta: ReportDelta = {
     baseline: reportBaselineFor({
+      // home-base-5igc3.4 D1: a session that has shown no report of its own
+      // and continues another compares with the last report Justin saw from
+      // its chain. The readers are made only when its bead says `continues:`.
+      chain: {
+        bead:
+          sessionBead == null
+            ? null
+            : {id: sessionBead.id, labels: sessionBead.labels},
+        limit: CHAIN_WALK_LIMIT,
+        readers: () => realChainWalkReaders({cwd, env}),
+      },
       env,
       sessionId: load.model.sessionId,
       transcript:
@@ -1558,9 +1588,55 @@ export async function runThreadStatus(
           open: openQuestions(load.model),
           text: message,
         });
+  // home-base-5igc3.4 D3: against a report from the handoff chain, what a
+  // read shows of each question that left the open list, read ONCE here.
+  const leftQuestions =
+    changesOnly &&
+    delta.baseline.kind === 'found' &&
+    delta.baseline.source.kind === 'chain' &&
+    // As changesOf: with beads unread or the export behind, no question is
+    // said to have left at all.
+    load.model.beads.problems.length === 0 &&
+    load.model.exportBehind == null
+      ? leftQuestionReads({
+          env,
+          firstDirs: [
+            ...new Set(load.model.sightings.map((entry) => entry.beadsDir)),
+          ],
+          ids: questionsLeftSince(
+            delta.baseline,
+            new Set(openQuestions(load.model).map((question) => question.id)),
+          ),
+        })
+      : null;
+  // home-base-88y8m D2: the full report for Justin, from the same load and the
+  // same last report: every item, the markers, every question whole (no
+  // one-line fold), and nothing after the ♒ line. Written before stdout, like
+  // the saves below, so a closed pipe cannot lose it; a failure is said after
+  // stdout, which the session still needs. home-base-5igc3.4 D4: written
+  // before the chat block is built, because that block folds questions only
+  // when this file holds them in full.
+  let reportFileError: string | null = null;
+  if (reportPath != null) {
+    const fileView = statusPartOneView(load, {
+      delta: {...delta, compact: false},
+      message,
+      messageQuestions,
+      now,
+      questionIdProblems,
+      timeZone: options.timeZone,
+    });
+    reportFileError = writeReportFile(
+      reportPath,
+      renderPartOne(fileView, PLAIN_STYLE),
+    );
+  }
+  const foldUnknown = reportPath != null && reportFileError == null;
   const view = statusPartOneView(load, {
     changesOnly,
     delta,
+    foldUnknown,
+    leftQuestions,
     message,
     messageQuestions,
     now,
@@ -1603,26 +1679,6 @@ export async function runThreadStatus(
       );
     }
   }
-  // home-base-88y8m D2: the full report for Justin, from the same load and the
-  // same last report: every item, the markers, every question whole (no
-  // one-line fold), and nothing after the ♒ line. Written before stdout, like
-  // the saves above, so a closed pipe cannot lose it; a failure is said after
-  // stdout, which the session still needs.
-  let reportFileError: string | null = null;
-  if (reportPath != null) {
-    const fileView = statusPartOneView(load, {
-      delta: {...delta, compact: false},
-      message,
-      messageQuestions,
-      now,
-      questionIdProblems,
-      timeZone: options.timeZone,
-    });
-    reportFileError = writeReportFile(
-      reportPath,
-      renderPartOne(fileView, PLAIN_STYLE),
-    );
-  }
   // home-base-5uu56.2.5: thread status only (thread show and the inbox never
   // pay for it), this session's open questions only, one br read per DB (S5).
   const questionMoves = checkQuestionMoves({
@@ -1632,7 +1688,7 @@ export async function runThreadStatus(
     sessionBeadId: load.model.sessionBeadId,
   });
   await writeStdout(
-    `${renderThreadStatus(load, {changesOnly, delta, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
+    `${renderThreadStatus(load, {changesOnly, delta, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
   );
   if (reportPath != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportPath, reportFileError));

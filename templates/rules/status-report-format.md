@@ -10,7 +10,9 @@ Rewritten 2026-10-11 for status report v4. Why it has this shape, in Justin's wo
 ## The report has two parts
 
 1. **Part 1 is generated.** Before you yield, `bun run justin-sdk thread status` prints it: the same command that decided the branch at the start of the turn (below), not a second decision. Send the report (below) says how to run it at the end of the turn. Your final message is the block it prints, from the 🛑 line through the line of ♒ that ends it, pasted verbatim. Read its whole output, because a filter such as `sed`, `head` or `tail` hides the questions. Never type or edit any of it: the tool builds it from beads, git, the message log and the transcript. Keep its empty lines exactly as printed; it puts two between list items on purpose (see the writing rules below).
-   - In the block, 🆕 marks a request or question new since your last report and 🔄 one that changed. An unchanged P2 to P4 question takes one line, and a line after the questions names those. That is the tool's doing: paste it as printed.
+   - The block you paste (Send the report, below) lists only the requests and questions that are new (🆕) or changed (🔄) since the last report Justin saw, the first report of a session included: for a session that continues another, since the last one he saw from its handoff chain. One line per section counts the rest. A session that continues no other has no earlier report, so its first report shows all of its own requests and questions. That is the tool's doing: paste it as printed.
+   - When the tool cannot tell which report he saw last, it says so in one line and marks nothing. With the report file, it prints every P0 and P1 question and every question Claude's message names in full, and every other P2 to P4 question on one line; without the report file, every question in full.
+   - The full report still goes to him as the file on every work turn.
    - When Justin asks for the full report, run `bun run justin-sdk thread status --full` and paste its block the same way. It prints every question in full.
 2. **Part 2 is your own message.** You write it to a file, and the tool puts it inside the block, under "From Claude" (Send the report, below). When the prime directive requires its `Prime directive check:` paragraph in this reply, that paragraph comes first in Part 2, above the headings (prime-directive.md). Write it under the Know-your-reader rule: bullets, short, for a reader who does not remember this session. Use these headings, in this order. Deviations appears on every work turn; the others appear only when they have content.
    - **Answers** — restate each question he asked, then answer it.
@@ -33,7 +35,7 @@ Justin gets the full report as a file at the end of every work turn, as he does 
 2. Run:
 
    ```
-   bun run justin-sdk thread status --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md
+   bun run justin-sdk thread status --changes --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md
    ```
 
    Type the date and time into the path yourself, never `$(date)`, and run it bare, with nothing before it such as `cd … &&`.
@@ -44,7 +46,7 @@ Justin gets the full report as a file at the end of every work turn, as he does 
 
 When the command exits non-zero, its output says why: exit 2 means your file was refused (it is empty, or holds a line made only of 🛑, of ♒ or of 🕉), and exit 1 that no session bead was found or the report file was not written. Fix what it names and run it again. If you cannot, paste what it printed and say so. Never build the report or the file by hand.
 
-Mayor sessions follow the mayor skill's form of these steps, which adds `--changes`.
+Mayor sessions follow the mayor skill's form of these steps.
 
 ## Every turn: the whole checklist
 

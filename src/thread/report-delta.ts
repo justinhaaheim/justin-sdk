@@ -25,7 +25,23 @@
  *
  * Nothing here is ever a reassuring default (critical rule 7): with no last
  * report, or one that could not be read, nothing is marked AND every question
- * prints in full, and an unreadable one is said in Part 1.
+ * prints in full, and an unreadable one is said in Part 1. The one exception
+ * is home-base-5igc3.4 D4 below: under `--changes`, with the full report
+ * written to a file in the same run, an unknown last report folds P2 to P4
+ * questions onto one line and says so.
+ *
+ * REVERSED (home-base-5igc3.4, Justin 2026-12-01: "every status report can
+ * just be the diff from the last status report. So just what has changed"):
+ *  - Justin's 2026-11-12 "the first status report after the new handoff
+ *    should print everything in full". A session that continues another now
+ *    compares its first report with the last report he saw from its chain
+ *    (D1, report-snapshots.ts reportBaselineFor): the handoff pickup carries
+ *    the same request and question beads, so that report is comparable. Only
+ *    a session that continues nothing still prints everything (D2).
+ *  - home-base-13h2s.8's "--changes is NOT used outside mayor sessions: he
+ *    asked for the file, not a shorter chat block". Every session's send step
+ *    now runs `--changes` (status-report-format.md, D6), and the full report
+ *    still goes to him as the file.
  */
 
 import type {AskBeadView} from './ask-render';
@@ -79,13 +95,20 @@ export interface ReportSnapshot {
 }
 
 /**
+ * home-base-5igc3.4 D1: where a found last report came from. `own`: this
+ * session's. `chain`: an earlier session of its handoff chain, the session
+ * bead `beadId` (D3 reads the questions that left the report differently).
+ */
+export type BaselineSource = {beadId: string; kind: 'chain'} | {kind: 'own'};
+
+/**
  * The report this one is compared with. `first`: there is none (the first
- * report of a session, a successor's included). `unknown`: it could not be
- * established, and `reason` says why.
+ * report of a session that continues no other, D2). `unknown`: it could not
+ * be established, and `reason` says why, as a phrase with no final stop.
  */
 export type ReportBaseline =
   | {kind: 'first'}
-  | {kind: 'found'; snapshot: ReportSnapshot}
+  | {kind: 'found'; snapshot: ReportSnapshot; source: BaselineSource}
   | {kind: 'unknown'; reason: string};
 
 /** What `thread status` hands Part 1. */
@@ -238,6 +261,9 @@ export function baselineProblem(baseline: ReportBaseline): string | null {
  * ever saved, and also when none was marked shown (the Stop hook did not run
  * or could not write, or the block was cut) or the one shown fell out of the
  * REPORT_SNAPSHOTS_KEPT kept, so "you have not seen one" would be a claim.
+ * home-base-5igc3.4 D2: since D1 a session that continues another never gets
+ * `first`, so this line belongs to a session that continues no other, whose
+ * report shows only its own requests and questions.
  */
 export const CHANGES_ALL_SHOWN_FIRST =
   'Every request and question is shown: no report of this session that you saw could be found.';
@@ -278,6 +304,17 @@ export function questionsLeftSince(
     .filter((id) => !openIds.has(id));
 }
 
+/** The questions a line names: each id and, when read, its title. */
+function namedEntries(
+  entries: readonly {id: string; title: null | string}[],
+): string {
+  return entries
+    .map((entry) =>
+      entry.title == null ? entry.id : `${entry.id} (${entry.title})`,
+    )
+    .join(', ');
+}
+
 /**
  * D1: "Answered or closed since the last report: Q105 (title), Q107." Each
  * entry is its id and, when its title could be read, the title in brackets.
@@ -287,10 +324,41 @@ export function answeredSinceLine(
   entries: readonly {id: string; title: null | string}[],
 ): string | null {
   if (entries.length === 0) return null;
-  const named = entries.map((entry) =>
-    entry.title == null ? entry.id : `${entry.id} (${entry.title})`,
-  );
-  return `Answered or closed since the last report: ${named.join(', ')}.`;
+  return `Answered or closed since the last report: ${namedEntries(entries)}.`;
+}
+
+/**
+ * home-base-5igc3.4 D3: one question that left the report since a last report
+ * from the handoff chain, and what a read of it showed. `settled` is true
+ * when the read shows it answered or closed, false when it shows it open, and
+ * null when it could not be read. `id` is as the report names it (`Q123`).
+ */
+export interface LeftQuestionRead {
+  id: string;
+  settled: boolean | null;
+  title: null | string;
+}
+
+/**
+ * D3: under a chain baseline, the questions that left the report and are not
+ * shown answered or closed by a read: one the pickup failed to carry would
+ * otherwise read as answered (critical rule 7). Null for none.
+ */
+export function notKnownAnsweredLine(
+  entries: readonly {id: string; title: null | string}[],
+): string | null {
+  if (entries.length === 0) return null;
+  return `No longer in this report, and not known to be answered: ${namedEntries(entries)}.`;
+}
+
+/**
+ * home-base-5igc3.4 D4: under `--changes`, when the last report could not be
+ * established and the full report went to a file in the same run, the one
+ * line that says why and what was done. Never "unchanged": nothing was
+ * compared.
+ */
+export function changesFoldedLine(reason: string): string {
+  return `Could not tell which report you saw last: ${reason}. Nothing is marked new or changed; P2 to P4 questions are on one line here and in full in the report file.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -347,10 +415,26 @@ export function chooseBaseline(
     if (snapshot?.shownAt == null) continue;
     const atMs = Date.parse(snapshot.at);
     if (!Number.isNaN(atMs) && atMs <= endMs) {
-      return {kind: 'found', snapshot};
+      return {kind: 'found', snapshot, source: {kind: 'own'}};
     }
   }
   // No earlier turn showed Justin a report (every snapshot is from this turn,
-  // or none was pasted), so everything is in full.
+  // or none was pasted): `first`, which report-snapshots.ts reportBaselineFor
+  // then looks behind in the handoff chain (home-base-5igc3.4 D1).
   return {kind: 'first'};
+}
+
+/**
+ * home-base-5igc3.4 D1: an earlier session's last report, the newest of its
+ * snapshots that Justin was shown. Its turn end is not read: every turn of a
+ * session that handed off is over. Null when none was shown.
+ */
+export function newestShownSnapshot(
+  snapshots: readonly ReportSnapshot[],
+): null | ReportSnapshot {
+  for (let index = snapshots.length - 1; index >= 0; index -= 1) {
+    const snapshot = snapshots[index];
+    if (snapshot?.shownAt != null) return snapshot;
+  }
+  return null;
 }

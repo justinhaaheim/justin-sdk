@@ -21,6 +21,7 @@
  * the next report in full: the cautious direction.
  */
 
+import type {StepBead, StepRead} from './chain-step';
 import type {EnvLike} from './paths';
 import type {
   ReportBaseline,
@@ -46,8 +47,10 @@ import {
 import {dirname} from 'path';
 
 import {reportSnapshotsPath} from './archive';
+import {backLinkOf, stepBack} from './chain-step';
 import {transcriptMarkOf} from './handoff-predecessor';
-import {blockDigest, chooseBaseline} from './report-delta';
+import {blockDigest, chooseBaseline, newestShownSnapshot} from './report-delta';
+import {PICKED_UP_LABEL, SID_LABEL_PREFIX} from './session-bead';
 import {normalizeText} from './trim-guard';
 
 /**
@@ -532,16 +535,146 @@ export function readNewestTurnEnd(
   }
 }
 
-/** D6: the last report for `thread status` in this session. */
+/**
+ * home-base-5igc3.4 D1: what reportBaselineFor needs to look behind this
+ * session in its handoff chain.
+ */
+export interface ChainBaselineInput {
+  /**
+   * This session's bead, its id and labels; null when it could not be read,
+   * and then nothing is looked up (the report stays `first`: every item whole).
+   */
+  bead: null | StepBead;
+  /** The most earlier sessions to step back through (CHAIN_WALK_LIMIT). */
+  limit: number;
+  /**
+   * Made only when the bead carries `continues:`, so a session that continues
+   * nothing reads nothing more (D1: lazy). The real one is chain-walk.ts's
+   * realChainWalkReaders, the readers every chain reader uses.
+   */
+  readers: () => {readBead: (beadId: string) => StepRead<StepBead>};
+}
+
+/** "No report you saw … could be found", after `taken` earlier sessions. */
+function noneSeenWords(taken: number): string {
+  if (taken === 0) return 'no report you saw from this session could be found';
+  const sessions = taken === 1 ? 'the session' : `the ${taken} sessions`;
+  return `no report you saw from this session or ${sessions} it continues could be found`;
+}
+
+/**
+ * D1: the last report Justin saw from the sessions this one continues, one
+ * step back at a time (chain-step.ts stepBack, the step every chain reader
+ * takes), skipping an ancestor that has none. Not walkChain or
+ * chainPredecessors: they fail the whole walk on a problem anywhere in the
+ * chain, and a problem behind the ancestor that supplies the report must not
+ * matter. Anything that stops the walk before a report is found is `unknown`
+ * with its reason in words, never `first` (critical rule 7).
+ */
+function chainBaseline(
+  bead: StepBead,
+  chain: ChainBaselineInput,
+  readSnapshots: (sessionId: string) => SnapshotsRead,
+): ReportBaseline {
+  if (!bead.labels.includes(PICKED_UP_LABEL)) {
+    return {
+      kind: 'unknown',
+      reason: `the handoff pickup has not finished (${bead.id} has no ${PICKED_UP_LABEL} label), so the requests and questions carried from the session this one continues may not all be in this report`,
+    };
+  }
+  const {readBead} = chain.readers();
+  const state = {limit: chain.limit, seen: new Set([bead.id]), taken: 0};
+  let current: StepBead = bead;
+  const notFound = (): string => noneSeenWords(state.taken);
+  for (;;) {
+    const step = stepBack(current, state, readBead);
+    switch (step.kind) {
+      case 'root':
+        return {kind: 'unknown', reason: notFound()};
+      case 'loop':
+        return {
+          kind: 'unknown',
+          reason: `${notFound()}, and the chain loops back to ${step.id}`,
+        };
+      case 'tooLong':
+        return {
+          kind: 'unknown',
+          reason: `${notFound()}, and the chain is longer than ${chain.limit} sessions; the walk stopped at ${current.id}`,
+        };
+      case 'twoPredecessors':
+        return {
+          kind: 'unknown',
+          reason: `${notFound()}, and ${current.id} names ${step.ids.length} predecessors (${step.ids.join(', ')})`,
+        };
+      case 'unreadable':
+        return {
+          kind: 'unknown',
+          reason: `${notFound()}, and ${current.id} continues ${step.id}, which could not be read: ${step.read.reason}`,
+        };
+      case 'next':
+        break;
+    }
+    state.taken += 1;
+    current = step.bead;
+    const sids = current.labels
+      .filter((label) => label.startsWith(SID_LABEL_PREFIX))
+      .map((label) => label.slice(SID_LABEL_PREFIX.length));
+    const [sessionId] = sids;
+    if (sessionId == null || sids.length > 1) {
+      return {
+        kind: 'unknown',
+        reason: `${current.id}, a session this one continues, has ${sids.length === 0 ? `no ${SID_LABEL_PREFIX} label` : `${sids.length} ${SID_LABEL_PREFIX} labels`}, so which reports are its own is unknown`,
+      };
+    }
+    const read = readSnapshots(sessionId);
+    if (read.kind === 'unknown') {
+      return {
+        kind: 'unknown',
+        reason: `could not read the reports of ${current.id}, a session this one continues: ${read.reason}`,
+      };
+    }
+    const shown =
+      read.kind === 'found' ? newestShownSnapshot(read.snapshots) : null;
+    if (shown != null) {
+      return {
+        kind: 'found',
+        snapshot: shown,
+        source: {beadId: current.id, kind: 'chain'},
+      };
+    }
+    // No report of it was shown: the one before it may have been.
+  }
+}
+
+/**
+ * D6: the last report for `thread status` in this session. home-base-5igc3.4
+ * D1: when this session has shown none (`first`) and its bead carries
+ * `continues:`, the last one Justin saw from its handoff chain.
+ */
 export function reportBaselineFor(input: {
+  /** D1; null or absent: this session's own reports only. */
+  chain?: ChainBaselineInput | null;
   env: EnvLike;
+  /** Any session's snapshots, by Claude session id; tests inject it. */
+  readSnapshots?: (sessionId: string) => SnapshotsRead;
   sessionId: string;
   /** The transcript's path, or why it is not known. */
   transcript: {ok: true; path: string} | {ok: false; reason: string};
 }): ReportBaseline {
-  return chooseBaseline(readReportSnapshots(input.sessionId, input.env), () =>
+  const readSnapshots =
+    input.readSnapshots ??
+    ((sessionId: string) => readReportSnapshots(sessionId, input.env));
+  const own = chooseBaseline(readSnapshots(input.sessionId), () =>
     input.transcript.ok
       ? readNewestTurnEnd(input.transcript.path)
       : {kind: 'failed', reason: input.transcript.reason},
   );
+  // Own `found` wins and own `unknown` stays: only `first` looks further.
+  if (own.kind !== 'first') return own;
+  const chain = input.chain ?? null;
+  const bead = chain?.bead ?? null;
+  if (chain == null || bead == null) return own;
+  // D2: a session that continues nothing owns everything its report shows.
+  if (backLinkOf(bead.labels).kind === 'root') return own;
+  return chainBaseline(bead, chain, readSnapshots);
 }

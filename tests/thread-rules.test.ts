@@ -213,17 +213,19 @@ describe('the templates', () => {
     expect(text).toContain(SDK_COMMAND_MARKER);
   });
 
-  test('the status report rule sends the full report as a file, as the mayor skill does (home-base-13h2s.8)', () => {
+  test('the status report rule sends the full report as a file and pastes only what changed, as the mayor skill does (home-base-13h2s.8, home-base-5igc3.4 D6)', () => {
     const text = template('status-report-format.md');
     expect(text).toContain('## Send the report');
     expect(text).toContain(
-      'bun run justin-sdk thread status --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md',
+      'bun run justin-sdk thread status --changes --message <that file> --report-file <scratchpad>/report-<YYYY-MM-DD-HHMM>.md',
     );
+    // D6: the mayor skill's form no longer differs by --changes.
+    expect(text).not.toContain('which adds `--changes`');
     expect(text).toContain('Send the report file with SendUserFile.');
     expect(text).toContain('load it with ToolSearch');
     expect(text).toContain('Never build the report or the file by hand.');
     // The rule ships with the SDK it names: this SDK's thread status must
-    // take both flags, or every session following the rule exits 1.
+    // take all three flags, or every session following the rule exits 1.
     const help = Bun.spawnSync({
       cmd: [
         'bun',
@@ -238,6 +240,7 @@ describe('the templates', () => {
     const flat = help.stdout.toString().replace(/\s+/g, ' ');
     expect(flat).toContain('--report-file');
     expect(flat).toContain('--message');
+    expect(flat).toContain('--changes');
   });
 });
 

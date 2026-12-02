@@ -26,12 +26,14 @@
 
 import type {EnvLike} from './paths';
 import type {LocatedQuestion, LocatedQuestionId} from './question-id-locate';
+import type {LeftQuestionRead} from './report-delta';
 import type {TreeIssue} from './session-tree';
 
 import {answerFrom} from './answer-store';
 import {
   EXPORT_MAY_TRAIL,
   locatedWords,
+  locateQuestionBeads,
   locateQuestionId,
 } from './question-id-locate';
 import {QUESTION_NUMBER_FLOOR, questionIdOf, shortIdText} from './question-ids';
@@ -76,6 +78,49 @@ export function namedQuestionState(issue: TreeIssue): NamedQuestionState {
   if (answer != null) return {answer, kind: 'answered'};
   const reason = issue.closeReason?.trim() ?? '';
   return {kind: 'closed', reason: reason === '' ? null : reason};
+}
+
+/**
+ * home-base-5igc3.4 D3: what a read shows of each question that left the
+ * report since a last report from the handoff chain, in `ids`' order, from
+ * the same exports and with the same open, answered or closed reading
+ * (namedQuestionState) as D5's lookup. `settled` is true only when every
+ * record read shows it answered or closed; a record that shows it open makes
+ * it false; no record, or one whose newest copy cannot be told, makes it null
+ * (critical rule 7).
+ */
+export function leftQuestionReads(input: {
+  env: EnvLike;
+  firstDirs: readonly string[];
+  ids: readonly string[];
+  locate?: typeof locateQuestionBeads;
+}): ReadonlyMap<string, LeftQuestionRead> {
+  if (input.ids.length === 0) return new Map();
+  const locate = input.locate ?? locateQuestionBeads;
+  let read: ReturnType<typeof locateQuestionBeads> | null = null;
+  try {
+    read = locate({env: input.env, firstDirs: input.firstDirs, ids: input.ids});
+  } catch {
+    // Every question below is then not known to be answered.
+  }
+  const reads = new Map<string, LeftQuestionRead>();
+  for (const id of input.ids) {
+    const records = read?.found.get(id) ?? [];
+    const [first] = records;
+    if (read == null || first == null) {
+      reads.set(id, {id, settled: null, title: null});
+      continue;
+    }
+    const short = questionIdOf(first.labels);
+    reads.set(id, {
+      id: short.kind === 'one' ? shortIdText(short.number) : id,
+      settled: read.unsure.has(id)
+        ? null
+        : records.every((issue) => namedQuestionState(issue).kind !== 'open'),
+      title: first.title,
+    });
+  }
+  return reads;
 }
 
 /** One entry of `## Other questions the message names`. */

@@ -112,6 +112,7 @@ describe('the count lines and the answered line (D1)', () => {
         message: null,
         shownAt: at(0).toISOString(),
       },
+      source: {kind: 'own' as const},
     };
     expect(questionsLeftSince(found, new Set(['a']))).toEqual(['b']);
     // A request key is never a question.
@@ -254,6 +255,8 @@ async function run(
     changes?: boolean;
     color?: boolean;
     full?: boolean;
+    /** A path to Claude's message file (`--message`). */
+    message?: string;
     reportFile?: string;
     sessionId?: string;
   } = {},
@@ -272,6 +275,7 @@ async function run(
       cwd: w.repo,
       env: w.env,
       full: options.full ?? false,
+      message: options.message ?? null,
       now,
       reportFile: options.reportFile ?? null,
       sessionId: options.sessionId ?? null,
@@ -597,6 +601,56 @@ describe('thread status --changes with no usable last report (D1, critical rule 
     expect(changes).not.toContain('unchanged');
     expect(changes).not.toContain('changed since the last report');
     expect(full).not.toContain(CHANGES_ALL_SHOWN_FIRST);
+  });
+
+  test('home-base-5igc3.4 D2: the first report of a session that continues nothing shows its own requests and questions, Claude message, and why', async () => {
+    const w = await world();
+    // Another session in the same repo, with a request of its own.
+    const OTHER = '5e551011-dddd-4ddd-8ddd-0123456789ab';
+    const otherEnv = {...w.env, CLAUDE_CODE_SESSION_ID: OTHER};
+    const otherBead = ensureSessionBead({
+      cwd: w.repo,
+      env: otherEnv,
+      firstPrompt: {at: at(0).toISOString(), text: 'Something else'},
+      now: at(0),
+      sessionId: OTHER,
+    });
+    if (otherBead.kind !== 'created') throw new Error(otherBead.detail);
+    const otherRequest = await fileRequest({
+      bead: null,
+      cwd: w.repo,
+      doneWhen: null,
+      env: otherEnv,
+      here: false,
+      now: at(0),
+      sessionId: null,
+      title: 'Not this session',
+    });
+    if (otherRequest.kind !== 'filed') throw new Error(otherRequest.kind);
+    const sb = createSandbox();
+    sandboxes.push(sb);
+    const message = join(sb.path, 'message.md');
+    writeFileSync(message, '- I made the export faster.\n');
+    const full = await status(w, at(1));
+    const out = await run(w, at(1), {changes: true, message});
+    expect(out.code).toBe(0);
+    const changes = out.stdout;
+    // Its own request and four questions, each whole, as the full report.
+    for (const id of [w.request, ...Object.values(w.questions)]) {
+      expect(itemText(changes, id)).toBe(itemText(full, id));
+    }
+    expect(
+      block(changes)
+        .split('\n')
+        .filter((line) => /^\d+\. /u.test(line)),
+    ).toHaveLength(5);
+    expect(block(changes)).not.toContain(otherRequest.id);
+    expect(block(changes)).toContain(`*${CHANGES_ALL_SHOWN_FIRST}*`);
+    expect(block(changes)).toContain('## From Claude');
+    expect(block(changes)).toContain('- I made the export faster.');
+    // Not the fallback for a baseline that could not be established.
+    expect(changes).not.toContain('Could not tell which report you saw last');
+    expect(changes).not.toContain('Nothing is marked new or changed');
   });
 
   test('R6 (home-base-88y8m.8): a report saved but never marked shown is no report he saw, and the line claims no more than that', async () => {

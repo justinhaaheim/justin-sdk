@@ -866,7 +866,10 @@ Part 1 ends with a line of ♒; paste from the 🛑 line through it. Repeat
 reports (home-base-1rxt0.4): 🆕 before a request or question new since the
 report at the end of your previous turn, 🔄 before one that changed, and an
 unchanged P2 to P4 question on one line, named in a line after the questions.
-The first report of a session prints every question in full. --full prints
+A session that has shown no report yet and continues another (home-base-5igc3.4
+D1) compares with the last report Justin saw from its handoff chain, once the
+handoff pickup has carried its requests and questions; the first report of a
+session that continues none prints every question in full (D2). --full prints
 every question in full; componentConfig.thread.compactQuestions false (user
 file) turns the one-line questions off everywhere. What each report showed is
 kept in <threads state dir>/report-snapshots/<session id>.jsonl.
@@ -874,9 +877,16 @@ kept in <threads state dir>/report-snapshots/<session id>.jsonl.
 --changes (home-base-88y8m D1) prints the same Part 1 with only the new and
 changed requests and questions, each in full under the number the full report
 gives it, then one line per section counting the rest, and a line naming the
-questions answered or closed since the last report. With no last report, or
-one that cannot be read, it prints every item and says why. The block it
-prints is the one to paste, and the one the Stop hook looks for.
+questions answered or closed since the last report (against a report from the
+chain, only those a read shows answered or closed; any other that left gets a
+line of its own, D3). With no last report it prints every item and says why.
+When the last report cannot be established (D4), it says so in one line and
+marks nothing; with --report-file written in the same run and the
+compactQuestions knob on, P0, P1 and the questions Claude's message names are
+in full and every other P2 to P4 question is on one line, else every item is
+in full. The block
+it prints is the one to paste, and the one the Stop hook looks for. Every
+session's send step runs it (status-report-format.md).
 
 --report-file <path> (home-base-88y8m D2) also writes the full report, the
 block alone, to <path> in the same run: every item and question in full, with

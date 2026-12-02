@@ -80,6 +80,7 @@ import type {
 } from './message-questions';
 import type {
   ItemMark,
+  LeftQuestionRead,
   QuestionShown,
   ReportBaseline,
   ReportDelta,
@@ -120,9 +121,12 @@ import {
   answeredSinceLine,
   baselineProblem,
   CHANGES_ALL_SHOWN_FIRST,
+  changesFoldedLine,
+  compactPriority,
   compactQuestionsNote,
   markEmoji,
   markOf,
+  notKnownAnsweredLine,
   questionFingerprint,
   questionKey,
   questionShown,
@@ -247,6 +251,12 @@ export interface ChangesView {
   allShown: string | null;
   /** The questions that left the open list since the last report, or null. */
   answered: string | null;
+  /**
+   * home-base-5igc3.4 D3: under a last report from the handoff chain, the
+   * questions that left the open list and that no read shows answered or
+   * closed; null for none.
+   */
+  notKnownAnswered?: null | string;
   /** Each kept question's number in the full report, by question id. */
   questionNumbers: ReadonlyMap<string, number>;
   /** The count line for the questions left out, or null. */
@@ -614,12 +624,30 @@ export interface PartOneInput {
    */
   delta?: ReportDelta | null;
   /**
+   * home-base-5igc3.4 D4: under `--changes`, when the last report could not
+   * be established (`unknown`), fold each P2 to P4 question that Claude's
+   * message does not name (D5) onto one line, and say so in one line; P0
+   * and P1 stay whole. True only when this run
+   * wrote the full report file and the compact knob is on (`delta.compact`):
+   * this run's snapshot records every question as seen, so a question folded
+   * here is never shown whole in a later chat block. Absent or false: every
+   * item whole, as before.
+   */
+  foldUnknown?: boolean;
+  /**
    * home-base-1rxt0.10 D5: what the chores health file says about the
    * recurring jobs on this Mac (job-health.ts). Null or absent: nothing to
    * show, so no Jobs line. The caller passes it for a mayor session only
    * (R3, session-report.ts loadForReport).
    */
   jobs?: JobHealthNotice | null;
+  /**
+   * home-base-5igc3.4 D3: under a last report from the handoff chain, what a
+   * read shows of each question that left the open list, by bead id
+   * (message-questions.ts leftQuestionReads). A question with no entry is not
+   * known to be answered.
+   */
+  leftQuestions?: null | ReadonlyMap<string, LeftQuestionRead>;
   /**
    * home-base-idnon: the Session line's marks, the number walked by the
    * caller (walkedSessionMarks); absent: from the bead's labels alone.
@@ -795,12 +823,18 @@ function changesOf(input: {
   beads: SessionModel['beads'];
   /** The bead export is behind, so the questions shown are not all there are. */
   exportBehind: boolean;
+  /** home-base-5igc3.4 D4: fold under an `unknown` baseline (foldUnknown). */
+  fold: boolean;
+  /** home-base-5igc3.4 D3: the reads of the questions that left, by bead id. */
+  leftQuestions: null | ReadonlyMap<string, LeftQuestionRead>;
   ordered: readonly TreeIssue[];
   /** R1: each request's open question ids (its RequestNode's), by request id. */
   requestQuestions: ReadonlyMap<string, readonly string[]>;
   requests: readonly RequestView[];
   shown: ReadonlyMap<string, QuestionShown>;
 }): {
+  /** D4: the questions printed on one line; empty unless folding. */
+  foldedQuestions: ReadonlySet<string>;
   keptQuestions: TreeIssue[];
   keptRequests: RequestView[];
   view: ChangesView;
@@ -845,23 +879,59 @@ function changesOf(input: {
   const byId = new Map(
     input.beads.questions.map((question) => [question.id, question] as const),
   );
-  const answered = answeredSinceLine(
-    left.map((id) => {
-      const question = byId.get(id);
-      if (question == null) return {id, title: null};
-      const short = questionIdOf(question.labels);
-      return {
-        id: short.kind === 'one' ? shortIdText(short.number) : id,
-        title: question.title,
-      };
-    }),
-  );
+  const ownEntry = (id: string): {id: string; title: null | string} => {
+    const question = byId.get(id);
+    if (question == null) return {id, title: null};
+    const short = questionIdOf(question.labels);
+    return {
+      id: short.kind === 'one' ? shortIdText(short.number) : id,
+      title: question.title,
+    };
+  };
+  // home-base-5igc3.4 D3: against a report from the handoff chain, a question
+  // the pickup failed to carry is also missing from this report. It is called
+  // answered only when a read shows it answered or closed; else it has a line
+  // of its own (critical rule 7: "answered" is a claim).
+  const fromChain =
+    baseline.kind === 'found' && baseline.source.kind === 'chain';
+  const settledLeft: {id: string; title: null | string}[] = [];
+  const unsettledLeft: {id: string; title: null | string}[] = [];
+  for (const id of left) {
+    if (!fromChain) {
+      settledLeft.push(ownEntry(id));
+      continue;
+    }
+    const read = input.leftQuestions?.get(id) ?? null;
+    const entry =
+      read == null ? {id, title: null} : {id: read.id, title: read.title};
+    if (read?.settled === true) settledLeft.push(entry);
+    else unsettledLeft.push(entry);
+  }
+  // home-base-5igc3.4 D4: under an unknown baseline every question is kept,
+  // and each P2 to P4 question goes on one line unless Claude's message names
+  // it (D5); P0 and P1 stay whole. R1's questions fold too: a folded question
+  // is still printed, under its full-report number, so no printed line names
+  // a question that is missing (fix round 1; under a FOUND baseline R1 still
+  // keeps them whole, because there the alternative is leaving them out).
+  const foldedQuestions = new Set<string>();
+  if (input.fold && baseline.kind === 'unknown') {
+    for (const question of ordered) {
+      if (
+        compactPriority(question.priority) &&
+        !input.alsoKeep.has(question.id)
+      ) {
+        foldedQuestions.add(question.id);
+      }
+    }
+  }
   return {
+    foldedQuestions,
     keptQuestions,
     keptRequests,
     view: {
       allShown: baseline.kind === 'first' ? CHANGES_ALL_SHOWN_FIRST : null,
-      answered,
+      answered: answeredSinceLine(settledLeft),
+      notKnownAnswered: notKnownAnsweredLine(unsettledLeft),
       questionNumbers,
       questionsUnchanged: compared
         ? unchangedCountLine('question', keptQuestions.length, ordered.length)
@@ -1108,6 +1178,10 @@ export function partOneView(input: PartOneInput): PartOneView {
           baseline: delta.baseline,
           beads,
           exportBehind: model.exportBehind != null,
+          // D4: only with the compact knob on (delta.compact) and the full
+          // report written in this run (the caller's foldUnknown).
+          fold: input.foldUnknown === true && delta.compact,
+          leftQuestions: input.leftQuestions ?? null,
           ordered,
           requestQuestions: new Map(
             beads.requests.map(
@@ -1131,9 +1205,13 @@ export function partOneView(input: PartOneInput): PartOneView {
     const shown = shownById.get(question.id);
     if (shown == null) return;
     if (keptQuestionIds != null) {
-      // D1: a question --changes prints is printed whole, never one line.
+      // D1: a question --changes prints is printed whole, never one line;
+      // home-base-5igc3.4 D4's folded questions are the one exception.
       if (keptQuestionIds.has(question.id)) {
-        shownById.set(question.id, {...shown, compact: false});
+        shownById.set(question.id, {
+          ...shown,
+          compact: changes?.foldedQuestions.has(question.id) === true,
+        });
       }
       return;
     }
@@ -1311,7 +1389,16 @@ export function partOneView(input: PartOneInput): PartOneView {
       sub: tildeSub(entry.sub),
       value: tildePieces(entry.value),
     }));
-  const problem = delta == null ? null : baselineProblem(delta.baseline);
+  // home-base-5igc3.4 D4: when questions were folded, the one line says why
+  // and what was done, in place of "every question is in full".
+  const problem =
+    delta == null
+      ? null
+      : delta.baseline.kind === 'unknown' &&
+          changes != null &&
+          changes.foldedQuestions.size > 0
+        ? changesFoldedLine(delta.baseline.reason)
+        : baselineProblem(delta.baseline);
   // home-base-88y8m D4: verbatim, so no tildeText; the time is thread show's.
   const claude = input.message ?? null;
   const claudeMessage: ClaudeMessageView | null =
@@ -1518,7 +1605,8 @@ function questionsSectionShows(view: PartOneView): boolean {
     view.questions.length > 0 ||
     view.questionsIncomplete != null ||
     view.changes?.questionsUnchanged != null ||
-    view.changes?.answered != null
+    view.changes?.answered != null ||
+    view.changes?.notKnownAnswered != null
   );
 }
 
@@ -1662,6 +1750,9 @@ function renderMarkdown(view: PartOneView): string {
           ? ''
           : `*${changes.questionsUnchanged}*`,
         changes?.answered == null ? '' : `*${changes.answered}*`,
+        changes?.notKnownAnswered == null
+          ? ''
+          : `*${changes.notKnownAnswered}*`,
         view.questionsNote == null ? '' : `*${view.questionsNote}*`,
         ...view.questionIdNotes.map((note) => `*${note}*`),
       ]);
@@ -1940,6 +2031,7 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
         ...[
           changes?.questionsUnchanged ?? null,
           changes?.answered ?? null,
+          changes?.notKnownAnswered ?? null,
           view.questionsNote,
           ...view.questionIdNotes,
         ].map((note) =>

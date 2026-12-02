@@ -87,6 +87,7 @@ function found(items: Record<string, string>): ReportBaseline {
       message: null,
       shownAt: at(0).toISOString(),
     },
+    source: {kind: 'own'},
   };
 }
 
@@ -219,6 +220,7 @@ describe('chooseBaseline (D6)', () => {
     expect(baseline).toEqual({
       kind: 'found',
       snapshot: snap(9, {'q:a': 'turn2-last'}, 10),
+      source: {kind: 'own'},
     });
   });
 
@@ -237,7 +239,11 @@ describe('chooseBaseline (D6)', () => {
         at: at(10).toISOString(),
         kind: 'found',
       })),
-    ).toEqual({kind: 'found', snapshot: snap(1, {'q:a': 'turn1'}, 2)});
+    ).toEqual({
+      kind: 'found',
+      snapshot: snap(1, {'q:a': 'turn1'}, 2),
+      source: {kind: 'own'},
+    });
     // No report was ever pasted: everything in full, nothing marked.
     const never: SnapshotsRead = {
       kind: 'found',
