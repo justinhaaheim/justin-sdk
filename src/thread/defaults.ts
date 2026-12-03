@@ -417,6 +417,19 @@ export const SPAWN_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.budget (home-base-5pvrz.2, epic home-base-5pvrz D6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The estimates ledger. `estimates: true` is the default: Justin asked for it,
+ * and it only records (feature-knobs rule: land it on). False: `thread
+ * estimate` exits 3 and writes nothing; `thread estimates` reads either way.
+ */
+export const BUDGET_DEFAULTS = {
+  estimates: true,
+} as const;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.runApproved (home-base-vy95a.17.1)
 // ---------------------------------------------------------------------------
 

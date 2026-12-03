@@ -3615,6 +3615,102 @@ export const threadCommand: CommandModule = {
         },
       )
       .command(
+        'estimate <goal>',
+        'Record what you expect a goal (a request or epic bead) to cost, in dollars at list price with subagents included, and why. Appends one line to <threads state dir>/budget/estimates.jsonl; a re-estimate is a new line. Observe only: nothing is refused or slowed by it. Exit 0 recorded · 1 the goal could not be checked or the line could not be written · 2 refused, nothing written · 3 the knob is off, nothing written.',
+        (yy) =>
+          yy
+            .positional('goal', {
+              describe:
+                'The goal bead, e.g. home-base-5pvrz. It must exist in this checkout’s beads export or in a DB the sessions index names.',
+              type: 'string' as const,
+            })
+            .option('usd', {
+              describe:
+                'Your estimate in dollars at list price, subagents included (a positive number)',
+              type: 'string' as const,
+            })
+            .option('sessions', {
+              describe:
+                'How many main sessions you expect, handoffs included (a positive whole number; optional)',
+              type: 'string' as const,
+            })
+            .option('basis', {
+              describe: 'Why this number (required, not empty)',
+              type: 'string' as const,
+            })
+            .epilogue(
+              `A GOOD BASIS names three things:
+
+  1. What the work is: its scope, how many parts, what is unknown.
+
+  2. Which past goals it resembles, and what those cost.
+
+  3. How many sessions and players you expect.
+
+Past costs: \`bun run claude-usage work --days 30\` in home-base lists what finished goals cost, per goal, per repo and per role (a player's median, a conductor session's median, a finished goal's median and 90th percentile).
+
+See it against the actual: \`bun run justin-sdk thread estimates --goal <goal>\`.
+
+The line holds: at, goal, repo, beadsDir, usd, sessions, basis, sessionId (CLAUDE_CODE_SESSION_ID, or null) and sessionBeadId. Nothing else is written: no bead, no label, no thread record. A subagent shares its parent's session id, so a line it wrote would name the parent.
+
+Knob: componentConfig.thread.budget.estimates, default true (\`justin-sdk config schema\`). Off, this exits 3 and writes nothing.
+
+Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
+            ),
+        async (argv) => {
+          const {runThreadEstimate} = await import('./estimates-ledger');
+          process.exit(
+            await runThreadEstimate({
+              basis: argv.basis ?? null,
+              goal: argv.goal ?? '',
+              sessions: argv.sessions ?? null,
+              usd: argv.usd ?? null,
+            }),
+          );
+        },
+      )
+      .command(
+        'estimates',
+        'Each estimated goal: its first and latest estimate beside the actual, measured now from the transcripts of the sessions goal attribution ties to it (never stored). Read-only. Exit 0 read · 1 the ledger, a ledger line or a goal bead could not be read.',
+        (yy) =>
+          yy
+            .option('goal', {
+              describe: 'Only this goal bead',
+              type: 'string' as const,
+            })
+            .option('json', {
+              default: false,
+              describe: 'Print the ledger, each goal and its actual as JSON',
+              type: 'boolean' as const,
+            })
+            .epilogue(
+              `THE ACTUAL (epic home-base-5pvrz D1, D2):
+
+  1. Candidates: the goal bead's sid: sessions, and every member of each one's handoff chain.
+
+  2. Goal attribution keeps the candidates whose chain's goal is this bead: its overarching request, else the chain's only request. A mayor chain is never tied.
+
+  3. Each kept session is priced at list price over its main transcript and its subagent transcripts, every request once.
+
+It reads "at least $X", with each reason, when a transcript is missing or unreadable, a model has no list price, the sessions index cannot be read, or a candidate's chain or requests could not be read. Candidates left out are counted with their reason.
+
+It should equal \`bun run claude-usage work --all\`'s figure for the same goal when no session of it is running and every session is inside work's window.
+
+A malformed ledger line is listed with its line number. The ledger is read whatever componentConfig.thread.budget.estimates says.
+
+Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
+            ),
+        async (argv) => {
+          const {runThreadEstimates} = await import('./estimates-view');
+          process.exit(
+            await runThreadEstimates({
+              goal: argv.goal ?? null,
+              json: argv.json === true,
+            }),
+          );
+        },
+      )
+      .command(
         'private',
         'Mark this session private: from now on nothing from it is written to the threads repo (~/Dev/threads), which is pushed to GitHub. What it wrote before stays there. Its messages are still kept in the local message log, which is never pushed. Run it when Justin says a session is private. Exit 0 marked (or already) · 1 the mark could not be written · 2 no session id.',
         (yy) =>

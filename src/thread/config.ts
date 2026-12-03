@@ -32,6 +32,7 @@ import {
   readUserConfig,
 } from '../sdk-config';
 import {readUsageCheckLayers, resolveUsageCheckConfig} from '../usage-check';
+import {resolveBudgetConfig, type ResolvedBudgetConfig} from './budget-knob';
 import {
   THREAD_ANSWER_UIS,
   THREAD_CONFIG_KEY,
@@ -120,6 +121,11 @@ export interface ResolvedThreadConfig {
   autoPush: boolean;
   /** Which layer decided `autoPush`. */
   autoPushSource: ThreadConfigSource;
+  /**
+   * home-base-5pvrz.2 (epic D6): the estimates ledger's switch. On by default;
+   * off, `thread estimate` exits 3 and writes nothing.
+   */
+  budget: ResolvedBudgetConfig;
   /**
    * Whether the `thread capture` hooks record every prompt and yield (K10).
    * The RAW knob — capture runs only when this AND `enabled` are true; use
@@ -664,6 +670,15 @@ export function resolveThreadConfig(
     problems,
   );
 
+  // home-base-5pvrz.2 (epic D6): the estimates ledger's switch, the same way.
+  const budget = resolveBudgetConfig(
+    layers.map((layer) => ({
+      name: layer.name,
+      section: threadSectionIn(layer.config)?.budget,
+    })),
+    problems,
+  );
+
   // home-base-bomy5.7.1: the project file only — a user-level tag would put
   // one tag on every repo. A bad value is NAMED and ignored, like `stages`.
   let projectTag: string | null = null;
@@ -687,6 +702,7 @@ export function resolveThreadConfig(
     autoCommitSource: autoCommit.source,
     autoPush: autoPush.value,
     autoPushSource: autoPush.source,
+    budget,
     capture: capture.value,
     captureActive: enabled.value && capture.value,
     captureSource: capture.source,

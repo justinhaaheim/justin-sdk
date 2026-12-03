@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.82.7",
+  "version": "0.83.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -69,6 +69,7 @@
     "./signing-guard": "./src/signing-guard.ts",
     "./sweep": "./src/sweep.ts",
     "./thread-config": "./src/thread/config.ts",
+    "./thread-goal-attribution": "./src/thread/goal-attribution.ts",
     "./thread-pacing": "./src/thread/pacing.ts",
     "./thread-quota-group": "./src/thread/quota-group.ts",
     "./thread-quota-spend": "./src/thread/quota-spend.ts",

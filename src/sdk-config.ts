@@ -41,6 +41,7 @@ import {
 import {QUIET_SESSION_NOTICE_DEFAULT} from './quiet/hook';
 import {sdkRunAtProjectRoot} from './sdk-invocation';
 import {
+  BUDGET_DEFAULTS,
   HANDOFF_DEFAULTS,
   HANDOFF_PERMISSION_MODES,
   HANDOFF_PREDECESSOR_MODES,
@@ -370,6 +371,19 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'Whether a successful `thread` commit is followed by `git push origin HEAD` in the threads repo (home-base-p1uj.20, D22). DEFAULT TRUE, and effective only when a remote named `origin` exists — with no origin nothing is attempted and nothing is printed. It exists because a commit that only ever lives on one laptop is not a backup, and it replaces the watcher daemon the dotfiles repo uses: this tool is the threads repo’s only writer, so the push belongs where the write finishes. Never `--force` and never a retry; a push that fails (offline, auth, non-fast-forward) prints ONE warning line naming the git error and exits 0, the next write pushes the backlog, and `bun run justin-sdk thread board` says how many commits are waiting meanwhile. Set it false on a machine that should stay local, or to keep the commit without the network round-trip.',
+          ),
+        budget: z
+          .looseObject({
+            estimates: z
+              .boolean()
+              .optional()
+              .describe(
+                'ESTIMATES LEDGER (home-base-5pvrz.2, epic home-base-5pvrz D6, built 2026-12-03). DEFAULT TRUE. `thread estimate <goal> --usd <N> --basis <text>` appends one line to <threads state dir>/budget/estimates.jsonl, and `thread estimates` shows each goal’s first and latest estimate beside what its sessions really cost, measured from the transcripts when it runs. Observe only: nothing is refused, slowed or warned. False: `thread estimate` exits 3 and writes nothing; `thread estimates` still reads.',
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.budget: the expected-against-actual ledger (home-base-5pvrz.2). default ← user file ← project file.',
           ),
         capture: z
           .boolean()
@@ -1099,6 +1113,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     answerUi: THREAD_DEFAULT_ANSWER_UI,
     autoCommit: THREAD_DEFAULT_AUTO_COMMIT,
     autoPush: THREAD_DEFAULT_AUTO_PUSH,
+    budget: BUDGET_DEFAULTS,
     capture: THREAD_DEFAULT_CAPTURE,
     chainNames: THREAD_DEFAULT_CHAIN_NAMES,
     compactQuestions: THREAD_DEFAULT_COMPACT_QUESTIONS,
