@@ -23,17 +23,19 @@
  *    is followed; two are refused. Steps 2 and 3 are chain-step.ts's forward
  *    step, the one every chain reader takes (home-base-lasun.1 F1).
  * 4. A head whose handoff ran (its `handed-off` label or "handed off" note
- *    line, a refused or deferred handoff, or a successor's recorded pickup
- *    failure naming it) with no successor linked is refused. A refused or
- *    deferred one is refused as handoffStopped, never as handedOffUnlinked
- *    (handedOffSignOf, home-base-dfilh.10).
+ *    line, or a successor's recorded pickup failure naming it) with no
+ *    successor linked is refused. A handoff the gate refused or deferred, with
+ *    no successor, is not one (handedOffSignOf, home-base-dfilh.10): that
+ *    session is the live one, so it goes on to step 5 like any head, and the
+ *    result carries one note saying its handoff was refused or deferred
+ *    (home-base-zoaly D8).
  * 5. The head needs exactly one `sid:` label. Its pane comes from a fresh
  *    live lookup (pane-join.ts, as the inbox does), and only a `live` pane is
  *    focused: `cmux focus-panel --panel <surface> --workspace <workspace>`
- *    (measured 2026-10-29, handoff-predecessor.ts). `none` and `unknown`
- *    refuse and print the head's resume command. The `cmux-ws:` /
- *    `cmux-surface:` labels recorded at session start are never read: they
- *    go stale.
+ *    (measured 2026-10-29, handoff-predecessor.ts). `none` refuses and prints
+ *    the head's resume command; `unknown` and a failed lookup refuse without
+ *    one (home-base-zoaly D5). The `cmux-ws:` / `cmux-surface:` labels
+ *    recorded at session start are never read: they go stale.
  * 6. An untracked session (no session bead) has no handoff records, because
  *    `thread handoff` needs a session bead: it is focused only when its pane
  *    is live, and the output says its links are not recorded.
@@ -44,6 +46,7 @@
  */
 
 import type {CmuxCall, CmuxRunner, CmuxTreeRead} from './cmux';
+import type {HandoffStop} from './handoff-view';
 import type {TimingRecorder} from './inbox-timings';
 import type {EnvLike} from './paths';
 import type {PaneFact} from './session-card';
@@ -149,13 +152,19 @@ export interface FocusReaders {
  * home-base-9uzxw.5 F9: one machine-readable code per refusal in
  * resolveFocus, so the dashboard decides from the code and never from the
  * reason's words (rule 7). The TUI's schema reads this same list.
+ *
+ * home-base-zoaly D8 removed `handoffStopped` (a refused or deferred handoff
+ * with no successor): such a head is focused now, so nothing gives that code.
+ * It is not kept for compatibility. Its one reader, the threads dashboard,
+ * runs this SDK from its own checkout (threads.ts runThread), so the two never
+ * differ in version, and no other code or doc names it. A code the dashboard
+ * does not know fails its parse, which focuses and opens nothing.
  */
 export const FOCUS_REFUSALS = [
   'beadNotFound',
   'beadUnreadable',
   'chainTooLong',
   'handedOffUnlinked',
-  'handoffStopped',
   'indexFailed',
   'loop',
   'paneLookupFailed',
@@ -313,6 +322,22 @@ export function handedOffSignOf(bead: {
   if (state?.kind === 'noSuccessor') return null;
   if (hasHandoffNote(bead.notes)) return 'a "handed off" note';
   return null;
+}
+
+/**
+ * home-base-zoaly D8: the one note a focus result carries for a head whose
+ * handoff the gate refused or deferred, with no successor (handoffStopOf). It
+ * names the bead, because the dashboard's footer puts the notes after a line
+ * about the selected session, which may be an older one of the chain. A
+ * stop with no readable note line says so, never nothing (rule 7).
+ */
+export function handoffStopFocusNote(
+  beadId: string,
+  stop: HandoffStop,
+): string {
+  const reason = stop.reason ?? 'reason not recorded';
+  const when = stop.at == null ? 'at an unknown time' : `on ${stop.at}`;
+  return `${beadId}'s handoff was ${stop.state} (${reason}) ${when}, and no successor started, so it is still the live session`;
 }
 
 function labelsWith(labels: readonly string[], prefix: string): string[] {
@@ -580,20 +605,11 @@ export async function resolveFocus(
   };
 
   // Step 4: its handoff ran, and nothing continues it yet. A handoff the gate
-  // refused or deferred is not one (handedOffSignOf, home-base-dfilh.10): it
-  // falls through to handoffStopped below, which says it was refused.
+  // refused or deferred is not one (handedOffSignOf, home-base-dfilh.10).
   if (handedOffSignOf(head) != null) {
     return refuse(
       'handedOffUnlinked',
       `${head.id} handed off, successor not linked yet: it carries no ${CONTINUED_BY_LABEL_PREFIX} label and no session bead says ${CONTINUES_LABEL_PREFIX}${head.id}`,
-      headFacts,
-    );
-  }
-  const stop = handoffStopOf(head.labels, head.notes);
-  if (stop != null) {
-    return refuse(
-      'handoffStopped',
-      `${head.id}'s handoff was ${stop.state}${stop.reason == null ? '' : ` (${stop.reason})`}: ${stop.detail}. No successor is linked`,
       headFacts,
     );
   }
@@ -615,6 +631,19 @@ export async function resolveFocus(
       headFacts,
     );
   }
+
+  // home-base-zoaly D8: a head whose handoff the gate refused or deferred,
+  // with no successor, is the live session (dfilh.10), so its pane is looked
+  // up like any head's: live is focused, none gives the resume command, and
+  // unknown gives D5's words with no resume line. Until 2026-12-03 it was
+  // refused here as handoffStopped, before any pane lookup, with "Resume it
+  // instead": that refused the live mayor (home-base-5igc3), and its resume
+  // line would start a second copy of a running session. That refusal was
+  // dfilh.10's criterion 2; it is retracted, so do not rebuild it. The note
+  // is added after the pickup check: a recorded pickup failure means a
+  // successor did start.
+  const stop = handoffStopOf(head.labels, head.notes);
+  if (stop != null) notes.push(handoffStopFocusNote(head.id, stop));
 
   if (sessionId == null) {
     return refuse(

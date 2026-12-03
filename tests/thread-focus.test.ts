@@ -25,6 +25,7 @@ import {afterEach, describe, expect, test} from 'bun:test';
 
 import {
   FOCUS_EXIT,
+  FOCUS_LOOKUP_ELSEWHERE,
   FOCUS_REFUSALS,
   focusJsonOf,
   focusText,
@@ -35,12 +36,15 @@ import {
 import {focusCommandOf} from '../src/thread/focus-command';
 import {CHAIN_WALK_LIMIT} from '../src/thread/handoff-chain';
 import {paneLineParts} from '../src/thread/session-card';
+import {noteStamp} from '../src/thread/session-marks';
 import {captureWriteStdout} from './capture-stdout';
 import {
   addLabels,
   defer,
   handOffHere,
   refuse,
+  REFUSED_NOW,
+  REFUSED_SID,
   refusedHandoffWorld,
   sessionBeadNow,
 } from './refused-handoff-fixture';
@@ -335,8 +339,10 @@ describe('thread focus: a head whose handoff ran', () => {
     );
   });
 
-  test('a refused handoff with no successor is refused', async () => {
-    const {readers} = fake(
+  // home-base-zoaly D8: no longer refused (it was, as handoffStopped, until
+  // 2026-12-03). The real records are tested in the D8 describes below.
+  test('a refused handoff with no successor is the live session: its pane is looked up (D8)', async () => {
+    const {calls, readers} = fake(
       {
         'hb-a': {
           labels: ['handoff-refused', `sid:${sid(1)}`],
@@ -347,10 +353,22 @@ describe('thread focus: a head whose handoff ran', () => {
       {checkouts},
     );
     const result = await resolveFocus('hb-a', readers, dry);
-    expect(refusedReason(result)).toContain(
-      "hb-a's handoff was refused (too-many-sessions): 9 open",
-    );
-    expect(focusJsonOf(result).resume).toBe(resume);
+    expect(result.kind).toBe('dryRun');
+    expect(calls.pane).toEqual([sid(1)]);
+    expect(focusJsonOf(result).notes).toEqual([
+      "hb-a's handoff was refused (too-many-sessions) on 2026-11-07 14:00, and no successor started, so it is still the live session",
+    ]);
+  });
+
+  test('a refused handoff whose note line cannot be read says so in its note (rule 7)', async () => {
+    const {readers} = fake({
+      'hb-a': {labels: ['handoff-refused', `sid:${sid(1)}`]},
+    });
+    const result = await resolveFocus('hb-a', readers, dry);
+    expect(result.kind).toBe('dryRun');
+    expect(focusJsonOf(result).notes).toEqual([
+      "hb-a's handoff was refused (reason not recorded) at an unknown time, and no successor started, so it is still the live session",
+    ]);
   });
 
   test("a successor's recorded pickup failure naming the head is refused", async () => {
@@ -769,19 +787,8 @@ describe('thread focus: refusal codes (F9)', () => {
       }),
       'handedOffUnlinked',
     ],
-    [
-      'a refused handoff',
-      () => ({
-        readers: fake({
-          'hb-a': live(
-            ['handoff-refused', `sid:${sid(1)}`],
-            '- 2026-11-07 14:00: handoff refused: too-many-sessions — 9 open',
-          ),
-        }).readers,
-        target: 'hb-a',
-      }),
-      'handoffStopped',
-    ],
+    // home-base-zoaly D8: a refused or deferred handoff is no refusal now
+    // (its code, handoffStopped, is gone): the D8 describes below.
     [
       'pickup records cannot be read',
       () => ({
@@ -892,7 +899,22 @@ describe('thread focus: refusal codes (F9)', () => {
 // recordRefusal / recordDeferral leave behind (real br in $TMPDIR). It
 // carries handed-off and the "handed off" note line too, which once read as
 // handed off here.
-describe('thread focus: a refused or deferred handoff, from the real records (dfilh.10)', () => {
+//
+// home-base-zoaly D8 (2026-12-03): that head is the live session, so its pane
+// is looked up like any head's, and the result carries one note saying so.
+// Until D8 it was refused as handoffStopped before any pane lookup, with
+// "Resume it instead" (dfilh.10's criterion 2, retracted).
+// NEGATIVE CONTROLS (2026-12-03, each restored and re-run green):
+// (1) the old handoffStopped refusal put back in resolveFocus: every live,
+// none, unknown and lookup-failed test here failed (kind "refused" where
+// "dryRun" was expected; refusal "handoffStopped" where "paneNone",
+// "paneUnknown" or "paneLookupFailed" was expected), and the successor-started
+// test stayed green; (2) the note never pushed: the same tests failed on
+// their notes (Received []); (3) handoffStopFocusNote always saying
+// "refused": the deferred test failed on its note; (4) D5's
+// PANE_NOT_LOOKED_UP without paneUnknown: the unknown-pane test here and the
+// 5igc3 one failed (D5's words missing).
+describe('thread focus: a refused or deferred handoff, from the real records (dfilh.10, zoaly D8)', () => {
   const sandboxes: Sandbox[] = [];
   afterEach(() => {
     for (const sb of sandboxes.splice(0)) sb.cleanup();
@@ -917,30 +939,123 @@ describe('thread focus: a refused or deferred handoff, from the real records (df
     };
   }
 
-  function readersFor(bead: FocusBead): FocusReaders {
-    const {readers} = fake({
-      [bead.id]: {labels: [...bead.labels], notes: bead.notes ?? undefined},
-    });
-    return readers;
+  const CHECKOUT = '/Users/demo/Dev/refused-repo';
+  const RESUME = `cd ${CHECKOUT} && claude --resume ${REFUSED_SID}`;
+  /** The stamp recordRefusal and recordDeferral wrote, in this machine's zone. */
+  const STAMP = noteStamp(REFUSED_NOW);
+  const refusedNote = (id: string): string =>
+    `${id}'s handoff was refused (usageHigh) on ${STAMP}, and no successor started, so it is still the live session`;
+
+  /** Fake readers over the real bead, with a fake pane reader (live unless `pane`). */
+  function fakeFor(bead: FocusBead, pane?: PaneFact): Fake {
+    return fake(
+      {[bead.id]: {labels: [...bead.labels], notes: bead.notes ?? undefined}},
+      {
+        checkouts: {[REFUSED_SID]: CHECKOUT},
+        ...(pane == null ? {} : {pane}),
+      },
+    );
   }
 
-  test('refused, no successor: refused as handoffStopped (it was refused), not handedOffUnlinked', async () => {
+  function readersFor(bead: FocusBead): FocusReaders {
+    return fakeFor(bead).readers;
+  }
+
+  test('refused, no successor, a live tab: focused, with one note saying why it is the live session', async () => {
     const head = await headAfter('refused');
     expect(head.labels).toContain('handed-off');
+    expect(head.labels).toContain('handoff-refused');
     expect(head.notes ?? '').toMatch(/: handed off — /u);
-    const result = await resolveFocus(head.id, readersFor(head), dry);
-    expect(focusJsonOf(result).refusal).toBe('handoffStopped');
-    expect(refusedReason(result)).toContain(
-      `${head.id}'s handoff was refused (usageHigh): the week window is at 92 %. No successor is linked`,
+    const {calls, readers} = fakeFor(head);
+    const result = await resolveFocus(head.id, readers, dry);
+    const json = focusJsonOf(result);
+    expect(json.kind).toBe('dryRun');
+    expect(json.refusal).toBeNull();
+    expect(json.argv).toEqual([
+      'cmux',
+      'focus-panel',
+      '--panel',
+      SURFACE,
+      '--workspace',
+      WORKSPACE,
+    ]);
+    expect(calls.pane).toEqual([REFUSED_SID]);
+    expect(json.notes).toEqual([refusedNote(head.id)]);
+    const text = focusText(result);
+    expect(text).toContain(
+      `Would run: cmux focus-panel --panel ${SURFACE} --workspace ${WORKSPACE}`,
     );
-    expect(refusedReason(result)).not.toContain('successor not linked yet');
+    expect(text).toContain(`  Note: ${refusedNote(head.id)}`);
+    expect(text).not.toContain('Resume it instead');
   });
 
-  test('deferred, no successor: handoffStopped too', async () => {
+  test('refused, no successor, a live tab, not a dry run: focus-panel runs on its tab', async () => {
+    const head = await headAfter('refused');
+    const {calls, readers} = fakeFor(head);
+    const result = await resolveFocus(head.id, readers, {dryRun: false});
+    expect(result.kind).toBe('focused');
+    expect(calls.run).toEqual([
+      ['focus-panel', '--panel', SURFACE, '--workspace', WORKSPACE],
+    ]);
+    expect(focusJsonOf(result).notes).toEqual([refusedNote(head.id)]);
+  });
+
+  test('deferred, no successor, a live tab: focused too, and the note says deferred', async () => {
     const head = await headAfter('deferred');
+    expect(head.labels).toContain('handoff-deferred');
     const result = await resolveFocus(head.id, readersFor(head), dry);
-    expect(focusJsonOf(result).refusal).toBe('handoffStopped');
-    expect(refusedReason(result)).toContain('handoff was deferred (cmuxSlow)');
+    const json = focusJsonOf(result);
+    expect(json.kind).toBe('dryRun');
+    expect(json.notes).toEqual([
+      `${head.id}'s handoff was deferred (cmuxSlow) on ${STAMP}, and no successor started, so it is still the live session`,
+    ]);
+  });
+
+  test('refused, no successor, no tab: paneNone with its resume line, and the note', async () => {
+    const head = await headAfter('refused');
+    const result = await resolveFocus(
+      head.id,
+      fakeFor(head, {kind: 'none'}).readers,
+      dry,
+    );
+    const json = focusJsonOf(result);
+    expect(json.refusal).toBe('paneNone');
+    expect(json.resume).toBe(RESUME);
+    expect(json.notes).toEqual([refusedNote(head.id)]);
+    const text = focusText(result);
+    expect(text).toContain(`  Resume it instead: ${RESUME}`);
+    expect(text).not.toContain(FOCUS_LOOKUP_ELSEWHERE);
+  });
+
+  test('refused, no successor, an unknown pane: D5 words, no resume line, and the note', async () => {
+    const head = await headAfter('refused');
+    const result = await resolveFocus(
+      head.id,
+      fakeFor(head, {kind: 'unknown', reason: 'ps refused', recorded: null})
+        .readers,
+      dry,
+    );
+    expect(focusJsonOf(result).refusal).toBe('paneUnknown');
+    expect(focusJsonOf(result).notes).toEqual([refusedNote(head.id)]);
+    const text = focusText(result);
+    expect(text).toContain(`  ${FOCUS_LOOKUP_ELSEWHERE}`);
+    expect(text).not.toContain('Resume it instead');
+    expect(text).not.toContain('claude --resume');
+  });
+
+  test('refused, no successor, the pane lookup fails: D5 words, no resume line, and the note', async () => {
+    const head = await headAfter('refused');
+    const {readers} = fakeFor(head);
+    const result = await resolveFocus(
+      head.id,
+      {...readers, pane: () => Promise.reject(new Error('lsof crashed'))},
+      dry,
+    );
+    expect(focusJsonOf(result).refusal).toBe('paneLookupFailed');
+    expect(focusJsonOf(result).notes).toEqual([refusedNote(head.id)]);
+    const text = focusText(result);
+    expect(text).toContain(`  ${FOCUS_LOOKUP_ELSEWHERE}`);
+    expect(text).not.toContain('claude --resume');
   });
 
   test('refused, then a real handoff (successor-started, dfilh.9 D3): handedOffUnlinked, as before', async () => {
@@ -955,6 +1070,195 @@ describe('thread focus: a refused or deferred handoff, from the real records (df
     expect(
       handedOffSignOf(await headAfter('refused', ['successor-started'])),
     ).toBe('handed-off');
+  });
+});
+
+// home-base-zoaly D8: the case D8 fixes. home-base-5igc3 is the live mayor
+// (Scorpio-28). On 2026-12-01 the gate refused its `thread spawn` (usageHigh),
+// which labels the caller handoff-refused, with no handed-off label. On
+// 2026-12-03 `thread focus` refused it as handoffStopped and printed "Resume
+// it instead" without looking up its tab. The labels below are br's for
+// home-base-5igc3 and its predecessor home-base-13h2s on 2026-12-03,
+// verbatim. The notes are 5igc3's, verbatim except that the third line's text
+// after "Mayor H28 to H29." is cut; that line is kept because "handed off by
+// compaction" must not read as `thread handoff`'s "handed off" line.
+// NEGATIVE CONTROLS (2026-12-03, each restored and re-run green):
+// (1) the old handoffStopped refusal put back: live, chain, none, unknown
+// and pickup failed (refusal "handoffStopped" where null, "paneNone",
+// "paneUnknown" or "pickupFailed" was expected); (2) handedOffSignOf
+// returning null for `awaiting`: the real-handoff test failed (refusal null
+// where "handedOffUnlinked" was expected: it would have been focused); (3)
+// the note pushed before the pickup check: the pickup test failed on its
+// notes (the note where [] was expected).
+describe('thread focus: home-base-5igc3, the live mayor whose spawn was refused (zoaly D8)', () => {
+  const MAYOR = 'home-base-5igc3';
+  const MAYOR_SID = 'e62720a3-0f99-4f74-9411-c34ecaf6edbe';
+  const MAYOR_LABELS = [
+    'chain:Scorpio',
+    'cmux-surface:16784EEF-E8D7-48F7-9256-E4E964B76FBE',
+    'cmux-ws:AD40790F-826E-4636-ACE7-8C1C244AD16D',
+    'continues:home-base-13h2s',
+    'handoff-number:28',
+    'handoff-refused',
+    'picked-up',
+    'session',
+    'session-role:mayor',
+    `sid:${MAYOR_SID}`,
+    'spawned:home-base-3piee',
+    'spawned:home-base-j54ig',
+    'spawned:home-base-t6f4o',
+    'spawned:voice-recorder-9d5i',
+    'title-set:2026-12-01T04:53:57Z',
+  ];
+  const MAYOR_NOTES = [
+    '- 2026-11-30 20:56: picked up by home-base-5igc3: 50 requests, 18 questions carried over',
+    '- 2026-12-01 16:13: handoff refused: usageHigh — thread spawn: the week window is at 93 % (ceiling 90 %), sampled 2026-12-01T23:57:11.140Z',
+    '- 2026-12-02 23:29: handed off by compaction — Mayor H28 to H29.',
+    '- 2026-12-02 23:31: continued by compaction #1 (manual)',
+  ].join('\n');
+  const PREDECESSOR = 'home-base-13h2s';
+  const PREDECESSOR_LABELS = [
+    'chain:Scorpio',
+    'cmux-surface:E46D674B-008B-4C8B-B6AE-537DFBC5DEDC',
+    'cmux-ws:AD40790F-826E-4636-ACE7-8C1C244AD16D',
+    'continued-by:home-base-5igc3',
+    'continues:home-base-rouqt',
+    'handed-off',
+    'handoff-number:27',
+    'picked-up',
+    'pickup-expected',
+    'session',
+    'session-role:mayor',
+    'sid:cf3e1124-23f8-4dcb-b9e2-fd6f4d8edc40',
+    'spawned:home-base-ej8ag',
+    'spawned:home-base-gko2v',
+    'spawned:home-base-np9ui',
+    'spawned:home-base-sxw75',
+    'spawned:home-base-xxtlj',
+    'successor-started',
+    'title-set:2026-11-29T11:36:50Z',
+  ];
+  const CHECKOUT = '/Users/jhaa/Dev/home-base';
+  const NOTE = `${MAYOR}'s handoff was refused (usageHigh) on 2026-12-01 16:13, and no successor started, so it is still the live session`;
+
+  function mayorFake(
+    options: {
+      extra?: string[];
+      pane?: PaneFact;
+      pickups?: PickupFailuresRead;
+    } = {},
+  ): Fake {
+    return fake(
+      {
+        [MAYOR]: {
+          labels: [...MAYOR_LABELS, ...(options.extra ?? [])],
+          notes: MAYOR_NOTES,
+        },
+        [PREDECESSOR]: {labels: PREDECESSOR_LABELS},
+      },
+      {
+        checkouts: {[MAYOR_SID]: CHECKOUT},
+        ...(options.pane == null ? {} : {pane: options.pane}),
+        ...(options.pickups == null ? {} : {pickups: options.pickups}),
+      },
+    );
+  }
+
+  test('a live tab: focused, the note says why, and the text is exactly this', async () => {
+    const {calls, readers} = mayorFake();
+    const result = await resolveFocus(MAYOR, readers, dry);
+    expect(focusJsonOf(result).refusal).toBeNull();
+    expect(calls.pane).toEqual([MAYOR_SID]);
+    expect(focusText(result)).toBe(
+      [
+        `Dry run: would focus ${MAYOR} (session ${MAYOR_SID}): "title of ${MAYOR}"`,
+        `  Would run: cmux focus-panel --panel ${SURFACE} --workspace ${WORKSPACE}`,
+        `  Note: ${NOTE}`,
+      ].join('\n\n') + '\n',
+    );
+  });
+
+  test('the chain from its predecessor home-base-13h2s (the Scorpio chain) ends on its tab', async () => {
+    const {calls, readers} = mayorFake();
+    const result = await resolveFocus(PREDECESSOR, readers, dry);
+    expect(result.kind).toBe('dryRun');
+    if (result.kind !== 'dryRun') return;
+    expect(result.chain).toEqual([PREDECESSOR, MAYOR]);
+    expect(result.head.beadId).toBe(MAYOR);
+    expect(result.argv).toEqual([
+      'focus-panel',
+      '--panel',
+      SURFACE,
+      '--workspace',
+      WORKSPACE,
+    ]);
+    expect(calls.pane).toEqual([MAYOR_SID]);
+    expect(result.notes).toEqual([NOTE]);
+  });
+
+  test('no tab: paneNone with its resume line, and the note; the text is exactly this', async () => {
+    const result = await resolveFocus(
+      MAYOR,
+      mayorFake({pane: {kind: 'none'}}).readers,
+      dry,
+    );
+    expect(focusJsonOf(result).refusal).toBe('paneNone');
+    expect(focusText(result)).toBe(
+      [
+        `Refused: ${MAYOR} (session ${MAYOR_SID}) is in no live cmux pane (none found by the pid/tty join or the status line)`,
+        `  Head: ${MAYOR} (session ${MAYOR_SID}): "title of ${MAYOR}"`,
+        `  Resume it instead: cd ${CHECKOUT} && claude --resume ${MAYOR_SID}`,
+        `  Note: ${NOTE}`,
+      ].join('\n\n') + '\n',
+    );
+  });
+
+  test('an unknown pane: D5 words, no resume line, and the note', async () => {
+    const result = await resolveFocus(
+      MAYOR,
+      mayorFake({
+        pane: {
+          kind: 'unknown',
+          reason: 'the Claude Code sandbox refused ps',
+          recorded: null,
+        },
+      }).readers,
+      dry,
+    );
+    expect(focusJsonOf(result).refusal).toBe('paneUnknown');
+    const text = focusText(result);
+    expect(text).toContain(`  ${FOCUS_LOOKUP_ELSEWHERE}`);
+    expect(text).not.toContain('claude --resume');
+    expect(text).toContain(`  Note: ${NOTE}`);
+  });
+
+  test('awaiting a successor: once it hands off for real (handed-off, successor-started), handedOffUnlinked, and no pane is looked up', async () => {
+    const {calls, readers} = mayorFake({
+      extra: ['handed-off', 'successor-started'],
+    });
+    const result = await resolveFocus(MAYOR, readers, dry);
+    expect(focusJsonOf(result).refusal).toBe('handedOffUnlinked');
+    expect(calls.pane).toEqual([]);
+    expect(focusJsonOf(result).notes).toEqual([]);
+  });
+
+  test('a recorded pickup failure naming it: pickupFailed, without the note (a successor did start)', async () => {
+    const {calls, readers} = mayorFake({
+      pickups: {
+        failures: [
+          {
+            predecessorBeadId: MAYOR,
+            reason: 'its bead could not be read',
+            sessionId: sid(9),
+          },
+        ],
+        kind: 'read',
+      },
+    });
+    const result = await resolveFocus(MAYOR, readers, dry);
+    expect(focusJsonOf(result).refusal).toBe('pickupFailed');
+    expect(focusJsonOf(result).notes).toEqual([]);
+    expect(calls.pane).toEqual([]);
   });
 });
 

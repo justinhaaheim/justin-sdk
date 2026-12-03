@@ -3760,11 +3760,11 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
 
   2. At the end, any bead labelled continues:<that bead> (a half-written link), by br list -l.
 
-  3. A session whose handoff ran (handed-off label or note line, a refused or deferred handoff, a successor's failed pickup) with no successor linked is refused.
+  3. A session whose handoff ran (handed-off label or note line, a successor's failed pickup) with no successor linked is refused. A session whose handoff was refused or deferred, with no successor, is still the live one: it goes on to step 4, and the output adds a note saying its handoff was refused or deferred.
 
   4. The newest session's pane, from the same live lookup the inbox uses. Only a live pane is focused, with cmux focus-panel --panel <surface> --workspace <workspace>. The cmux-ws: and cmux-surface: labels recorded at session start are never used: they go stale.
 
-Refused (exit 3): a successor that cannot be found or read, two continued-by: labels, two beads that continue one, a loop, a chain longer than the walk limit (CHAIN_WALK_LIMIT in handoff-chain.ts), a head without exactly one sid: label, a pane that is none or unknown. A refusal prints the newest session's resume command, run in its checkout, when one is known. An untracked session (no session bead) is focused only when its pane is live, and the output says its handoff links are not recorded.
+Refused (exit 3): a successor that cannot be found or read, two continued-by: labels, two beads that continue one, a loop, a chain longer than the walk limit (CHAIN_WALK_LIMIT in handoff-chain.ts), a head without exactly one sid: label, a pane that is none or unknown. A refusal prints the newest session's resume command, run in its checkout, when one is known, except when its pane is unknown or the lookup failed: then the tab may be live where this process could not see it, so the output says to run the command in a cmux tab or with ! in Claude Code instead. An untracked session (no session bead) is focused only when its pane is live, and the output says its handoff links are not recorded.
 
 --workspace <uuid> also says whether that workspace exists now (present, gone, or unknown when the cmux tree cannot be read), from one read-only cmux tree; the threads dashboard's o asks it of the old workspace of a session whose cmux restore failed.
 
