@@ -132,6 +132,24 @@ export function sdkRunAtProjectRoot(args: string): string {
   return `${SDK_RUN_AT_PROJECT_ROOT} ${args}`;
 }
 
+/**
+ * Form 2 pinned to a NAMED checkout, for a command printed for Justin to type
+ * anywhere: `bun run --cwd <root> justin-sdk <args>` (home-base-zoaly D1). Not
+ * a fourth form: form 2′ with a checked path in place of the hook's variable.
+ *
+ * Why: plain form 2 resolves the SDK from the directory it is typed in, and
+ * outside a repo it falls through to an older justin-sdk on PATH (measured
+ * 2026-11-10). `cd <root> && …` fixes that by moving his shell, or a `!`
+ * command's session, to another directory; `--cwd` fixes it without moving
+ * anything. `--cwd` goes after `run`, as in form 2′.
+ *
+ * `quotedRoot` is already one shell word: the caller quotes the path
+ * (respawn.ts `zshWord`), and checks it holds this SDK's bin before printing it.
+ */
+export function sdkRunAt(quotedRoot: string, args: string): string {
+  return `bun run --cwd ${quotedRoot} ${SDK_BIN} ${args}`;
+}
+
 /** The same thing as an argv array, for `spawnSync`/`execFileSync`. */
 export function sdkRunArgv(args: string[]): string[] {
   return ['bun', 'run', SDK_BIN, ...args];

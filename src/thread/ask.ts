@@ -28,7 +28,9 @@
  */
 
 import type {OutputStyle} from '../cli-style';
+import type {AboutVia} from './ask-about';
 import type {AskDefault, AskFields, AskForm, AskOption} from './ask-format';
+import type {AboutSessionRender} from './ask-render';
 import type {EnvLike} from './paths';
 import type {reserveQuestionNumbers} from './question-counter';
 import type {IdQuestion} from './question-ids';
@@ -44,6 +46,7 @@ import {
 } from '../beads/br';
 import {outputStyle} from '../cli-style';
 import {
+  aboutSessionLabel,
   ASK_LABEL,
   DEFAULT_JUDGED_LABEL,
   DEFAULT_TIMEOUT_HOURS,
@@ -83,6 +86,12 @@ import {repairMissingSessionBead, repairRefusalNote} from './session-repair';
 import {sessionBeadsKnob, sessionIdFrom} from './session-select';
 
 export interface AskInput {
+  /**
+   * home-base-zoaly D7: `--about <session>`, the other session this question
+   * is about, as typed: a claude session id, a session bead id or a chain
+   * name. Absent or null: none. Given twice: `repeatedFlags` holds `about`.
+   */
+  about?: null | string;
   approve: boolean;
   context: readonly string[];
   default: string | null;
@@ -452,6 +461,12 @@ export type AskShownAs =
 
 export type ThreadAskOutcome =
   | {
+      /**
+       * home-base-zoaly D7: the session `--about` named, as its session bead
+       * and how the reference was read; null without `--about`. Optional
+       * only so an outcome built by hand (a test fixture) reads as none.
+       */
+      aboutSession?: null | {beadId: string; via: AboutVia};
       description: string;
       fields: AskFields;
       id: string;
@@ -549,6 +564,20 @@ export async function fileAsk(
           '--run is refused: the experimental thread run-approved feature is off here (componentConfig.thread.runApproved.enabled is not true in the user config). Ask without --run',
       };
     }
+  }
+
+  // home-base-zoaly D7: the session --about names, settled from the sessions
+  // index and the chain-name registry (no br read: the mayor files inside the
+  // sandbox). Before anything is read or written for this session, so a
+  // refusal files nothing and repairs nothing.
+  let aboutSession: {beadId: string; via: AboutVia} | null = null;
+  if (options.about != null) {
+    const {resolveAboutSession} = await import('./ask-about');
+    const about = resolveAboutSession(options.about, env);
+    if (about.kind === 'refused') {
+      return {kind: 'invalid', reason: about.reason};
+    }
+    aboutSession = {beadId: about.beadId, via: about.via};
   }
 
   const session = sessionIdFrom(options.sessionId, env);
@@ -668,6 +697,7 @@ export async function fileAsk(
   // question's deadline.
   if (valid.timeoutHours != null) labels.push(timeoutLabel(valid.timeoutHours));
   if (valid.fields.run != null) labels.push(RUN_APPROVAL_LABEL);
+  if (aboutSession != null) labels.push(aboutSessionLabel(aboutSession.beadId));
   if (request != null) {
     const link = toLabelFor(request.id);
     if (link.ok) {
@@ -705,6 +735,7 @@ export async function fileAsk(
     };
   }
   return {
+    aboutSession,
     description,
     fields: valid.fields,
     id: created.id,
@@ -814,10 +845,40 @@ export function askLinkWords(
     : `not linked to a request: ${outcome.unlinkedWhy ?? 'none named'}`;
 }
 
-/** The lines an ask outcome prints, and its exit code. */
+/** D7: how a resolved `--about` reads in the asking session's own output. */
+function aboutViaWords(resolved: {beadId: string; via: AboutVia}): string {
+  switch (resolved.via.kind) {
+    case 'chain':
+      return `${resolved.beadId}, the first session of chain ${resolved.via.name}`;
+    case 'sessionBead':
+      return resolved.beadId;
+    case 'sessionId':
+      return `${resolved.beadId}, the session bead of session ${resolved.via.sessionId}`;
+  }
+}
+
+/**
+ * home-base-zoaly D7: which session `--about` recorded, in the asking
+ * session's own output, so a chain name or a session id shows the session
+ * bead it became. Nothing without `--about`.
+ */
+function askAboutLines(
+  outcome: Extract<ThreadAskOutcome, {kind: 'filed'}>,
+): string[] {
+  const about = outcome.aboutSession ?? null;
+  if (about == null) return [];
+  return ['', `🔗 About: ${aboutViaWords(about)}`];
+}
+
+/**
+ * The lines an ask outcome prints, and its exit code. `about` (D7) is the
+ * focus root for a question filed with `--about`; absent, its Its tab line
+ * is the bare command with where to run it.
+ */
 export function describeAskOutcome(
   outcome: ThreadAskOutcome,
   style: OutputStyle,
+  about: AboutSessionRender = {},
 ): {exitCode: 0 | 1 | 2; lines: string[]} {
   switch (outcome.kind) {
     case 'filed':
@@ -829,6 +890,7 @@ export function describeAskOutcome(
           `ask ${outcome.id} · ${outcome.shownAs.kind === 'short' ? `${outcome.shownAs.text} · ` : ''}${priorityBadge(outcome.priority)} · filed under ${outcome.parent} (${askLinkWords(outcome)})`,
           ...askIdWarning(outcome),
           ...askTimerLines(outcome),
+          ...askAboutLines(outcome),
           '',
           'Justin will see:',
           '',
@@ -836,6 +898,10 @@ export function describeAskOutcome(
             {
               description: outcome.description,
               id: outcome.id,
+              labels:
+                outcome.aboutSession == null
+                  ? []
+                  : [aboutSessionLabel(outcome.aboutSession.beadId)],
               priority: outcome.priority,
               title: outcome.question,
             },
@@ -846,6 +912,8 @@ export function describeAskOutcome(
             2,
             null,
             askBracket(outcome),
+            true,
+            about,
           ),
         ],
       };
@@ -880,7 +948,14 @@ export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
   if (outcome.kind === 'filed' && outcome.repair != null) {
     console.error(outcome.repair.line);
   }
-  const {exitCode, lines} = describeAskOutcome(outcome, style);
+  // home-base-zoaly D7: one git call for the Its tab line, and only for a
+  // question filed with --about.
+  let about: AboutSessionRender = {};
+  if (outcome.kind === 'filed' && outcome.aboutSession != null) {
+    const {resolveFocusRoot} = await import('./focus-command');
+    about = {focusRoot: resolveFocusRoot(options.cwd ?? process.cwd())};
+  }
+  const {exitCode, lines} = describeAskOutcome(outcome, style, about);
   const write = exitCode === 0 ? console.log : console.error;
   for (const line of lines) write(line);
   return exitCode;

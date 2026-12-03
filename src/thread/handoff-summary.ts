@@ -38,22 +38,26 @@
  * along `continued-by:` to the newest session of the chain (focus.ts), and the
  * successor has no session bead of its own yet when this prints.
  *
- * Both commands start with `cd <this session's checkout> &&`, the way focus.ts
- * spells a resume line. `bun run justin-sdk` resolves through the current
+ * Both commands are spelled `bun run --cwd <root> justin-sdk …` (home-base-zoaly
+ * D1 and D4, focus-command.ts), with root the primary checkout of this
+ * session's repo. `bun run justin-sdk` resolves through the current
  * directory's package.json; outside a repo it fell through to an older
  * justin-sdk on PATH, which looked the bead up with `bd` and did not find it
- * (measured 2026-11-10 from $TMPDIR). Without a known checkout the bare command
- * is printed.
+ * (measured 2026-11-10 from $TMPDIR). Until 2026-12-03 the commands started
+ * with `cd <this session's checkout> &&` for that reason; `--cwd` fixes the
+ * same problem without moving his shell, or a `!` command's session, to
+ * another directory. Without a checked root the bare command is printed, with
+ * where to run it.
  */
 
 import type {OutputStyle} from '../cli-style';
+import type {FocusCommand, FocusRoot} from './focus-command';
 import type {HandoffDeferralReason, HandoffRefusalReason} from './handoff-gate';
 import type {HandoffNumber} from './handoff-number';
 import type {HandoffRequestCount} from './session-handoff';
 
 import {fieldLines, sectionHeader, stepColumn} from '../cli-style';
-import {sdkRun} from '../sdk-invocation';
-import {zshWord} from './respawn';
+import {focusCommandOf, sdkCommandOf} from './focus-command';
 import {handoffNumberText} from './session-name';
 
 /** What happened to the new tab. */
@@ -86,8 +90,11 @@ export interface HandoffSummaryInput {
    * null: no name (the knob is off, or the session has none), and no line.
    */
   chain?: null | string;
-  /** This session's checkout, which the commands `cd` into; null when unknown. */
-  checkout: null | string;
+  /**
+   * home-base-zoaly D4: where the focus and report commands run the SDK from,
+   * resolved from this session's checkout (`focusRootOfCheckout`).
+   */
+  focusRoot: FocusRoot;
   /** This session's own number, the one its successor's name adds 1 to. */
   own: HandoffNumber;
   requests: HandoffRequestCount;
@@ -127,25 +134,30 @@ function headingOf(tab: HandoffSummaryTab): {emoji: string; title: string} {
   }
 }
 
-/** `cd <checkout> && <command>`, or the bare command without a checkout. */
-function inCheckout(checkout: null | string, command: string): string {
-  return checkout == null ? command : `cd ${zshWord(checkout)} && ${command}`;
+/** A command as a field's code and the words after it (its caveat). */
+function commandParts(
+  command: FocusCommand,
+): Pick<SummaryField, 'after' | 'code'> {
+  return {
+    after: command.caveat == null ? null : `(${command.caveat})`,
+    code: command.command,
+  };
 }
 
 /** The command that focuses the newest session of this session's chain. */
 export function handoffFocusCommand(
   sessionBeadId: string,
-  checkout: null | string,
-): string {
-  return inCheckout(checkout, sdkRun(`thread focus ${sessionBeadId}`));
+  root: FocusRoot,
+): FocusCommand {
+  return focusCommandOf(sessionBeadId, root);
 }
 
 /** The command that prints this session's full report. */
 export function handoffReportCommand(
   sessionBeadId: string,
-  checkout: null | string,
-): string {
-  return inCheckout(checkout, sdkRun(`thread show ${sessionBeadId}`));
+  root: FocusRoot,
+): FocusCommand {
+  return sdkCommandOf(`thread show ${sessionBeadId}`, root);
 }
 
 /**
@@ -179,6 +191,11 @@ function requestsText(requests: HandoffRequestCount): string {
 }
 
 interface SummaryField {
+  /**
+   * Words after the code (home-base-zoaly D1: where to run a bare command);
+   * absent or null: none.
+   */
+  after?: null | string;
   /** Shown as code: a command Justin can run. */
   code: string | null;
   label: string;
@@ -231,7 +248,9 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
         }
       : input.tab.kind === 'opened'
         ? {
-            code: handoffFocusCommand(input.sessionBeadId, input.checkout),
+            ...commandParts(
+              handoffFocusCommand(input.sessionBeadId, input.focusRoot),
+            ),
             label: 'New tab',
             text: `${next} opened. Focus it:`,
           }
@@ -268,7 +287,9 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
     blockFileField(input.blockFile),
     {code: null, label: 'Requests', text: requestsText(input.requests)},
     {
-      code: handoffReportCommand(input.sessionBeadId, input.checkout),
+      ...commandParts(
+        handoffReportCommand(input.sessionBeadId, input.focusRoot),
+      ),
       label: 'Full report',
       text: '',
     },
@@ -288,7 +309,9 @@ export function handoffSummary(
       '',
       ...fields.map((field) => {
         const code = field.code == null ? '' : `\`${field.code}\``;
-        const value = [field.text, code].filter((part) => part !== '');
+        const value = [field.text, code, field.after ?? ''].filter(
+          (part) => part !== '',
+        );
         return `- **${field.label}:** ${value.join(' ')}`;
       }),
     ].join('\n');
@@ -299,7 +322,7 @@ export function handoffSummary(
     fieldLines(
       fields.map((field) => ({
         label: field.label,
-        value: [field.text, field.code ?? '']
+        value: [field.text, field.code ?? '', field.after ?? '']
           .filter((part) => part !== '')
           .join(' '),
       })),

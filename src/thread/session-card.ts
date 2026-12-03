@@ -21,6 +21,7 @@
  * A count that could not be taken is said as unknown, never as 0.
  */
 
+import type {FocusCommand} from './focus-command';
 import type {InputDraft} from './input-drafts';
 import type {LiveSurface, PaneLookup, PaneNames} from './pane-join';
 import type {RequestStateLine} from './request-state';
@@ -984,9 +985,25 @@ export function paneCommandOf(fact: PaneFact): string | null {
 }
 
 /**
+ * home-base-zoaly D4: what an unknown Pane line says before the focus
+ * command, which looks for the tab again when it runs.
+ */
+export const PANE_FOCUS_LOOKS_AGAIN = 'this looks again when you run it:';
+
+/**
  * D7's words for the Pane line, in three parts so a renderer can style the
- * command: `before`, the command (or null), `after`. The command's format is
- * part-one.ts's Pane line: `cmux select-workspace --workspace <ws> (surface <id>)`.
+ * command: `before`, the command (or null), `after`.
+ *
+ * home-base-zoaly D4: the command is `focus`, the `thread focus` command of
+ * the session (focus-command.ts), as in part-one.ts's Pane line. It finds the
+ * chain's newest session's own tab when it runs, where `cmux select-workspace`
+ * opened whatever tab of the workspace was selected (home-base-9fp8c.9).
+ *  - live: the focus command.
+ *  - unknown: the reason, then the focus command. It replaces the workspace
+ *    recorded at session start, which goes stale.
+ *  - none: unchanged, no command.
+ * `card.pane` (paneCommandOf) and the JSON keep `select-workspace`: the
+ * threads TUI and the Triage app parse that exact form (F6).
  *
  * `summaryReason` (home-base-p05kz.3 item 5) is the lookup's failure when the
  * inbox's summary already printed it. A card with exactly that reason says
@@ -996,19 +1013,17 @@ export function paneCommandOf(fact: PaneFact): string | null {
  */
 export function paneLineParts(
   fact: PaneFact,
+  focus: FocusCommand,
   summaryReason: string | null = null,
 ): {
   after: string;
   before: string;
   command: string | null;
 } {
+  const caveat = focus.caveat == null ? '' : ` (${tildeText(focus.caveat)})`;
   switch (fact.kind) {
     case 'live':
-      return {
-        after: ` (surface ${fact.surfaceId})`,
-        before: '',
-        command: selectWorkspaceCommand(fact.workspaceId),
-      };
+      return {after: caveat, before: '', command: focus.command};
     case 'none':
       return {
         after: '',
@@ -1017,23 +1032,11 @@ export function paneLineParts(
       };
     case 'unknown': {
       const unknown = `unknown (${fact.reason === summaryReason ? 'see the summary' : tildeText(fact.reason)})`;
-      const {recorded} = fact;
-      if (recorded?.workspace != null) {
-        return {
-          after:
-            recorded.surface == null ? '' : ` (surface ${recorded.surface})`,
-          before: `${unknown}; recorded at session start: `,
-          command: selectWorkspaceCommand(recorded.workspace),
-        };
-      }
-      if (recorded?.surface != null) {
-        return {
-          after: '',
-          before: `${unknown}; recorded at session start: cmux surface ${recorded.surface} (no workspace id recorded)`,
-          command: null,
-        };
-      }
-      return {after: '', before: unknown, command: null};
+      return {
+        after: caveat,
+        before: `${unknown}; ${PANE_FOCUS_LOOKS_AGAIN} `,
+        command: focus.command,
+      };
     }
   }
 }

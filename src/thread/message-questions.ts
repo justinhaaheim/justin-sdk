@@ -25,7 +25,11 @@
  */
 
 import type {EnvLike} from './paths';
-import type {LocatedQuestion, LocatedQuestionId} from './question-id-locate';
+import type {
+  LocatedParent,
+  LocatedQuestion,
+  LocatedQuestionId,
+} from './question-id-locate';
 import type {LeftQuestionRead} from './report-delta';
 import type {TreeIssue} from './session-tree';
 
@@ -129,8 +133,11 @@ export type MessageQuestionItem =
       issue: TreeIssue;
       kind: 'question';
       repo: string;
-      /** The bead it was filed under (its session bead); null when none. */
-      session: {id: string; title: string | null} | null;
+      /**
+       * The bead it was filed under (its session bead); null when none. Its
+       * labels say whether it is a session bead (home-base-zoaly D2).
+       */
+      session: LocatedParent | null;
       /** What its brackets hold: `Q131`. */
       shortId: string;
       state: NamedQuestionState;

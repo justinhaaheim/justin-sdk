@@ -30,6 +30,12 @@ import {
 import {paneFactOf, paneLineParts} from '../src/thread/session-card';
 import {createSandbox} from './sandbox';
 
+/** home-base-zoaly D4: any focus command; these tests read only `before`. */
+const FOCUS = {
+  caveat: null,
+  command: 'bun run --cwd /r justin-sdk thread focus x',
+};
+
 const LIVE = 'aaaaaaaa-0000-4000-8000-000000000001';
 const GONE = 'aaaaaaaa-0000-4000-8000-000000000002';
 const NO_SURFACE = 'aaaaaaaa-0000-4000-8000-000000000003';
@@ -485,9 +491,9 @@ describe('lookupPanes, second source (j8q3e.17 AC1): the status line and the ses
     expect(lookup.statusLine.unplaced[0]?.detail).toBe(
       `the status line shows ${CONDUCTOR}, but cmux's session file names ${OTHER}`,
     );
-    expect(paneLineParts(paneFactOf(lookup, CONDUCTOR, null)).before).toBe(
-      'none found by the pid/tty join or the status line',
-    );
+    expect(
+      paneLineParts(paneFactOf(lookup, CONDUCTOR, null), FOCUS).before,
+    ).toBe('none found by the pid/tty join or the status line');
   });
 
   test('the session file alone is not enough: no screen id -> not placed', async () => {
@@ -519,7 +525,7 @@ describe('lookupPanes, second source (j8q3e.17 AC2): a read failure is unknown, 
         "the pid/tty join found none, and the status line could not be checked: the screen of surface:187, where cmux's session file puts it, could not be read",
       recorded: null,
     });
-    expect(paneLineParts(fact).before).not.toContain('none found');
+    expect(paneLineParts(fact, FOCUS).before).not.toContain('none found');
     // The other pane was read and placed.
     expect(lookup.bySession.get(PILOT)?.source).toBe('status-line');
   });
@@ -543,7 +549,7 @@ describe('lookupPanes, second source (j8q3e.17 AC2): a read failure is unknown, 
     for (const id of [CONDUCTOR, PILOT, OTHER]) {
       const fact = paneFactOf(lookup, id, {surface: 'SF-R', workspace: 'WS-R'});
       expect(fact.kind).toBe('unknown');
-      expect(paneLineParts(fact).before).not.toContain('none found');
+      expect(paneLineParts(fact, FOCUS).before).not.toContain('none found');
     }
     expect(paneFactOf(lookup, LIVE, null).kind).toBe('live');
   });

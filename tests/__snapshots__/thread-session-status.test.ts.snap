@@ -35,6 +35,7 @@ exports[`fixture 1: a question-only session Part 1 snapshot, markdown and ANSI 1
 - **Commits this session:** 0
 
 * **Resume:** \`claude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\`
+* **Pane:** \`bun run justin-sdk thread focus t-SESS\` (run it in a repo with justin-sdk installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -75,6 +76,8 @@ exports[`fixture 1: a question-only session Part 1 snapshot, markdown and ANSI 2
       \x1B[1mCommits this session:\x1B[0m  0
 
       \x1B[1mResume:\x1B[0m                \x1B[36mclaude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\x1B[0m
+      \x1B[1mPane:\x1B[0m                  \x1B[36mbun run justin-sdk thread focus t-SESS\x1B[0m (run it in a repo with justin-sdk
+                             installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -159,7 +162,7 @@ exports[`fixture 2: a work session with two requests, stages, a P0 and a P3 Part
 - **Commits this session:** 2
 
 * **Resume:** \`claude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\`
-* **Pane:** \`cmux select-workspace --workspace A1B2C3D4-0000-4000-8000-00000000000W\` (surface A1B2C3D4-0000-4000-8000-00000000000S)
+* **Pane:** \`bun run justin-sdk thread focus t-SESS\` (run it in a repo with justin-sdk installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -242,8 +245,8 @@ exports[`fixture 2: a work session with two requests, stages, a P0 and a P3 Part
       \x1B[1mCommits this session:\x1B[0m  2
 
       \x1B[1mResume:\x1B[0m                \x1B[36mclaude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\x1B[0m
-      \x1B[1mPane:\x1B[0m                  \x1B[36mcmux select-workspace --workspace A1B2C3D4-0000-4000-8000-00000000000W\x1B[0m
-                             (surface A1B2C3D4-0000-4000-8000-00000000000S)
+      \x1B[1mPane:\x1B[0m                  \x1B[36mbun run justin-sdk thread focus t-SESS\x1B[0m (run it in a repo with justin-sdk
+                             installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -287,6 +290,7 @@ exports[`fixture 3: a session whose checkout is gone Part 1 snapshot, markdown a
 - **Commits this session:** unknown (checkout unreadable)
 
 * **Resume:** \`claude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\`
+* **Pane:** \`bun run justin-sdk thread focus t-SESS\` (run it in a repo with justin-sdk installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -329,6 +333,7 @@ exports[`fixture 3: a session whose checkout is gone Part 1 snapshot, markdown a
       \x1B[1mCommits this session:\x1B[0m  unknown (checkout unreadable)
 
       \x1B[1mResume:\x1B[0m                \x1B[36mclaude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\x1B[0m
+      \x1B[1mPane:\x1B[0m                  \x1B[36mbun run justin-sdk thread focus t-SESS\x1B[0m (run it in a repo with justin-sdk installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -373,6 +378,7 @@ exports[`fixture 4: 14 commit commands that matched nothing here (F14) Part 1 sn
     - and 11 more
 
 * **Resume:** \`claude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\`
+* **Pane:** \`bun run justin-sdk thread focus t-SESS\` (run it in a repo with justin-sdk installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;
@@ -420,6 +426,8 @@ exports[`fixture 4: 14 commit commands that matched nothing here (F14) Part 1 sn
                                \x1B[2m-\x1B[0m and 11 more
 
       \x1B[1mResume:\x1B[0m                \x1B[36mclaude --resume 5e551011-cccc-4ddd-8eee-0123456789ab\x1B[0m
+      \x1B[1mPane:\x1B[0m                  \x1B[36mbun run justin-sdk thread focus t-SESS\x1B[0m (run it in a repo with justin-sdk
+                             installed: this output did not resolve the SDK's checkout)
 
 ♒♒♒♒♒♒♒♒♒♒"
 `;

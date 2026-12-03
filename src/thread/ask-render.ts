@@ -28,6 +28,7 @@
 
 import type {OutputStyle, StyleName} from '../cli-style';
 import type {AskFields} from './ask-format';
+import type {FocusRoot, ItsTab} from './focus-command';
 import type {QuestionShown} from './report-delta';
 
 import {
@@ -39,17 +40,128 @@ import {
   spacedList,
   wrapHanging,
 } from '../cli-style';
-import {optionLetter, parseAsk} from './ask-format';
+import {
+  ABOUT_SESSION_LABEL_PREFIX,
+  aboutSessionOf,
+  optionLetter,
+  parseAsk,
+} from './ask-format';
+import {
+  FOCUS_ROOT_NOT_RESOLVED,
+  focusCommandOf,
+  ITS_TAB_LABEL,
+  itsTabPieces,
+} from './focus-command';
 import {parseShortId} from './question-ids';
 import {markEmoji} from './report-delta';
+import {ansiValue, markdownValue} from './value-pieces';
 
 /** The fields of a question bead the renderer reads. `BrIssue` satisfies it. */
 export interface AskBeadView {
   description: string | null;
   id: string;
+  /**
+   * home-base-zoaly D7: its labels, read for `about-session:`. Absent or
+   * null: none, so no About lines.
+   */
+  labels?: null | readonly string[];
   priority: number | null;
   /** The question itself. */
   title: string;
+}
+
+/**
+ * home-base-zoaly D7: what the renderer needs for a question filed about
+ * another session (`thread ask --about`). The renderer stays pure: the caller
+ * resolves the root once per run and passes the titles it already loaded.
+ */
+export interface AboutSessionRender {
+  /**
+   * Where the `Its tab:` command runs the SDK from. Absent:
+   * FOCUS_ROOT_NOT_RESOLVED, the bare command and where to run it, never a
+   * guessed path.
+   */
+  focusRoot?: FocusRoot;
+  /**
+   * Session titles the caller already loaded, by session bead id. A bead it
+   * does not name is shown by its id alone: the renderer reads no bead.
+   */
+  sessionTitles?: ReadonlyMap<string, string>;
+}
+
+/** D7: the label of the line naming the session a question is about. */
+export const ABOUT_SESSION_LABEL = 'About the session';
+
+/**
+ * D7: the two lines under a question about another session, as text and the
+ * `Its tab:` value, or null when it is about none. `session` is its title and
+ * bead id when the caller had the title, else the bead id alone.
+ */
+export function aboutSessionLines(
+  labels: null | readonly string[] | undefined,
+  about: AboutSessionRender,
+): null | {session: string; tab: ItsTab} {
+  const of = aboutSessionOf(labels);
+  switch (of.kind) {
+    case 'none':
+      return null;
+    case 'empty':
+      return {
+        session: `not known (its ${ABOUT_SESSION_LABEL_PREFIX} label names no session)`,
+        tab: {
+          kind: 'notKnown',
+          why: `its ${ABOUT_SESSION_LABEL_PREFIX} label names no session`,
+        },
+      };
+    case 'several':
+      return {
+        session: `${of.beadIds.join(', ')} (it carries more than one ${ABOUT_SESSION_LABEL_PREFIX} label)`,
+        tab: {
+          kind: 'notKnown',
+          why: `it names ${of.beadIds.length} sessions, so which one is not known`,
+        },
+      };
+    case 'one': {
+      const title = about.sessionTitles?.get(of.beadId) ?? null;
+      return {
+        session: title == null ? of.beadId : `${title} (${of.beadId})`,
+        tab: {
+          kind: 'command',
+          ...focusCommandOf(
+            of.beadId,
+            about.focusRoot ?? FOCUS_ROOT_NOT_RESOLVED,
+          ),
+        },
+      };
+    }
+  }
+}
+
+/** D7, markdown: the two lines, bold labels, the command in backticks. */
+function markdownAboutLines(
+  labels: null | readonly string[] | undefined,
+  about: AboutSessionRender,
+): string[] {
+  const lines = aboutSessionLines(labels, about);
+  if (lines == null) return [];
+  return [
+    `**${ABOUT_SESSION_LABEL}:** ${lines.session}`,
+    `**${ITS_TAB_LABEL}:** ${markdownValue(itsTabPieces(lines.tab))}`,
+  ];
+}
+
+/** D7 on a TTY: the same lines, labels bold and the command cyan. */
+function ansiAboutLines(
+  labels: null | readonly string[] | undefined,
+  about: AboutSessionRender,
+  color: boolean,
+): string[] {
+  const lines = aboutSessionLines(labels, about);
+  if (lines == null) return [];
+  return [
+    `${paint(`${ABOUT_SESSION_LABEL}:`, ['bold'], color)} ${lines.session}`,
+    `${paint(`${ITS_TAB_LABEL}:`, ['bold'], color)} ${ansiValue(itsTabPieces(lines.tab), color)}`,
+  ];
 }
 
 /** The priority badge: 🛑 P0 · 🟡 P1–P2 · ⚪ P3–P4. */
@@ -188,6 +300,7 @@ function markdownItem(
   shown: QuestionShown | null,
   id: null | string,
   withDefault: boolean,
+  about: AboutSessionRender,
 ): string {
   const marker = `${number}. `;
   const indent = pad(marker.length);
@@ -198,7 +311,9 @@ function markdownItem(
   const first = `${marker}${markPrefix(shown)}${idPrefix(id)}${priorityBadge(question.priority)} · ${form}${header}**${question.title}** (${question.id})`;
   // home-base-1rxt0.4 D3: an unchanged P2 to P4 question is its first line.
   if (shown?.compact === true) return first;
-  const blocks: Block[] = [];
+  // home-base-zoaly D7: right under the title, each its own paragraph.
+  const aboutLines = markdownAboutLines(question.labels, about);
+  const blocks: Block[] = aboutLines.map((line) => ({lines: [line]}));
   if (!parsed.ok) {
     blocks.push({
       lines:
@@ -229,6 +344,7 @@ function markdownItem(
       const items = [...context, ...options].map((line) => `${indent}${line}`);
       return spacedList([
         first,
+        ...aboutLines.map((line) => `${indent}${line}`),
         markdownItems(items),
         ...run.map((line) => `${indent}${line}`),
         withDefault ? `${indent}${fallback}` : '',
@@ -256,6 +372,7 @@ function ansiItem(
   shown: QuestionShown | null,
   id: null | string,
   withDefault: boolean,
+  about: AboutSessionRender,
 ): string {
   const {color, width} = style;
   const parsed = parseAsk(question.description);
@@ -276,6 +393,10 @@ function ansiItem(
   );
   if (shown?.compact === true) return first;
   const blocks: string[] = [first];
+  // home-base-zoaly D7: right under the title, label bold, command cyan.
+  for (const line of ansiAboutLines(question.labels, about, color)) {
+    blocks.push(wrap(line, DETAIL_COLUMN, DETAIL_COLUMN + 2));
+  }
   if (!parsed.ok) {
     blocks.push(
       wrap(
@@ -362,10 +483,12 @@ export function renderAsk(
    * for a question that is no longer open. Every open question keeps it.
    */
   withDefault = true,
+  /** home-base-zoaly D7: the root and titles for its About lines. */
+  about: AboutSessionRender = {},
 ): string {
   return style.color
-    ? ansiItem(question, number, style, shown, id, withDefault)
-    : markdownItem(question, number, gap, shown, id, withDefault);
+    ? ansiItem(question, number, style, shown, id, withDefault, about)
+    : markdownItem(question, number, gap, shown, id, withDefault, about);
 }
 
 /**
@@ -390,10 +513,17 @@ export function renderAsk(
  * longer open (answered or closed), whose "If you don't answer" line is left
  * out: it would read as if the question still needed him. A question it does
  * not name keeps the line.
+ *
+ * `about` (home-base-zoaly D7): a question labelled `about-session:` gets two
+ * lines under its title, `About the session:` and `Its tab:`, in every
+ * rendering, for every caller. `about` gives the focus root and the session
+ * titles at hand; without it the command is the bare one with where to run
+ * it, and the session is its bead id.
  */
 export function renderAsks(
   questions: readonly AskBeadView[],
   options: {
+    about?: AboutSessionRender;
     ids?: ReadonlyMap<string, string>;
     itemGap?: ItemGap;
     numbers?: ReadonlyMap<string, number>;
@@ -412,6 +542,7 @@ export function renderAsks(
       options.shown?.get(question.id) ?? null,
       options.ids?.get(question.id) ?? null,
       options.withoutDefault?.has(question.id) !== true,
+      options.about ?? {},
     ),
   );
   return !options.style.color && gap === 2

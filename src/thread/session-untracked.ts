@@ -45,6 +45,7 @@
  * other rule. Never the one-liner.
  */
 
+import type {FocusCommand} from './focus-command';
 import type {PaneLookup} from './pane-join';
 import type {EnvLike} from './paths';
 import type {
@@ -86,7 +87,6 @@ import {
   paneFactOf,
   paneNamesOf,
   sectionInfo,
-  selectWorkspaceCommand,
   workingText,
 } from './session-card';
 import {
@@ -612,6 +612,11 @@ export const NO_REQUEST_RECORDED =
 export function untrackedLine(
   card: SessionCard,
   firstMessage: string | null,
+  /**
+   * home-base-zoaly D4: the session's focus command (focus-command.ts), with
+   * its session id as the target: an untracked session has no session bead.
+   */
+  focus: FocusCommand,
   repeats = 1,
 ): string {
   const message =
@@ -626,7 +631,7 @@ export function untrackedLine(
         : ` (${card.age})`;
   const pane =
     card.paneFact.kind === 'live'
-      ? ` · Pane: ${selectWorkspaceCommand(card.paneFact.workspaceId)} (surface ${card.paneFact.surfaceId})`
+      ? ` · Pane: ${focus.command}${focus.caveat == null ? '' : ` (${tildeText(focus.caveat)})`}`
       : '';
   return `❔ ${sessionDisplayName(card.repoTag, tildeText(message))}${when} · ${NO_REQUEST_RECORDED}${pane}`;
 }

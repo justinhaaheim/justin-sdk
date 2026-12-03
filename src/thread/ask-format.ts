@@ -107,6 +107,45 @@ export const RUN_USED_LABEL = 'run-used';
 export const RUN_MAX = 500;
 
 /**
+ * home-base-zoaly D7: `thread ask --about <session>` labels the question
+ * `about-session:<session bead id>`, the other session it is about. For a
+ * chain name it is the chain's first session bead: `thread focus` walks
+ * forward from it to the newest session. Only this module spells it.
+ */
+export const ABOUT_SESSION_LABEL_PREFIX = 'about-session:';
+
+/** D7: the label naming the session a question is about. */
+export function aboutSessionLabel(sessionBeadId: string): string {
+  return `${ABOUT_SESSION_LABEL_PREFIX}${sessionBeadId}`;
+}
+
+/**
+ * D7: the session a question is about, from its labels. `several` when it
+ * carries more than one different one (labels can be edited by hand), so a
+ * caller never picks one of them silently; `empty` for a label naming nothing.
+ */
+export type AboutSessionOf =
+  | {beadId: string; kind: 'one'}
+  | {beadIds: string[]; kind: 'several'}
+  | {kind: 'empty'}
+  | {kind: 'none'};
+
+export function aboutSessionOf(
+  labels: null | readonly string[] | undefined,
+): AboutSessionOf {
+  const named = (labels ?? [])
+    .filter((label) => label.startsWith(ABOUT_SESSION_LABEL_PREFIX))
+    .map((label) => label.slice(ABOUT_SESSION_LABEL_PREFIX.length).trim());
+  if (named.length === 0) return {kind: 'none'};
+  const beadIds = [...new Set(named.filter((id) => id !== ''))];
+  const [only] = beadIds;
+  if (beadIds.length === 0 || only == null) return {kind: 'empty'};
+  return beadIds.length === 1
+    ? {beadId: only, kind: 'one'}
+    : {beadIds, kind: 'several'};
+}
+
+/**
  * home-base-nt6em.5.3 T1: the timer on an optional question is the label
  * `timeout:<N>h`. Only this module spells it: `thread ask` writes it, and
  * home-base's `session-restart` reads it with `readTimeout`.

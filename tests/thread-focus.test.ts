@@ -32,7 +32,9 @@ import {
   resolveFocus,
   runThreadFocus,
 } from '../src/thread/focus';
+import {focusCommandOf} from '../src/thread/focus-command';
 import {CHAIN_WALK_LIMIT} from '../src/thread/handoff-chain';
+import {paneLineParts} from '../src/thread/session-card';
 import {captureWriteStdout} from './capture-stdout';
 import {
   addLabels,
@@ -71,6 +73,8 @@ function fake(
     continuing?: ContinuingRead;
     lookup?: Record<string, SessionLookup>;
     pane?: PaneFact;
+    /** Each session's own pane, by session id; else `pane`, else LIVE. */
+    panes?: Record<string, PaneFact>;
     pickups?: PickupFailuresRead;
     run?: CmuxCall;
   } = {},
@@ -112,7 +116,9 @@ function fake(
         options.lookup?.[sessionId] ?? {kind: 'untracked'},
       pane: (sessionId) => {
         calls.pane.push(sessionId);
-        return Promise.resolve(options.pane ?? LIVE);
+        return Promise.resolve(
+          options.panes?.[sessionId] ?? options.pane ?? LIVE,
+        );
       },
       pickupFailures: () => options.pickups ?? {failures: [], kind: 'read'},
       run: (args) => {
@@ -497,6 +503,60 @@ describe('thread focus: the pane and the sid label', () => {
     const result = await resolveFocus('not_an_id', readers, dry);
     expect(result.kind).toBe('usage');
     expect(FOCUS_EXIT.usage).toBe(2);
+  });
+});
+
+describe("thread focus: the command a handed-off session's card prints (home-base-9fp8c.9, home-base-zoaly D4)", () => {
+  // Both sessions of a chain keep a tab in ONE cmux workspace, and the OLD
+  // session's tab is the selected one. The Pane line before home-base-zoaly
+  // was `cmux select-workspace --workspace <ws>`, which brings forward that
+  // workspace's selected tab: the old one. The card now prints the focus
+  // command, whose target walks forward to the live head when it runs.
+  const OLD_SURFACE = '0A0A0A0A-1111-4111-8111-000000000001';
+  const NEW_SURFACE = '0B0B0B0B-2222-4222-8222-000000000002';
+  const root = {kind: 'found' as const, root: '/Users/demo/Dev/home-base'};
+  const paneOf = (surfaceId: string): PaneFact => ({
+    kind: 'live',
+    surfaceId,
+    workspaceId: WORKSPACE,
+  });
+
+  test("the bead id on the old session's Pane line brings forward the live head's surface, not the old tab", async () => {
+    // The old session's card: its own live pane is the old (selected) tab.
+    const card = paneLineParts(
+      paneOf(OLD_SURFACE),
+      focusCommandOf('hb-old', root),
+    );
+    expect(card.command).toBe(
+      'bun run --cwd /Users/demo/Dev/home-base justin-sdk thread focus hb-old',
+    );
+    // The target is the last word of the printed command, as Justin runs it.
+    const target = card.command?.split(' ').at(-1) ?? '';
+    expect(target).toBe('hb-old');
+
+    const {calls, readers} = fake(
+      {
+        'hb-new': {labels: ['continues:hb-old', `sid:${sid(2)}`]},
+        'hb-old': {labels: ['continued-by:hb-new', `sid:${sid(1)}`]},
+      },
+      {panes: {[sid(1)]: paneOf(OLD_SURFACE), [sid(2)]: paneOf(NEW_SURFACE)}},
+    );
+    const result = await resolveFocus(target, readers, {dryRun: false});
+    expect(result.kind).toBe('focused');
+    expect(focusJsonOf(result).argv).toEqual([
+      'cmux',
+      'focus-panel',
+      '--panel',
+      NEW_SURFACE,
+      '--workspace',
+      WORKSPACE,
+    ]);
+    expect(calls.run).toEqual([
+      ['focus-panel', '--panel', NEW_SURFACE, '--workspace', WORKSPACE],
+    ]);
+    // Only the head's pane is looked up; the old tab is never a candidate.
+    expect(calls.pane).toEqual([sid(2)]);
+    expect(JSON.stringify(focusJsonOf(result))).not.toContain(OLD_SURFACE);
   });
 });
 

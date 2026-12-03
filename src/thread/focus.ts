@@ -704,6 +704,21 @@ function headWords(head: FocusHead): string {
   return head.title == null ? id : `${id}: "${head.title}"`;
 }
 
+/**
+ * home-base-zoaly D5: the refusals where the tab could not be looked up from
+ * where focus ran (the sandbox, or a process cmux did not start). `paneNone`
+ * is not one: there the lookup worked and found no tab, so its resume line
+ * stays.
+ */
+const PANE_NOT_LOOKED_UP: ReadonlySet<FocusRefusal> = new Set([
+  'paneLookupFailed',
+  'paneUnknown',
+]);
+
+/** home-base-zoaly D5: the text line in place of a resume line (F4, F5). */
+export const FOCUS_LOOKUP_ELSEWHERE =
+  'Its tab could not be looked up from where this ran (the reason is above). Run this command in a cmux tab, or type it with ! in Claude Code: cmux refuses a process it did not start, and the Claude Code sandbox cannot read cmux or ps.';
+
 /** The plain-text report, blank lines between parts (home-base terminal style). */
 export function focusText(result: FocusResult): string {
   const parts: string[] = [];
@@ -720,7 +735,13 @@ export function focusText(result: FocusResult): string {
       parts.push(`Refused: ${result.reason}`);
       if (result.head != null) parts.push(`  Head: ${headWords(result.head)}`);
       chainLine(result.chain);
-      if (result.resume != null) {
+      if (PANE_NOT_LOOKED_UP.has(result.code)) {
+        // home-base-zoaly D5: the lookup could not see the tab, which is not
+        // "no tab": a resume line here could start a second copy of a session
+        // that is live in a tab this process cannot see (F2). --json keeps its
+        // `resume` field and code: the threads dashboard decides from them.
+        parts.push(`  ${FOCUS_LOOKUP_ELSEWHERE}`);
+      } else if (result.resume != null) {
         parts.push(`  Resume it instead: ${result.resume}`);
       } else if (result.head?.sessionId != null) {
         parts.push(

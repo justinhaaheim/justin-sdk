@@ -25,6 +25,7 @@ import {brShow, brUpdate, runBr} from '../src/beads/br';
 import {stripAnsi} from '../src/check-runner';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {messageLogPath} from '../src/thread/archive';
+import {focusRootOfCheckout} from '../src/thread/focus-command';
 import {
   handoffDeferralMessage,
   readLaunchRecord,
@@ -49,11 +50,7 @@ import {serializeMessageLine} from '../src/thread/message-log';
 import {NO_BREAK_SPACE} from '../src/thread/pane-join';
 import {predecessorWatchSchema} from '../src/thread/predecessor-watch';
 import {fileRequest} from '../src/thread/request';
-import {
-  kickoffText,
-  TYPED_COMMAND_BYTE_LIMIT,
-  zshWord,
-} from '../src/thread/respawn';
+import {kickoffText, TYPED_COMMAND_BYTE_LIMIT} from '../src/thread/respawn';
 import {ensureSessionBead, MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
 import {
   describeHandoffOutcome,
@@ -311,11 +308,14 @@ function bead(w: World) {
 }
 
 /**
- * home-base-9ihcl.6: the summary's commands start in the session's checkout,
- * so they work from any terminal (a bare `bun run justin-sdk` outside a repo
- * reaches whatever justin-sdk is on PATH).
+ * home-base-zoaly D1 and D4: the summary's commands are pinned to the primary
+ * checkout of the session's repo, `bun run --cwd <root> justin-sdk …`, when
+ * it holds the SDK's bin. This fixture's repo has none, so each command is the
+ * bare one, followed by where to run it and why (never a `cd … &&`, which
+ * moved the shell, and never a path that was not checked). The pinned
+ * spelling is covered by the pure summary test below.
  */
-function inRepo(w: World): string {
+function bareCommand(w: World, args: string): {code: string; why: string} {
   const selected = selectSession({
     env: w.env,
     selector: null,
@@ -324,7 +324,22 @@ function inRepo(w: World): string {
   if (selected.kind !== 'found') throw new Error(selected.kind);
   const checkout = selected.session.checkoutPath;
   if (checkout == null) throw new Error('no checkout recorded');
-  return `cd ${zshWord(checkout)} && `;
+  return {
+    code: `bun run justin-sdk ${args}`,
+    why: `(run it in a repo with justin-sdk installed: ${checkout} has no node_modules/.bin/justin-sdk)`,
+  };
+}
+
+/** bareCommand as the markdown summary prints it: code, then why. */
+function mdCommand(w: World, args: string): string {
+  const {code, why} = bareCommand(w, args);
+  return `\`${code}\` ${why}`;
+}
+
+/** bareCommand as a TTY prints it: no backticks. */
+function ttyCommand(w: World, args: string): string {
+  const {code, why} = bareCommand(w, args);
+  return `${code} ${why}`;
 }
 
 const handoffsDir = (w: World) => join(w.stateDir, 'handoffs');
@@ -423,7 +438,7 @@ describe('knob off (D10): thread handoff exactly as before', () => {
         '- **New tab:** none: componentConfig.thread.handoff.successor is off, so this command opens no tab.',
         `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** none filed',
-        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+        `- **Full report:** ${mdCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     ]);
   });
@@ -667,7 +682,7 @@ describe('knob on: the gate refuses (exit 3, C2)', () => {
         '- **Why:** the handoff was recorded, then refused (usageHigh): the 5-hour session window is at 91 % (ceiling 85 %). No tab was opened.',
         `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** none filed',
-        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+        `- **Full report:** ${mdCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     ]);
     expect(text).not.toContain('🤝 **Handed off**');
@@ -845,10 +860,10 @@ describe('knob on: the gate passes', () => {
         '🤝 **Handed off**',
         '',
         '- **This session:** the first session of its chain (no number)',
-        `- **New tab:** #1 opened. Focus it: \`${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}\``,
+        `- **New tab:** #1 opened. Focus it: ${mdCommand(w, `thread focus ${w.beadId}`)}`,
         `- **Block file:** \`${blockPath}\``,
         '- **Requests:** none filed',
-        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+        `- **Full report:** ${mdCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     );
     expect(result.launch).toEqual({
@@ -1177,10 +1192,10 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
         '🤝 **Handed off**',
         '',
         '- **This session:** #2',
-        `- **New tab:** #3 opened. Focus it: \`${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}\``,
+        `- **New tab:** #3 opened. Focus it: ${mdCommand(w, `thread focus ${w.beadId}`)}`,
         `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** none filed',
-        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+        `- **Full report:** ${mdCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     );
   });
@@ -1247,7 +1262,7 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
         `- **Why:** the handoff was recorded, then deferred (cmuxSlow): ${detail}. No tab was opened.`,
         `- **Block file:** \`${blockPathOf(w)}\``,
         '- **Requests:** 1 open of 1',
-        `- **Full report:** \`${inRepo(w)}bun run justin-sdk thread show ${w.beadId}\``,
+        `- **Full report:** ${mdCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     ]);
     expect(result.lines.join('\n')).not.toContain('🤝 **Handed off**');
@@ -1294,10 +1309,10 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
         '  🤝 Handed off',
         '',
         '      This session:  #2',
-        `      New tab:       #3 opened. Focus it: ${inRepo(w)}bun run justin-sdk thread focus ${w.beadId}`,
+        `      New tab:       #3 opened. Focus it: ${ttyCommand(w, `thread focus ${w.beadId}`)}`,
         `      Block file:    ${blockPathOf(w)}`,
         '      Requests:      none filed',
-        `      Full report:   ${inRepo(w)}bun run justin-sdk thread show ${w.beadId}`,
+        `      Full report:   ${ttyCommand(w, `thread show ${w.beadId}`)}`,
       ].join('\n'),
     );
   });
@@ -1310,21 +1325,27 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
       tab: {kind: 'opened' as const},
     };
     const bare = handoffSummary(
-      {...base, checkout: null, requests: {kind: 'counted', open: 0, total: 3}},
+      {
+        ...base,
+        focusRoot: focusRootOfCheckout(null),
+        requests: {kind: 'counted', open: 0, total: 3},
+      },
       PLAIN_STYLE,
     );
-    expect(bare).toContain('`bun run justin-sdk thread focus t-1`');
+    expect(bare).toContain(
+      "- **New tab:** #2 opened. Focus it: `bun run justin-sdk thread focus t-1` (run it in a repo with justin-sdk installed: this session's checkout is not known)",
+    );
     expect(bare).toContain('- **Requests:** 0 open of 3');
     const spaced = handoffSummary(
       {
         ...base,
-        checkout: '/a b',
+        focusRoot: {kind: 'found', root: '/a b'},
         requests: {kind: 'partial', open: 2, reason: 'x', total: 5},
       },
       PLAIN_STYLE,
     );
     expect(spaced).toContain(
-      "- **Full report:** `cd '/a b' && bun run justin-sdk thread show t-1`",
+      "- **Full report:** `bun run --cwd '/a b' justin-sdk thread show t-1`",
     );
     expect(spaced).toContain(
       '- **Requests:** 2 open of 5 (⚠️ not all counted: x)',
@@ -1332,7 +1353,7 @@ describe('home-base-9ihcl.10 and .6: the old tab names its own place, and the ru
     const unknown = handoffSummary(
       {
         ...base,
-        checkout: null,
+        focusRoot: focusRootOfCheckout(null),
         requests: {kind: 'unknown', reason: 'the bead export is behind'},
       },
       PLAIN_STYLE,

@@ -42,7 +42,7 @@ import {
 } from '../beads/br';
 import {markdownItems} from '../cli-style';
 import {sdkRun} from '../sdk-invocation';
-import {oneLine} from './ask-format';
+import {aboutSessionOf, oneLine} from './ask-format';
 import {renderAsks} from './ask-render';
 import {
   chainNameLabel,
@@ -69,6 +69,7 @@ import {
 } from './compaction-count';
 import {HANDOFF_DEFAULTS} from './defaults';
 import {findTranscript} from './facts';
+import {FOCUS_ROOT_NOT_RESOLVED, resolveFocusRoot} from './focus-command';
 import {handoffDeferralMessage} from './handoff-gate';
 import {walkedSessionMarks} from './handoff-marks';
 import {
@@ -81,7 +82,12 @@ import {
 } from './handoff-number';
 import {readMessagesLine} from './handoff-read-messages';
 import {readMessageLog} from './message-log';
-import {absoluteWhen, statusWords, tildeText} from './part-one';
+import {
+  absoluteWhen,
+  sessionTitlesAtHand,
+  statusWords,
+  tildeText,
+} from './part-one';
 import {notFoundButUnresolved} from './session-answer';
 import {
   AUTO_TITLE_LABEL,
@@ -1340,6 +1346,14 @@ export async function handoffBlock(input: {
     (problem) => `⚠️ ${problem} — requests and questions there are not shown.`,
   );
   const questions = openQuestions(model);
+  // home-base-zoaly D7: a question about another session gets its About
+  // lines. The root costs one git call, made only when such a question is
+  // here; otherwise the block is built exactly as before.
+  const aboutRoot = questions.some(
+    (question) => aboutSessionOf(question.labels).kind !== 'none',
+  )
+    ? resolveFocusRoot(input.cwd)
+    : FOCUS_ROOT_NOT_RESOLVED;
   // home-base-6n7my.2 D8: for a session started by hand from this block.
   const mayorLine = mayorSuccessorSentence(model.beads.session?.labels ?? []);
   // home-base-n1qy7.16 E2: the knob alone decides, for every session; no role
@@ -1369,6 +1383,16 @@ export async function handoffBlock(input: {
       : [
           '**Open questions:**',
           renderAsks(questions, {
+            about: {
+              focusRoot: aboutRoot,
+              sessionTitles: sessionTitlesAtHand(
+                {
+                  id: input.sessionBeadId,
+                  title: model.beads.session?.title ?? null,
+                },
+                [],
+              ),
+            },
             itemGap: 2,
             style: {color: false, width: null},
           }),

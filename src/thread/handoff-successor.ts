@@ -89,6 +89,7 @@ import {
   resolveCmuxBinary,
 } from './cmux';
 import {resolveRepoTag} from './config';
+import {focusRootOfCheckout} from './focus-command';
 import {
   HANDOFF_GATE_DEADLINE_MS,
   handoffDeferralMessage,
@@ -719,7 +720,7 @@ export async function handoffWithSuccessor(
       {
         blockFile,
         chain,
-        checkout: session.checkoutPath,
+        focusRoot: focusRootOfCheckout(session.checkoutPath),
         own: numbers.own,
         requests,
         sessionBeadId: session.bead.id,
@@ -1469,7 +1470,7 @@ function noTabEnding(input: {
         blockFile,
         chain:
           successorMarks(session.bead.labels, own, chainNames).chain ?? null,
-        checkout: session.checkoutPath,
+        focusRoot: focusRootOfCheckout(session.checkoutPath),
         own,
         requests: input.requests,
         sessionBeadId: session.bead.id,

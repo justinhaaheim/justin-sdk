@@ -53,10 +53,23 @@ export interface LocatedQuestion {
    */
   issue: TreeIssue;
   /** The bead it was filed under (its session bead), with its title. */
-  parent: {id: string; title: string | null} | null;
+  parent: LocatedParent | null;
   repo: string;
   status: string;
   title: string;
+}
+
+/**
+ * The bead a question was filed under. `labels` are its newest record's
+ * (home-base-zoaly D2: its `session` and `sid:` labels make it a session
+ * bead; a request carries a `sid:` label too); null or
+ * absent when its record is not in the export read, so whether it is a
+ * session bead is not known (critical rule 7).
+ */
+export interface LocatedParent {
+  id: string;
+  labels?: null | readonly string[];
+  title: string | null;
 }
 
 export interface LocatedQuestionId {
@@ -267,15 +280,26 @@ export function locateQuestionId(input: {
     for (const {form, issue} of holders) {
       if (found.has(issue.id)) continue;
       const [parentId] = issue.parentIds;
-      const parentTitle =
+      const parentRecord =
         parentId == null
           ? null
-          : (exportIndex.byId.get(parentId)?.[0]?.issue.title ?? null);
+          : (newestRecord(
+              (exportIndex.byId.get(parentId) ?? []).map(
+                (record) => record.issue,
+              ),
+            )?.issue ?? null);
       found.set(issue.id, {
         form,
         id: issue.id,
         issue,
-        parent: parentId == null ? null : {id: parentId, title: parentTitle},
+        parent:
+          parentId == null
+            ? null
+            : {
+                id: parentId,
+                labels: parentRecord?.labels ?? null,
+                title: parentRecord?.title ?? null,
+              },
         repo: repoOfBeadsDir(dir, named),
         status: issue.status,
         title: issue.title,

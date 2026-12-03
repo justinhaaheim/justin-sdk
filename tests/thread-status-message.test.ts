@@ -7,6 +7,8 @@
  * Each rule sits beside a control that fails when the rule is taken away.
  */
 
+import type {FocusRoot} from '../src/thread/focus-command';
+
 import {afterEach, describe, expect, spyOn, test} from 'bun:test';
 import {
   appendFileSync,
@@ -19,12 +21,18 @@ import {
 } from 'fs';
 import {join} from 'path';
 
-import {runBr} from '../src/beads/br';
+import {brCreate, brShow, runBr} from '../src/beads/br';
 import {recordedBeadsJsonl} from '../src/beads/jsonl';
+import {stripAnsi} from '../src/check-runner';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {messageLogPath, reportSnapshotsPath} from '../src/thread/archive';
 import {fileAsk} from '../src/thread/ask';
-import {ANSWER_PREFIX} from '../src/thread/ask-format';
+import {
+  ANSWER_PREFIX,
+  ASK_LABEL,
+  renderAskDescription,
+} from '../src/thread/ask-format';
+import {ITS_TAB_NOTE} from '../src/thread/focus-command';
 import {appendMessageLine} from '../src/thread/message-log';
 import {
   questionIdsNamed,
@@ -42,7 +50,8 @@ import {
   readReportSnapshots,
 } from '../src/thread/report-snapshots';
 import {fileRequest} from '../src/thread/request';
-import {ensureSessionBead} from '../src/thread/session-bead';
+import {ensureSessionBead, sidLabel} from '../src/thread/session-bead';
+import {appendSessionSighting} from '../src/thread/session-index';
 import {
   messageNotShownLine,
   runSessionShow,
@@ -139,6 +148,8 @@ describe('the question ids a message names (D5)', () => {
 // ---------------------------------------------------------------------------
 
 interface Side {
+  /** The session bead's id. */
+  bead: string;
   env: Record<string, string | undefined>;
   questions: string[];
   repo: string;
@@ -205,6 +216,7 @@ async function makeSide(
   });
   if (request.kind !== 'filed') throw new Error('request not filed');
   const s: Side = {
+    bead: filed.beadId,
     env,
     questions: [],
     repo,
@@ -306,6 +318,8 @@ async function status(
   options: {
     changes?: boolean;
     color?: boolean;
+    /** home-base-zoaly D1; absent: resolved from the fixture repo, as for real. */
+    focusRoot?: FocusRoot;
     full?: boolean;
     message?: string;
     reportFile?: string;
@@ -317,6 +331,7 @@ async function status(
         changes: options.changes ?? false,
         cwd: s.repo,
         env: s.env,
+        ...(options.focusRoot == null ? {} : {focusRoot: options.focusRoot}),
         full: options.full ?? false,
         message: options.message ?? null,
         now,
@@ -935,4 +950,405 @@ describe('the questions a message names (D5)', () => {
     expect(unreadText).toContain(exported.path);
     expect(unreadText).not.toContain('Q100 matches no question');
   });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-zoaly: each named question's Its tab line (D2, D3), Part 1's Pane
+// line (D4), through partOneView and both renderers
+// ---------------------------------------------------------------------------
+
+describe('home-base-zoaly: the Its tab lines and the Pane line', () => {
+  const ROOT: FocusRoot = {kind: 'found', root: '/Users/x/Dev/home base'};
+  const pinned = (target: string): string =>
+    `bun run --cwd '/Users/x/Dev/home base' justin-sdk thread focus ${target}`;
+  const otherSection = (text: string): string => {
+    const where = order(text);
+    if (where.other === -1) throw new Error('no Other questions section');
+    return text.slice(where.other, where.message);
+  };
+  const count = (text: string, part: string): number =>
+    text.split(part).length - 1;
+
+  /** A question filed by hand under `parent`, with the short id `qid`. */
+  function questionUnder(
+    side: Side,
+    parent: string,
+    qid: number,
+    title: string,
+    labels: string[] = [],
+  ): string {
+    const created = brCreate(
+      {cwd: side.repo},
+      {
+        description: renderAskDescription({
+          context: [],
+          default: {kind: 'text', text: 'I go on without it.'},
+          form: 'answer',
+          header: null,
+          options: [],
+          recommended: null,
+        }),
+        labels: [ASK_LABEL, `qid:${qid}`, ...labels],
+        parent,
+        priority: 2,
+        title,
+        type: 'question',
+      },
+    );
+    if (created.kind !== 'ok') throw new Error(`question: ${created.kind}`);
+    return created.id;
+  }
+
+  test(
+    "D2: another session's named question shows its focus command, in markdown, the report file and on a TTY, and the note once",
+    async () => {
+      const t = await two();
+      // B's own run gives its questions Q100 and Q101.
+      await status(t.b, at(1));
+      const path = writeMessage(t, 'reply.md', 'Waiting on Q100 and Q101.');
+      const file = join(t.root, 'report.md');
+      const out = await status(t.a, at(2), {
+        focusRoot: ROOT,
+        message: path,
+        reportFile: file,
+      });
+      expect(out.code).toBe(0);
+      const section = otherSection(block(out.stdout));
+      const line = `**Its tab:** \`${pinned(t.b.bead)}\``;
+      // One line per question of B's session, each the exact command.
+      expect(section.split('\n').filter((l) => l === line)).toHaveLength(2);
+      // The note, once, under the heading and before the first question.
+      expect(count(section, ITS_TAB_NOTE)).toBe(1);
+      expect(section.indexOf(`*${ITS_TAB_NOTE}*`)).toBeLessThan(
+        section.indexOf('[Q10'),
+      );
+      // The report file renders the same view.
+      const fileSection = otherSection(await Bun.file(file).text());
+      expect(fileSection.split('\n').filter((l) => l === line)).toHaveLength(2);
+      expect(count(fileSection, ITS_TAB_NOTE)).toBe(1);
+
+      // On a TTY: the same line, label and command painted, nothing else.
+      const tty = await status(t.a, at(2), {
+        color: true,
+        focusRoot: ROOT,
+        message: path,
+      });
+      expect(tty.code).toBe(0);
+      expect(tty.stdout).not.toBe(stripAnsi(tty.stdout));
+      const plain = stripAnsi(tty.stdout);
+      const ttyLines = plain
+        .split('\n')
+        .filter((l) => l.trim() === `Its tab: ${pinned(t.b.bead)}`);
+      expect(ttyLines).toHaveLength(2);
+      // The note wraps on a TTY, so it is counted with whitespace collapsed.
+      expect(count(plain.replace(/\s+/gu, ' '), ITS_TAB_NOTE)).toBe(1);
+    },
+    SLOW,
+  );
+
+  test(
+    'D2: a question filed under a bead that is not a session bead says its session is not known, and prints no command',
+    async () => {
+      const t = await two();
+      await status(t.b, at(1));
+      // A plain task with no sid: label, and B's request, which carries B's
+      // sid: label but is not a session bead (F7: questions filed before
+      // 2026-10-12 sit under a request).
+      const plain = brCreate(
+        {cwd: t.b.repo},
+        {priority: 2, title: 'A plain task', type: 'task'},
+      );
+      if (plain.kind !== 'ok') throw new Error(`plain: ${plain.kind}`);
+      questionUnder(t.b, plain.id, 160, 'Filed under a plain task?');
+      questionUnder(t.b, t.b.request, 161, 'Filed under a request?', [
+        sidLabel(t.b.session),
+      ]);
+      const message = writeMessage(t, 'reply.md', 'Q160 and Q161.');
+      for (const color of [false, true]) {
+        const out = await status(t.a, at(2), {
+          color,
+          focusRoot: ROOT,
+          message,
+        });
+        expect(out.code).toBe(0);
+        const whole = color ? stripAnsi(out.stdout) : block(out.stdout);
+        // The section only: Part 1's Pane line holds a focus command too.
+        const start = whole.indexOf(OTHER_QUESTIONS_HEADING);
+        const text = whole.slice(
+          start,
+          whole.indexOf(CLAUDE_MESSAGE_HEADING, start),
+        );
+        expect(start).toBeGreaterThan(-1);
+        const label = color ? 'Its tab:' : '**Its tab:**';
+        const lines = text.split('\n').map((l) => l.trim());
+        expect(lines).toContain(
+          `${label} not known (it was filed under ${plain.id}, which is not a session bead)`,
+        );
+        expect(lines).toContain(
+          `${label} not known (it was filed under ${t.b.request}, which is not a session bead)`,
+        );
+        expect(text).not.toContain('thread focus');
+        // No command in the section, so no note about running one.
+        expect(count(text.replace(/\s+/gu, ' '), ITS_TAB_NOTE)).toBe(0);
+      }
+    },
+    SLOW,
+  );
+
+  test(
+    "D3: a named question of this report's own session gets no Its tab line; another session's beside it does",
+    async () => {
+      const t = await two();
+      await status(t.b, at(1));
+      // A's own questions are Q102 and Q103; Q102 is answered, so it is shown
+      // in this section rather than under Questions for you.
+      const [a1 = ''] = t.a.questions;
+      expect(
+        runBr(t.a.repo, ['close', a1, '--reason', `${ANSWER_PREFIX}Yes.`]).ok,
+      ).toBe(true);
+      const own = otherSection(
+        block(
+          (
+            await status(t.a, at(2), {
+              focusRoot: ROOT,
+              message: writeMessage(t, 'own.md', 'Q102 is settled.'),
+            })
+          ).stdout,
+        ),
+      );
+      expect(own).toContain(`(${a1})`);
+      expect(own).not.toContain('Its tab');
+      expect(own).not.toContain(ITS_TAB_NOTE);
+      expect(own).not.toContain('thread focus');
+
+      // Control: B's Q100 named beside it gets the one line there is.
+      const both = otherSection(
+        block(
+          (
+            await status(t.a, at(3), {
+              focusRoot: ROOT,
+              message: writeMessage(t, 'both.md', 'Q100 and Q102.'),
+            })
+          ).stdout,
+        ),
+      );
+      expect(count(both, '**Its tab:**')).toBe(1);
+      expect(both).toContain(`**Its tab:** \`${pinned(t.b.bead)}\``);
+      expect(both).not.toContain(`thread focus ${t.a.bead}`);
+    },
+    SLOW,
+  );
+
+  test(
+    "D4: Part 1's Pane line is the focus command for this session's bead: pinned with a found root, bare with where to run it otherwise",
+    async () => {
+      const t = await two();
+      for (const color of [false, true]) {
+        const found = await status(t.a, at(1), {color, focusRoot: ROOT});
+        const bare = await status(t.a, at(1), {
+          color,
+          focusRoot: {kind: 'notFound', reason: 'no git here'},
+        });
+        const lineOf = (out: Run): string[] =>
+          (color ? stripAnsi(out.stdout) : block(out.stdout))
+            .split('\n')
+            .map((l) => l.trim());
+        const label = color ? 'Pane:' : '* **Pane:**';
+        const code = (command: string): string =>
+          color ? command : `\`${command}\``;
+        // On a TTY the label is padded to a column.
+        const pane = (lines: string[]): string[] =>
+          lines
+            .filter((l) => l.startsWith(label))
+            .map((l) => `${label} ${l.slice(label.length).trimStart()}`);
+        expect(pane(lineOf(found))).toEqual([
+          `${label} ${code(pinned(t.a.bead))}`,
+        ]);
+        if (!color) {
+          expect(pane(lineOf(bare))).toEqual([
+            `${label} ${code(`bun run justin-sdk thread focus ${t.a.bead}`)} (run it in a repo with justin-sdk installed: no git here)`,
+          ]);
+        } else {
+          // The caveat may wrap onto the next line on a TTY.
+          expect(stripAnsi(bare.stdout).replace(/\s+/gu, ' ')).toContain(
+            `Pane: bun run justin-sdk thread focus ${t.a.bead} (run it in a repo with justin-sdk installed: no git here)`,
+          );
+        }
+        expect(found.stdout + bare.stdout).not.toContain('select-workspace');
+      }
+    },
+    SLOW,
+  );
+
+  /** home-base-zoaly D7: `side` files a question about `about`. */
+  async function askAbout(side: Side, about: string, question: string) {
+    const outcome = await fileAsk({
+      about,
+      approve: false,
+      context: ['It stopped at its wind-down notice.'],
+      cwd: side.repo,
+      default: 'I leave it stopped.',
+      do: false,
+      env: side.env,
+      header: null,
+      options: [],
+      priority: '2',
+      question,
+      recommend: null,
+      sessionId: null,
+      to: side.request,
+    });
+    if (outcome.kind !== 'filed') {
+      throw new Error(
+        `ask --about: ${outcome.kind}${'reason' in outcome ? `: ${outcome.reason}` : ''}`,
+      );
+    }
+    return outcome;
+  }
+
+  /** The lines of the `## Questions for you` section, trimmed. */
+  const questionsLines = (text: string): string[] => {
+    const start = text.indexOf(`## ${QUESTIONS_HEADING}`);
+    if (start === -1) throw new Error('no Questions for you section');
+    return text
+      .slice(start, text.indexOf('\n---\n', start))
+      .split('\n')
+      .map((l) => l.trim());
+  };
+
+  /** The non-empty lines after the one that contains `marker`. */
+  const after = (lines: string[], marker: string, n: number): string[] => {
+    const where = lines.findIndex((l) => l.includes(marker));
+    if (where === -1) throw new Error(`no line contains ${marker}`);
+    return lines
+      .slice(where + 1)
+      .filter((l) => l !== '')
+      .slice(0, n);
+  };
+
+  test(
+    'D7: a question of this session about another session shows About the session and Its tab under its title, in markdown, the report file and on a TTY',
+    async () => {
+      const t = await two();
+      const filed = await askAbout(t.a, t.b.bead, 'Restart the SDK sweep?');
+      const file = join(t.root, 'report.md');
+      const out = await status(t.a, at(2), {focusRoot: ROOT, reportFile: file});
+      expect(out.code).toBe(0);
+      const expected = [
+        `**About the session:** ${t.b.bead}`,
+        `**Its tab:** \`${pinned(t.b.bead)}\``,
+      ];
+      const title = `**Restart the SDK sweep?** (${filed.id})`;
+      expect(after(questionsLines(block(out.stdout)), title, 2)).toEqual(
+        expected,
+      );
+      // The report file renders the same view.
+      expect(
+        after(questionsLines(await Bun.file(file).text()), title, 2),
+      ).toEqual(expected);
+      // A question with no --about beside it gets neither line.
+      expect(count(block(out.stdout), '**About the session:**')).toBe(1);
+
+      // On a TTY: the same two lines, painted.
+      const tty = await status(t.a, at(2), {color: true, focusRoot: ROOT});
+      expect(tty.code).toBe(0);
+      expect(tty.stdout).toContain(`\u001B[36m${pinned(t.b.bead)}\u001B[`);
+      const plain = stripAnsi(tty.stdout)
+        .split('\n')
+        .map((l) => l.trim());
+      expect(after(plain, `Restart the SDK sweep? (${filed.id})`, 2)).toEqual([
+        `About the session: ${t.b.bead}`,
+        `Its tab: ${pinned(t.b.bead)}`,
+      ]);
+
+      // With the session's title at hand (the message names one of B's
+      // questions, so B's session bead was read for it), the title shows.
+      const shown = brShow({cwd: t.b.repo}, t.b.bead);
+      if (shown.kind !== 'ok') throw new Error('B bead not shown');
+      await status(t.b, at(3));
+      const named = await status(t.a, at(4), {
+        focusRoot: ROOT,
+        message: writeMessage(t, 'named.md', 'Waiting on Q100.'),
+      });
+      expect(after(questionsLines(block(named.stdout)), title, 1)).toEqual([
+        `**About the session:** ${shown.issue.title} (${t.b.bead})`,
+      ]);
+    },
+    SLOW,
+  );
+
+  test(
+    "D7 with D2: a named question of another session that is about a third session shows its own session's Its tab line, then the About lines",
+    async () => {
+      const t = await two();
+      // A third session, known to the shared sessions index only: --about
+      // reads no bead, so it needs no beads DB.
+      const third = '5e551011-cccc-4ccc-8ccc-0123456789ab';
+      const sighted = appendSessionSighting(
+        {
+          at: at(1).toISOString(),
+          beadId: 'c-third',
+          beadsDir: join(t.root, 'repo-c', '.beads'),
+          branch: 'main',
+          checkoutPath: join(t.root, 'repo-c'),
+          event: 'created',
+          repo: 'repo-c',
+          sessionId: third,
+        },
+        t.b.env,
+      );
+      expect(sighted.kind).toBe('appended');
+      const filed = await askAbout(t.b, third, 'Restart the third session?');
+      expect(filed.shortId).not.toBeNull();
+      const message = writeMessage(
+        t,
+        'third.md',
+        `Waiting on ${filed.shortId ?? ''}.`,
+      );
+      const title = `Restart the third session? (${filed.id})`;
+      const expectedAfter = (bold: boolean): string[] => {
+        const label = (text: string): string =>
+          bold ? `**${text}:**` : `${text}:`;
+        const code = (command: string): string =>
+          bold ? `\`${command}\`` : command;
+        return [
+          `${label('About the session')} c-third`,
+          `${label('Its tab')} ${code(pinned('c-third'))}`,
+        ];
+      };
+
+      const out = await status(t.a, at(2), {focusRoot: ROOT, message});
+      expect(out.code).toBe(0);
+      const lines = otherSection(block(out.stdout))
+        .split('\n')
+        .map((l) => l.trim());
+      const own = lines.indexOf(`**Its tab:** \`${pinned(t.b.bead)}\``);
+      const question = lines.findIndex((l) =>
+        l.includes(`**Restart the third session?** (${filed.id})`),
+      );
+      expect(own).toBeGreaterThan(-1);
+      expect(question).toBeGreaterThan(own);
+      expect(
+        lines
+          .slice(question + 1)
+          .filter((l) => l !== '')
+          .slice(0, 2),
+      ).toEqual(expectedAfter(true));
+
+      const tty = await status(t.a, at(2), {
+        color: true,
+        focusRoot: ROOT,
+        message,
+      });
+      const plain = stripAnsi(tty.stdout)
+        .split('\n')
+        .map((l) => l.trim());
+      const ttyOwn = plain.indexOf(`Its tab: ${pinned(t.b.bead)}`);
+      const ttyQuestion = plain.findIndex((l) => l.includes(title));
+      expect(ttyOwn).toBeGreaterThan(-1);
+      expect(ttyQuestion).toBeGreaterThan(ttyOwn);
+      expect(after(plain, title, 2)).toEqual(expectedAfter(false));
+    },
+    SLOW,
+  );
 });

@@ -37,10 +37,15 @@ import {stripVTControlCharacters} from 'util';
 import {runBr} from '../src/beads/br';
 import {PLAIN_STYLE} from '../src/cli-style';
 import {messageLogPath} from '../src/thread/archive';
+import {focusCommandOf} from '../src/thread/focus-command';
 import {serializeMessageLine} from '../src/thread/message-log';
 import {lookupPanes as realLookupPanes} from '../src/thread/pane-join';
 import {ensureSessionBead} from '../src/thread/session-bead';
-import {paneFactOf, paneLineParts} from '../src/thread/session-card';
+import {
+  paneCommandOf,
+  paneFactOf,
+  paneLineParts,
+} from '../src/thread/session-card';
 import {
   BEFORE_RESTART_FACT_LABEL,
   inboxJson,
@@ -133,7 +138,13 @@ describe('D6 verdict: one line when nothing open is found', () => {
       unmeasured: [],
     });
     const card = untrackedCard(session, verdict, NOW, NO_PANES);
-    expect(untrackedLine(card, session.firstMessage)).toBe(
+    expect(
+      untrackedLine(
+        card,
+        session.firstMessage,
+        focusCommandOf(session.sessionId, {kind: 'notFound', reason: 'x'}),
+      ),
+    ).toBe(
       '❔ [ALPHA] Speed up the importer (2 hours ago) · no request recorded; whether it is finished is unknown',
     );
     expect(card.section).toBe('notTracked');
@@ -686,6 +697,8 @@ async function read(
     days: 30,
     devRoot,
     env,
+    // home-base-zoaly D1: a fixed root, so the Pane lines are exact.
+    focusRoot: {kind: 'found', root: '/Users/x/Dev/hb'},
     lookupPanes,
     now: NOW,
     repo: null,
@@ -917,7 +930,7 @@ describe('every card shows its pane from the live join (j8q3e.7, end to end)', (
       });
   };
 
-  test('a live pane prints its select-workspace command on cards and lines; no pane says "none found by the pid/tty join or the status line"', async () => {
+  test('a live pane prints its focus command on cards and lines (home-base-zoaly D4), and card.pane keeps select-workspace (F6); no pane says "none found by the pid/tty join or the status line"', async () => {
     const r = await read(live());
     const text = renderInbox(r, {
       all: false,
@@ -937,12 +950,15 @@ describe('every card shows its pane from the live join (j8q3e.7, end to end)', (
       'cmux select-workspace --workspace WS-2',
     );
     expect(text).toContain(
-      '- **Pane:** `cmux select-workspace --workspace WS-2` (surface SF-2)',
+      '- **Pane:** `bun run --cwd /Users/x/Dev/hb justin-sdk thread focus ' +
+        sid(2) +
+        '`',
     );
     expect(rowOf(r, 9)[0]?.card.paneFact.kind).toBe('live');
     // The one-liner (session 1) names its pane.
     expect(text).toContain(
-      '❔ [ALPHA] What does the importer do? (2 hours ago) · no request recorded; whether it is finished is unknown · Pane: cmux select-workspace --workspace WS-1 (surface SF-1)',
+      '❔ [ALPHA] What does the importer do? (2 hours ago) · no request recorded; whether it is finished is unknown · Pane: bun run --cwd /Users/x/Dev/hb justin-sdk thread focus ' +
+        sid(1),
     );
     // A session the join did not find (session 4).
     expect(rowOf(r, 4)[0]?.card.paneFact).toEqual({kind: 'none'});
@@ -1075,16 +1091,24 @@ describe('every card shows its pane from the live join (j8q3e.7, end to end)', (
 });
 
 describe('the Pane line words (j8q3e.7 D7, pure)', () => {
-  test("p05kz.3 item 5: only the summary's own reason is shortened, and the recorded pane survives", () => {
+  /** home-base-zoaly D4: the focus command the line prints, from a found root. */
+  const FOCUS = focusCommandOf('hb-s1', {
+    kind: 'found',
+    root: '/Users/x/Dev/hb',
+  });
+  const FOCUS_TEXT =
+    'bun run --cwd /Users/x/Dev/hb justin-sdk thread focus hb-s1';
+
+  test("p05kz.3 item 5: only the summary's own reason is shortened", () => {
     const failed: PaneLookup = {ok: false, reason: 'no socket'};
     const recorded = paneFactOf(failed, 's-1', {
       surface: 'SF-R',
       workspace: 'WS-R',
     });
-    expect(paneLineParts(recorded, 'no socket')).toEqual({
-      after: ' (surface SF-R)',
-      before: 'unknown (see the summary); recorded at session start: ',
-      command: 'cmux select-workspace --workspace WS-R',
+    expect(paneLineParts(recorded, FOCUS, 'no socket')).toEqual({
+      after: '',
+      before: 'unknown (see the summary); this looks again when you run it: ',
+      command: FOCUS_TEXT,
     });
     // A reason of the card's own keeps its words, as does an absent summary.
     const own = {
@@ -1092,27 +1116,76 @@ describe('the Pane line words (j8q3e.7 D7, pure)', () => {
       reason: 'two sessions on one pane',
       recorded: null,
     };
-    expect(paneLineParts(own, 'no socket').before).toBe(
-      'unknown (two sessions on one pane)',
+    expect(paneLineParts(own, FOCUS, 'no socket').before).toBe(
+      'unknown (two sessions on one pane); this looks again when you run it: ',
     );
-    expect(paneLineParts(recorded).before).toStartWith('unknown (no socket)');
-    expect(paneLineParts(recorded, null).before).toStartWith(
+    expect(paneLineParts(recorded, FOCUS).before).toStartWith(
+      'unknown (no socket)',
+    );
+    expect(paneLineParts(recorded, FOCUS, null).before).toStartWith(
       'unknown (no socket)',
     );
   });
 
-  test('a failed lookup adds the pane recorded at session start, labelled as recorded', () => {
-    const failed: PaneLookup = {ok: false, reason: 'no socket'};
-    expect(
-      paneLineParts(
-        paneFactOf(failed, 's-1', {surface: 'SF-R', workspace: 'WS-R'}),
-      ),
-    ).toEqual({
-      after: ' (surface SF-R)',
-      before: 'unknown (no socket); recorded at session start: ',
-      command: 'cmux select-workspace --workspace WS-R',
+  test('home-base-zoaly D4: live, unknown and none, each as the card prints it', () => {
+    const live = paneLineParts(
+      {kind: 'live', surfaceId: 'SF-L', workspaceId: 'WS-L'},
+      FOCUS,
+    );
+    // Live: the focus command, which names the live tab when it runs; no
+    // workspace-only command (home-base-9fp8c.9).
+    expect(live).toEqual({after: '', before: '', command: FOCUS_TEXT});
+    // Unknown: the reason, then the focus command, never the workspace the
+    // session bead recorded at its start.
+    const unknown = paneLineParts(
+      paneFactOf({ok: false, reason: 'ps refused'}, 's-1', {
+        surface: 'SF-R',
+        workspace: 'WS-R',
+      }),
+      FOCUS,
+    );
+    expect(unknown).toEqual({
+      after: '',
+      before: 'unknown (ps refused); this looks again when you run it: ',
+      command: FOCUS_TEXT,
     });
-    // A lookup that worked ignores the (stale) recorded labels.
+    expect(JSON.stringify(unknown)).not.toContain('WS-R');
+    // None: unchanged, no command.
+    expect(paneLineParts({kind: 'none'}, FOCUS)).toEqual({
+      after: '',
+      before: 'none found by the pid/tty join or the status line',
+      command: null,
+    });
+    // A root that could not be checked prints the bare command and says where
+    // to run it, never a guessed path.
+    const bare = paneLineParts(
+      {kind: 'live', surfaceId: 'SF-L', workspaceId: 'WS-L'},
+      focusCommandOf('hb-s1', {kind: 'notFound', reason: 'no git here'}),
+    );
+    expect(bare).toEqual({
+      after: ' (run it in a repo with justin-sdk installed: no git here)',
+      before: '',
+      command: 'bun run justin-sdk thread focus hb-s1',
+    });
+  });
+
+  test("home-base-zoaly F6: the JSON's `pane` field keeps the exact select-workspace form", () => {
+    // The threads TUI's `o` and the Triage app's Pane button parse it.
+    expect(
+      paneCommandOf({kind: 'live', surfaceId: 'SF-L', workspaceId: 'WS-L'}),
+    ).toBe('cmux select-workspace --workspace WS-L');
+    expect(
+      paneCommandOf(
+        paneFactOf({ok: false, reason: 'no socket'}, 's-1', {
+          surface: 'SF-R',
+          workspace: 'WS-R',
+        }),
+      ),
+    ).toBe('cmux select-workspace --workspace WS-R');
+    expect(paneCommandOf({kind: 'none'})).toBeNull();
+  });
+
+  test('a lookup that worked ignores the (stale) recorded labels', () => {
     expect(
       paneFactOf(
         {bySession: new Map(), ok: true, statusLine: NO_UNPLACED},
@@ -1682,14 +1755,18 @@ describe('home-base-9fp8c.1 B: a live card names its cmux workspace and tab, ver
     const text = renderPlain(r);
     expect(text).toContain(
       [
-        '- **Pane:** `cmux select-workspace --workspace WS-9` (surface SF-9)',
+        '- **Pane:** `bun run --cwd /Users/x/Dev/hb justin-sdk thread focus ' +
+          (rowOf(r, 9)[0]?.sessionBeadId ?? 'missing') +
+          '`',
         `  - **cmux workspace:** "${BACKFILL}"`,
         `  - **cmux tab:** "${BACKFILL_TAB}"`,
       ].join('\n'),
     );
     expect(text).toContain(
       [
-        '- **Pane:** `cmux select-workspace --workspace WS-2` (surface SF-2)',
+        '- **Pane:** `bun run --cwd /Users/x/Dev/hb justin-sdk thread focus ' +
+          sid(2) +
+          '`',
         `  - **cmux workspace:** "${IMPORTER}" (2 open workspaces have this name)`,
         '  - **cmux tab:** (cmux shows none)',
       ].join('\n'),

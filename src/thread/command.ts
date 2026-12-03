@@ -781,6 +781,8 @@ something Justin has to do; --approve a yes/no. --risky-default labels the quest
 
 TIMER (home-base-nt6em.5.3): a P2 or P3 question with a --default, not --do and not --risky-default, gets a 24-hour timer, or the one set with --timeout <N>h or <N>d (1h to 90d), counted from when it is filed. It is written on the question as the label timeout:<N>h (3d is written timeout:72h). When it runs out with no answer, a restart of the session may act on the default; set it longer when Justin needs more time to weigh in. A P1 has no timer: its session is not restarted until he answers. A P0, a P4, --do and --risky-default questions get none either.
 
+ABOUT ANOTHER SESSION (home-base-zoaly D7): --about <session> names the session a question is about, such as "restart session X?": a claude session id, a session bead id or a chain name. For a chain name its first session bead is recorded; thread focus walks forward from it to the newest session. It is checked when the question is filed, from the sessions index and the chain-name registry, with no br read, so it works inside the sandbox; a reference that names no known session, or that those files cannot settle, is refused with exit 2 and nothing is filed. It is recorded as the label about-session:<session bead id>. Wherever the question is printed, two lines follow its title: "About the session:", with the session's title when the report has it at hand, else its bead id; and "Its tab:", the thread focus command that brings that session's tab forward when Justin runs it.
+
 --run (EXPERIMENTAL AND OFF, home-base-vy95a.17.1): refused with exit 2 unless componentConfig.thread.runApproved.enabled is true in the user config. It is not an approval path and no allow rule exists for it (gaps: home-base-vy95a.17.3); do not use it to act on Justin's answers. With the switch on, the question records the command as a "Run: <command>" line and is labelled run-approval; see thread run-approved --help.
 
 REFUSED (exit 2, one line): no --priority; a P0 with --default; a P1–P3
@@ -790,7 +792,7 @@ question over 200 characters (put the detail in --context); a --header over
 --default-waits on a P0, a P4 or --do; --run
 without --approve, given twice, empty, over 500 characters, or holding a
 newline, a single quote, a backslash, a backtick, a tab, a run of spaces, or a
-leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h).
+leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h); --about given twice, empty, or naming no known session.
 
 Prints the bead id and the question exactly as Justin will see it.`;
 
@@ -2203,7 +2205,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'ask <question..>',
-        'File a question for Justin as a bead (type question, labels ask + sid:<id>) under this session’s bead, the moment you need it — it does not block. --to links it to a request. P0 = the session stops without it (no --default); P1–P3 need --default; P4 = FYI. Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session/br failed · 2 the ask is invalid.',
+        'File a question for Justin as a bead (type question, labels ask + sid:<id>) under this session’s bead, the moment you need it — it does not block. --to links it to a request; --about names another session it is about. P0 = the session stops without it (no --default); P1–P3 need --default; P4 = FYI. Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session/br failed · 2 the ask is invalid.',
         (yy) =>
           yy
             .epilogue(ASK_NARRATIVE)
@@ -2244,6 +2246,11 @@ export const threadCommand: CommandModule = {
             .option('to', {
               describe:
                 'The request this question is for (default: the session’s only in-progress request). A to: label, not the parent — the parent is always the session bead. Looked up in the session’s DB, then the current directory’s.',
+              type: 'string' as const,
+            })
+            .option('about', {
+              describe:
+                'The other session this question is about, such as "restart session X?": a claude session id, a session bead id or a chain name. Checked when the question is filed, from the sessions index and the chain-name registry (no br read); one that names no known session is refused (exit 2) and nothing is filed. Recorded as the label about-session:<session bead id>; the report then prints About the session: and Its tab:, the thread focus command for that session’s tab. Give it once.',
               type: 'string' as const,
             })
             .option('do', {
@@ -2292,6 +2299,7 @@ export const threadCommand: CommandModule = {
           const timeoutFlag: unknown = argv.timeout;
           process.exit(
             await runThreadAsk({
+              about: flagText(flags.about),
               approve: argv.approve === true,
               context: repeated(argv.context),
               default: flagText(flags.default),
@@ -2310,6 +2318,8 @@ export const threadCommand: CommandModule = {
                 'recommend',
                 'default',
                 'to',
+                // home-base-zoaly D7: one question is about one session.
+                'about',
                 'session',
               ]),
               riskyDefault: argv['risky-default'] === true,

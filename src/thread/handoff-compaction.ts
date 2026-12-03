@@ -49,6 +49,7 @@ import {
   preparedStatePath,
   readCompactGuidanceTemplate,
 } from './compact';
+import {focusRootOfCheckout} from './focus-command';
 import {handoffDeferralMessage} from './handoff-gate';
 import {handoffSummary} from './handoff-summary';
 import {threadsStateDir} from './paths';
@@ -315,7 +316,7 @@ export async function handOffByCompaction(
     {
       blockFile,
       chain: input.chain,
-      checkout: session.checkoutPath ?? null,
+      focusRoot: focusRootOfCheckout(session.checkoutPath ?? null),
       own: input.own,
       requests: block.ok
         ? block.requests

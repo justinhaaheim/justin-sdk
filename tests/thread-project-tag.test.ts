@@ -290,9 +290,12 @@ describe('the dashboard shows each session its OWN repo tag (AC 2)', () => {
 
   test('the untracked one-liner says "[AJ] <his first message>"', async () => {
     const row = rowOf(await read(), UNTRACKED);
-    expect(untrackedLine(row.card, 'Export the memos')).toStartWith(
-      '❔ [AJ] Export the memos',
-    );
+    expect(
+      untrackedLine(row.card, 'Export the memos', {
+        caveat: null,
+        command: 'bun run --cwd /r justin-sdk thread focus x',
+      }),
+    ).toStartWith('❔ [AJ] Export the memos');
   });
 });
 

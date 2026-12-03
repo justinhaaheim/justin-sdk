@@ -73,6 +73,8 @@
 import type {OutputStyle, StyleName} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
+import type {AboutSessionRender} from './ask-render';
+import type {FocusRoot, ItsTab} from './focus-command';
 import type {
   MessageQuestionItem,
   MessageQuestions,
@@ -94,8 +96,7 @@ import type {SessionModel} from './session-model';
 import type {SessionMarks} from './session-name';
 import type {SessionStatus, StatusCounts} from './session-status';
 import type {RequestNode, TreeIssue} from './session-tree';
-
-import {homedir} from 'os';
+import type {Piece} from './value-pieces';
 
 import {
   BODY_COLUMN,
@@ -115,6 +116,13 @@ import {parseInstant} from './answer-store';
 import {ARCHIVED_PREFIX, DONE_PREFIX} from './ask-format';
 import {renderAsks, sortAsks} from './ask-render';
 import {exportBehindWords} from './export-behind';
+import {
+  FOCUS_ROOT_NOT_RESOLVED,
+  focusCommandOf,
+  ITS_TAB_LABEL,
+  ITS_TAB_NOTE,
+  itsTabPieces,
+} from './focus-command';
 import {handoffStopLine} from './handoff-view';
 import {questionIdOf, questionIdsShown, shortIdText} from './question-ids';
 import {
@@ -145,10 +153,16 @@ import {
   codeReviewsShown,
   markdownCodeReviews,
 } from './review-findings';
-import {cutOnWord} from './session-bead';
+import {cutOnWord, SESSION_LABEL, SID_LABEL_PREFIX} from './session-bead';
 import {firstUserLine, newestLogAt, userLines} from './session-model';
 import {sessionDisplayName, sessionMarksOf} from './session-name';
 import {isOpen, openQuestions, stageReached} from './session-status';
+import {ansiValue, markdownValue, tildeText} from './value-pieces';
+
+// home-base-zoaly D7: these moved to value-pieces.ts, so ask-render.ts can use
+// them; still exported here for the modules that import them from Part 1.
+export type {Piece} from './value-pieces';
+export {tildeText} from './value-pieces';
 
 /** The legacy report's rule (render-markdown.ts RULE_STOP), kept identical. */
 // Six, not 28 (Justin, 2026-10-24): a longer run fills the phone notification
@@ -185,9 +199,6 @@ export const HANDOFF_STOP_FIELD = 'Handoff';
 
 /** "Your first message" is cut here (design item 6). */
 export const FIRST_MESSAGE_CUT = 160;
-
-/** A piece of a field's value: text, bold text, or a command to copy. */
-export type Piece = string | {code: string} | {strong: string};
 
 /**
  * A line indented UNDER a field (home-base-vzwbj.4.9 F14): a warning about the
@@ -294,9 +305,20 @@ export interface OtherQuestionsView {
   /** The number of the first question here. */
   firstNumber: number;
   items: MessageQuestionItem[];
+  /**
+   * home-base-zoaly D2: each question's `Its tab:` line, by question bead id.
+   * No entry: no line (a question of this report's own session, D3).
+   */
+  tabs?: ReadonlyMap<string, ItsTab>;
 }
 
 export interface PartOneView {
+  /**
+   * home-base-zoaly D7: the focus root and the session titles at hand, for
+   * the About lines of a question filed about another session. Absent or
+   * null: the bare command with where to run it, and bead ids.
+   */
+  aboutSessions?: AboutSessionRender | null;
   /** Beads exports that could not be read, said above the requests. */
   beadProblems: string[];
   /**
@@ -363,16 +385,6 @@ export interface PartOneView {
 // ---------------------------------------------------------------------------
 // Words
 // ---------------------------------------------------------------------------
-
-/**
- * `/Users/x/Dev/…` → `~/Dev/…` wherever a path appears in display text (a
- * reason, a worktree path). Display only: the model keeps absolute paths.
- */
-export function tildeText(text: string): string {
-  const home = homedir();
-  if (home === '' || home === '/') return text;
-  return text.split(`${home}/`).join('~/');
-}
 
 /** R2: which of "merged" and "clean" a 🔀 Done, not merged session lacks. */
 function doneUnmergedMissing(
@@ -623,6 +635,13 @@ export interface PartOneInput {
    * every question in full.
    */
   delta?: ReportDelta | null;
+  /**
+   * home-base-zoaly D1: where the focus commands of the Pane line and of each
+   * Its tab line run the SDK from (`resolveFocusRoot`, once per run). Null or
+   * absent: not resolved, so each prints the bare command and says to run it
+   * in a repo with justin-sdk installed.
+   */
+  focusRoot?: FocusRoot | null;
   /**
    * home-base-5igc3.4 D4: under `--changes`, when the last report could not
    * be established (`unknown`), fold each P2 to P4 question that Claude's
@@ -942,6 +961,83 @@ function changesOf(input: {
         : null,
     },
   };
+}
+
+/**
+ * home-base-zoaly D2: each named question's `Its tab:` line, by question bead
+ * id. A question of this report's own session gets none (D3: the Pane line
+ * gives that command once). One whose session bead is not known says why.
+ */
+export function itsTabs(
+  items: readonly MessageQuestionItem[],
+  ownSessionBeadId: string,
+  root: FocusRoot,
+): ReadonlyMap<string, ItsTab> {
+  const tabs = new Map<string, ItsTab>();
+  for (const item of items) {
+    if (item.kind !== 'question') continue;
+    const parent = item.session;
+    if (parent == null) {
+      tabs.set(item.issue.id, {
+        kind: 'notKnown',
+        why: 'it was filed under no bead, so its session is not known',
+      });
+      continue;
+    }
+    if (parent.id === ownSessionBeadId) continue;
+    const labels = parent.labels ?? null;
+    if (labels == null) {
+      tabs.set(item.issue.id, {
+        kind: 'notKnown',
+        why: `the bead it was filed under, ${parent.id}, could not be read, so whether it is a session is not known`,
+      });
+      continue;
+    }
+    // A `sid:` label alone does not make a session bead: requests and
+    // questions carry one too, and a question filed before 2026-10-12 sits
+    // under its request (F7). `thread focus <request id>` would skip the
+    // chain's forward walk, so only a bead labelled `session` gets a command.
+    if (!labels.includes(SESSION_LABEL)) {
+      tabs.set(item.issue.id, {
+        kind: 'notKnown',
+        why: `it was filed under ${parent.id}, which is not a session bead`,
+      });
+      continue;
+    }
+    if (!labels.some((label) => label.startsWith(SID_LABEL_PREFIX))) {
+      tabs.set(item.issue.id, {
+        kind: 'notKnown',
+        why: `its session bead ${parent.id} has no ${SID_LABEL_PREFIX} label, so its session is not known`,
+      });
+      continue;
+    }
+    tabs.set(item.issue.id, {
+      kind: 'command',
+      ...focusCommandOf(parent.id, root),
+    });
+  }
+  return tabs;
+}
+
+/**
+ * home-base-zoaly D7: the session titles Part 1 already loaded, by bead id:
+ * this session's, and the bead each named question was filed under. A
+ * question about any other session shows that session's bead id alone: no
+ * bead is read for a title.
+ */
+export function sessionTitlesAtHand(
+  own: {id: string; title: null | string},
+  items: readonly MessageQuestionItem[],
+): ReadonlyMap<string, string> {
+  const titles = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind !== 'question' || item.session?.title == null) continue;
+    if (item.session.title !== '') {
+      titles.set(item.session.id, item.session.title);
+    }
+  }
+  if (own.title != null && own.title !== '') titles.set(own.id, own.title);
+  return titles;
 }
 
 export function partOneView(input: PartOneInput): PartOneView {
@@ -1348,27 +1444,19 @@ export function partOneView(input: PartOneInput): PartOneView {
   const resume = [
     field('Resume', {code: `claude --resume ${model.sessionId}`}),
   ];
-  if (model.cmux.workspace != null) {
-    resume.push(
-      field(
-        'Pane',
-        {code: `cmux select-workspace --workspace ${model.cmux.workspace}`},
-        ...(model.cmux.surface != null
-          ? [` (surface ${model.cmux.surface})`]
-          : []),
-      ),
-    );
-  } else if (model.cmux.surface != null) {
-    // No workspace id: say which surface, but print no command — `cmux
-    // --help` (checked 2026-10-11) has no command that focuses a surface.
-    resume.push(
-      field(
-        'Pane',
-        `cmux surface ${model.cmux.surface}`,
-        ' (no workspace id recorded)',
-      ),
-    );
-  }
+  // home-base-zoaly D4: the focus command, which finds the chain's newest
+  // session's live tab when it runs (D6). It replaces `cmux select-workspace`
+  // from the cmux labels recorded at session start, which go stale and open
+  // whatever tab of the workspace was selected (home-base-9fp8c.9).
+  const focusRoot = input.focusRoot ?? FOCUS_ROOT_NOT_RESOLVED;
+  const paneFocus = focusCommandOf(model.sessionBeadId, focusRoot);
+  resume.push(
+    field(
+      'Pane',
+      {code: paneFocus.command},
+      ...(paneFocus.caveat == null ? [] : [` (${paneFocus.caveat})`]),
+    ),
+  );
 
   const tildePieces = (pieces: Piece[]): Piece[] =>
     pieces.map((piece) =>
@@ -1414,6 +1502,13 @@ export function partOneView(input: PartOneInput): PartOneView {
   // home-base-88y8m D5: numbered after the last question of the full list.
   const otherItems = input.messageQuestions?.items ?? [];
   return {
+    aboutSessions: {
+      focusRoot,
+      sessionTitles: sessionTitlesAtHand(
+        {id: model.sessionBeadId, title: beads.session?.title ?? null},
+        otherItems,
+      ),
+    },
     beadProblems: beads.problems.map(tildeText),
     changes: changes?.view ?? null,
     claudeMessage,
@@ -1428,7 +1523,11 @@ export function partOneView(input: PartOneInput): PartOneView {
     otherQuestions:
       otherItems.length === 0
         ? null
-        : {firstNumber: ordered.length + 1, items: otherItems},
+        : {
+            firstNumber: ordered.length + 1,
+            items: otherItems,
+            tabs: itsTabs(otherItems, model.sessionBeadId, focusRoot),
+          },
     progress,
     questionIdNotes,
     questionIds: new Map(
@@ -1462,18 +1561,6 @@ export function partOneView(input: PartOneInput): PartOneView {
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
-
-function markdownValue(value: readonly Piece[]): string {
-  return value
-    .map((piece) =>
-      typeof piece === 'string'
-        ? piece
-        : 'strong' in piece
-          ? `**${piece.strong}**`
-          : `\`${piece.code}\``,
-    )
-    .join('');
-}
 
 /** A field group's bullet marker (F4): groups alternate `-` and `*`. */
 export type FieldMarker = '-' | '*';
@@ -1684,18 +1771,38 @@ function settledIds(
   return item.state.kind === 'open' ? new Set() : new Set([item.issue.id]);
 }
 
+/**
+ * home-base-zoaly D2: the note under the heading, once, when any question
+ * there has a focus command; else null.
+ */
+function itsTabNote(other: OtherQuestionsView): null | string {
+  return [...(other.tabs?.values() ?? [])].some((tab) => tab.kind === 'command')
+    ? ITS_TAB_NOTE
+    : null;
+}
+
 /** D5, markdown: `## Other questions the message names`, or '' for none. */
 function markdownOtherQuestions(view: PartOneView): string {
   const other = view.otherQuestions ?? null;
   if (other == null) return '';
+  const note = itsTabNote(other);
   return spacedList([
     `## ${OTHER_QUESTIONS_HEADING}`,
-    ...numberedOtherItems(other).map(({item, number}) =>
-      item.kind === 'note'
+    note == null ? '' : `*${note}*`,
+    ...numberedOtherItems(other).map(({item, number}) => {
+      const tab =
+        item.kind === 'question'
+          ? (other.tabs?.get(item.issue.id) ?? null)
+          : null;
+      return item.kind === 'note'
         ? `*${item.text}*`
         : spacedList([
             `**${tildeText(otherQuestionHead(item))}**`,
+            tab == null
+              ? ''
+              : `**${ITS_TAB_LABEL}:** ${markdownValue(itsTabPieces(tab))}`,
             renderAsks([item.issue], {
+              about: view.aboutSessions ?? {},
               ids: new Map([[item.issue.id, item.shortId]]),
               itemGap: 2,
               numbers: new Map([[item.issue.id, number]]),
@@ -1711,8 +1818,8 @@ function markdownOtherQuestions(view: PartOneView): string {
                     .join('\n'),
                 ])
               : '',
-          ]),
-    ),
+          ]);
+    }),
   ]);
 }
 
@@ -1740,6 +1847,7 @@ function renderMarkdown(view: PartOneView): string {
           ? ''
           : `**${view.questionsIncomplete}**`,
         renderAsks(view.questions, {
+          about: view.aboutSessions ?? {},
           ids: view.questionIds,
           itemGap: 2,
           ...(changes == null ? {} : {numbers: changes.questionNumbers}),
@@ -1782,18 +1890,6 @@ function renderMarkdown(view: PartOneView): string {
     sections.join(`\n\n${PART_ONE_SECTION_RULE}\n\n`),
     PART_ONE_SEPARATOR,
   ]);
-}
-
-function ansiValue(value: readonly Piece[], color: boolean): string {
-  return value
-    .map((piece) =>
-      typeof piece === 'string'
-        ? piece
-        : 'strong' in piece
-          ? paint(piece.strong, ['bold'], color)
-          : paint(piece.code, ['cyan'], color),
-    )
-    .join('');
 }
 
 function ansiFields(
@@ -1940,14 +2036,26 @@ function ansiOtherQuestions(view: PartOneView, style: OutputStyle): string {
       indent: BODY_COLUMN,
       width,
     });
+  const note = itsTabNote(other);
+  // home-base-zoaly D2: the same line as markdown's, label bold, command cyan.
+  const tabLine = (tab: ItsTab | null): string =>
+    tab == null
+      ? ''
+      : wrapHanging(
+          `${paint(`${ITS_TAB_LABEL}:`, ['bold'], color)} ${ansiValue(itsTabPieces(tab), color)}`,
+          {hang: BODY_COLUMN + 2, indent: BODY_COLUMN, width},
+        );
   return spacedList([
     sectionHeader(OTHER_QUESTIONS_HEADING, {color, emoji: '🔎'}),
+    note == null ? '' : body(note, ['italic']),
     ...numberedOtherItems(other).map(({item, number}) =>
       item.kind === 'note'
         ? body(item.text, ['italic'])
         : spacedList([
             body(tildeText(otherQuestionHead(item)), ['bold']),
+            tabLine(other.tabs?.get(item.issue.id) ?? null),
             renderAsks([item.issue], {
+              about: view.aboutSessions ?? {},
               ids: new Map([[item.issue.id, item.shortId]]),
               numbers: new Map([[item.issue.id, number]]),
               style,
@@ -2023,6 +2131,7 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
               {hang: BODY_COLUMN, indent: BODY_COLUMN, width: style.width},
             ),
         renderAsks(view.questions, {
+          about: view.aboutSessions ?? {},
           ids: view.questionIds,
           ...(changes == null ? {} : {numbers: changes.questionNumbers}),
           shown: view.questionShown,

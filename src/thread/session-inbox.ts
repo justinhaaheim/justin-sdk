@@ -64,6 +64,7 @@ import type {
 import type {UnfinishedSort} from './chain-fold';
 import type {ChainNamer} from './chain-names';
 import type {StepBead} from './chain-step';
+import type {FocusCommand, FocusRoot} from './focus-command';
 import type {HandoffStop} from './handoff-view';
 import type {InputDraft} from './input-drafts';
 import type {MessageLogRead} from './message-log';
@@ -115,6 +116,11 @@ import {
 import {chainNamesKnob, registryChainNamer} from './chain-names';
 import {resolveRepoTag, resolveThreadConfig} from './config';
 import {dropUnusedFileMemo, fileMemoMark} from './file-memo';
+import {
+  FOCUS_ROOT_NOT_RESOLVED,
+  focusCommandOf,
+  resolveFocusRoot,
+} from './focus-command';
 import {pickupQuestionsWords} from './handoff-auto-pickup';
 import {inboxChainReaders, walkedSessionMarks} from './handoff-marks';
 import {handoffStopOf} from './handoff-view';
@@ -623,6 +629,12 @@ export interface InboxRead {
   /** Index lines that could not be parsed: named, never dropped silently. */
   corrupt: {lineNumber: number; reason: string}[];
   /**
+   * home-base-zoaly D1: where every card's focus command runs the SDK from,
+   * resolved once per run. Absent (a read built by hand): not resolved, so
+   * each card prints the bare command with where to run it.
+   */
+  focusRoot?: FocusRoot;
+  /**
    * R5: sessions older than the window that it hid, counted by status kind
    * (waiting is never hidden, so never here; unknown only as the activityUnread
    * one, home-base-yd1co.2 D5 and `neverHiddenByAge`).
@@ -857,6 +869,11 @@ async function readInboxOnce(input: {
   /** D6: untracked sessions are listed only under this directory (~/Dev). */
   devRoot?: string;
   env: EnvLike;
+  /**
+   * home-base-zoaly D1: where the cards' focus commands run the SDK from.
+   * Absent: resolved once from `cwd` (`resolveFocusRoot`). Tests pass one.
+   */
+  focusRoot?: FocusRoot;
   /**
    * home-base-kwand.2: `--before-restart`. A session that was in a tab before
    * the restart is never hidden by age.
@@ -1522,6 +1539,7 @@ async function readInboxOnce(input: {
         lineNumber: line.lineNumber,
         reason: line.reason,
       })),
+      focusRoot: input.focusRoot ?? resolveFocusRoot(input.cwd),
       hiddenByAge,
       indexPath: index.path,
       inputDrafts,
@@ -1879,6 +1897,7 @@ function markdownCard(
   paneSummaryReason: string | null,
   now: Date,
   flags: ChainFlags | null | undefined,
+  focus: FocusCommand,
 ): string {
   const lines: string[] = [];
   if (showSection) {
@@ -1923,7 +1942,7 @@ function markdownCard(
   }
   lines.push(`- **Resume:** \`${card.resume}\``);
   // j8q3e.7 D7: every card says where its pane is, or why that is unknown.
-  const pane = paneLineParts(card.paneFact, paneSummaryReason);
+  const pane = paneLineParts(card.paneFact, focus, paneSummaryReason);
   lines.push(
     `- **Pane:** ${pane.before}${pane.command == null ? '' : `\`${pane.command}\``}${pane.after}`,
   );
@@ -1959,6 +1978,7 @@ function ansiCard(
   paneSummaryReason: string | null,
   now: Date,
   flags: ChainFlags | null | undefined,
+  focus: FocusCommand,
 ): string {
   const {color, width} = style;
   const code = (text: string): string => paint(text, ['cyan'], color);
@@ -2015,7 +2035,7 @@ function ansiCard(
     });
   }
   fields.push({label: 'Resume', value: code(card.resume)});
-  const pane = paneLineParts(card.paneFact, paneSummaryReason);
+  const pane = paneLineParts(card.paneFact, focus, paneSummaryReason);
   fields.push({
     label: 'Pane',
     value: [
@@ -2042,10 +2062,16 @@ function ansiCard(
 }
 
 /** D6's one-line entry, on a TTY at the cards' heading indent. */
-function lineEntry(row: InboxRow, style: OutputStyle, now: Date): string {
+function lineEntry(
+  row: InboxRow,
+  style: OutputStyle,
+  now: Date,
+  focus: FocusCommand,
+): string {
   const line = untrackedLine(
     row.card,
     row.untracked?.session.firstMessage ?? null,
+    focus,
     sessionsIn(row),
   );
   const lead = unreadLead(row.unread);
@@ -2070,6 +2096,17 @@ function lineEntry(row: InboxRow, style: OutputStyle, now: Date): string {
   ].join('\n');
 }
 
+/**
+ * home-base-zoaly D1 and D4: a row's focus command, for its Pane line: its
+ * session bead, else its claude session id (focus takes both).
+ */
+function rowFocus(row: InboxRow, root: FocusRoot | undefined): FocusCommand {
+  return focusCommandOf(
+    row.sessionBeadId ?? row.sessionId,
+    root ?? FOCUS_ROOT_NOT_RESOLVED,
+  );
+}
+
 /** A session as the inbox prints it: its full card, or D6's one line. */
 function renderRow(
   row: InboxRow,
@@ -2077,8 +2114,10 @@ function renderRow(
   style: OutputStyle,
   paneSummaryReason: string | null,
   now: Date,
+  focusRoot: FocusRoot | undefined,
 ): string {
-  if (row.display === 'line') return lineEntry(row, style, now);
+  const focus = rowFocus(row, focusRoot);
+  if (row.display === 'line') return lineEntry(row, style, now, focus);
   return style.color
     ? ansiCard(
         row.card,
@@ -2088,6 +2127,7 @@ function renderRow(
         paneSummaryReason,
         now,
         row.flags,
+        focus,
       )
     : markdownCard(
         row.card,
@@ -2096,6 +2136,7 @@ function renderRow(
         paneSummaryReason,
         now,
         row.flags,
+        focus,
       );
 }
 
@@ -2345,7 +2386,14 @@ export function renderInbox(
       );
       for (const row of rows) {
         blocks.push(
-          renderRow(row, false, style, paneSummaryReason, options.now),
+          renderRow(
+            row,
+            false,
+            style,
+            paneSummaryReason,
+            options.now,
+            read.focusRoot,
+          ),
         );
       }
     }
@@ -2365,14 +2413,30 @@ export function renderInbox(
       blocks.push(header(`${repo} (${rows.length})`, '📁', 2, style));
       for (const row of rows) {
         blocks.push(
-          renderRow(row, true, style, paneSummaryReason, options.now),
+          renderRow(
+            row,
+            true,
+            style,
+            paneSummaryReason,
+            options.now,
+            read.focusRoot,
+          ),
         );
       }
     }
   } else if (within.length > 0) {
     blocks.push(header('Sessions, newest first', '🕒', 2, style));
     for (const row of within) {
-      blocks.push(renderRow(row, true, style, paneSummaryReason, options.now));
+      blocks.push(
+        renderRow(
+          row,
+          true,
+          style,
+          paneSummaryReason,
+          options.now,
+          read.focusRoot,
+        ),
+      );
     }
   }
   // home-base-kwand.8 (G4): after the cards active within the window.
@@ -2393,6 +2457,7 @@ export function renderInbox(
           style,
           paneSummaryReason,
           options.now,
+          read.focusRoot,
         ),
       );
     }
@@ -2551,7 +2616,16 @@ export function renderBeforeRestartInbox(
     );
     for (const entry of group.entries) {
       if (entry.row != null) {
-        blocks.push(renderRow(entry.row, true, style, paneSummaryReason, now));
+        blocks.push(
+          renderRow(
+            entry.row,
+            true,
+            style,
+            paneSummaryReason,
+            now,
+            read.focusRoot,
+          ),
+        );
         continue;
       }
       const tab = entry.fact.tab;
@@ -2726,6 +2800,7 @@ export function inboxJson(
                   ? untrackedLine(
                       row.card,
                       row.untracked.session.firstMessage,
+                      rowFocus(row, read.focusRoot),
                       sessionsIn(row),
                     )
                   : null,

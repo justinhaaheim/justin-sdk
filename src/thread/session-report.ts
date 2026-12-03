@@ -32,6 +32,7 @@
 import type {OutputStyle} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
+import type {FocusRoot} from './focus-command';
 import type {PickupState} from './handoff-auto-pickup';
 import type {ChainReaders} from './handoff-chain';
 import type {MessageLine} from './message-log';
@@ -77,6 +78,7 @@ import {parseInstant} from './answer-store';
 import {registryChainNamer} from './chain-names';
 import {successorsOf} from './chain-step';
 import {realChainWalkReaders} from './chain-walk';
+import {resolveFocusRoot} from './focus-command';
 import {
   PICKUP_DONE_LINE,
   pickupNotDoneWords,
@@ -222,6 +224,12 @@ export const SESSION_BEADS_DISABLED_LINE = 'SESSION BEADS: DISABLED';
 interface CommonOptions {
   cwd?: string;
   env?: EnvLike;
+  /**
+   * home-base-zoaly D1: where the printed focus commands run the SDK from.
+   * Absent: resolved once per run from `cwd` (`resolveFocusRoot`). Tests pass
+   * one.
+   */
+  focusRoot?: FocusRoot;
   now?: Date;
   style?: OutputStyle;
   /** IANA zone for printed times; undefined = this machine's. */
@@ -1254,6 +1262,8 @@ function statusPartOneView(
   options: {
     changesOnly?: boolean;
     delta?: ReportDelta | null;
+    /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
+    focusRoot?: FocusRoot | null;
     /** home-base-5igc3.4 D4 (partOneView's foldUnknown). */
     foldUnknown?: boolean;
     /** home-base-5igc3.4 D3 (partOneView's leftQuestions). */
@@ -1273,6 +1283,7 @@ function statusPartOneView(
     codeReviews: load.codeReviews,
     counts: load.counts,
     delta: options.delta ?? null,
+    focusRoot: options.focusRoot ?? null,
     foldUnknown: options.foldUnknown === true,
     jobs: load.jobHealth,
     leftQuestions: options.leftQuestions ?? null,
@@ -1301,6 +1312,8 @@ export function renderThreadStatus(
      * markers, every question in full.
      */
     delta?: ReportDelta | null;
+    /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
+    focusRoot?: FocusRoot | null;
     /** home-base-5igc3.4 D4 (partOneView's foldUnknown). */
     foldUnknown?: boolean;
     /** home-base-5igc3.4 D3 (partOneView's leftQuestions). */
@@ -1434,6 +1447,8 @@ export async function runThreadStatus(
   const cwd = options.cwd ?? process.cwd();
   const now = options.now ?? new Date();
   const style = options.style ?? outputStyle(process.stdout);
+  // home-base-zoaly D1: once per run, for the Pane line and every Its tab line.
+  const focusRoot = options.focusRoot ?? resolveFocusRoot(cwd);
   // home-base-88y8m D1: one prints only what changed, the other every
   // question in full; refused before anything is read or written.
   if (options.changes === true && options.full === true) {
@@ -1641,6 +1656,7 @@ export async function runThreadStatus(
   if (reportPath != null) {
     const fileView = statusPartOneView(load, {
       delta: {...delta, compact: false},
+      focusRoot,
       message,
       messageQuestions,
       now,
@@ -1656,6 +1672,7 @@ export async function runThreadStatus(
   const view = statusPartOneView(load, {
     changesOnly,
     delta,
+    focusRoot,
     foldUnknown,
     leftQuestions,
     message,
@@ -1709,7 +1726,7 @@ export async function runThreadStatus(
     sessionBeadId: load.model.sessionBeadId,
   });
   await writeStdout(
-    `${renderThreadStatus(load, {changesOnly, delta, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
+    `${renderThreadStatus(load, {changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
   );
   if (reportPath != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportPath, reportFileError));
@@ -1828,6 +1845,8 @@ export function realHandoffSectionReaders(input: {cwd: string; env: EnvLike}): {
 export function renderSessionShow(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
+    /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
+    focusRoot?: FocusRoot | null;
     full: boolean;
     /** The "Handoff chain" section (`handoffSectionLines`); null = none. */
     handoff?: string[] | null;
@@ -1862,6 +1881,7 @@ export function renderSessionShow(
       action: load.action,
       codeReviews: load.codeReviews,
       counts: load.counts,
+      focusRoot: options.focusRoot ?? null,
       jobs: load.jobHealth,
       marks: load.marks,
       message,
@@ -2033,6 +2053,8 @@ export async function runSessionShow(
       : null;
   await writeStdout(
     `${renderSessionShow(load, {
+      // home-base-zoaly D1: resolved once, for the Pane line and Its tab lines.
+      focusRoot: options.focusRoot ?? resolveFocusRoot(cwd),
       full: options.full,
       handoff: handoffSectionLines(load, realHandoffSectionReaders({cwd, env})),
       message,
