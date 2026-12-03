@@ -504,6 +504,45 @@ describe('syncTabTitle: a successor titles its own tab (D8)', () => {
     expect(tabTitlesPath(env)).toContain('tab-titles.jsonl');
   });
 
+  test('home-base-ej8ag.5 I5: a first session whose number counts a compaction titles its tab', async () => {
+    const cmux = fakeCmux({name: null, surfaces: [S_B]});
+    const outcome = await syncTabTitle({
+      enabled: true,
+      env: stateEnv(),
+      now: NOW,
+      run: cmux.run,
+      session: session('t-b', [
+        'session',
+        'handoff-number:1',
+        'compactions:1',
+        `cmux-surface:${S_B}`,
+      ]),
+    });
+    expect(outcome).toEqual({
+      kind: 'renamed',
+      recordFailed: null,
+      surfaceId: S_B,
+      title: '[HOME-BASE][#1] continue the migration',
+    });
+  });
+
+  test('home-base-ej8ag.5 I5: a first session with no counted compaction keeps its tab', async () => {
+    const cmux = fakeCmux({name: null, surfaces: [S_B]});
+    const outcome = await syncTabTitle({
+      enabled: true,
+      env: stateEnv(),
+      now: NOW,
+      run: cmux.run,
+      session: session('t-b', ['session', `cmux-surface:${S_B}`]),
+    });
+    expect(outcome).toEqual({
+      kind: 'skipped',
+      reason:
+        'not a successor (no continues: label) and no compaction counted (no compactions: label)',
+    });
+    expect(cmux.calls).toEqual([]);
+  });
+
   test('home-base-6n7my.2 D9: the mayor mark and the number, cut to 80 characters', async () => {
     const cmux = fakeCmux({name: null, surfaces: [S_B]});
     const outcome = await syncTabTitle({

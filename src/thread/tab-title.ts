@@ -2,7 +2,8 @@
  * Tab titles that follow the handoff chain (epic home-base-mbnjv D8, C7;
  * built by home-base-mbnjv.3 item 5).
  *
- * - A SUCCESSOR's tab (a session bead with a `continues:` label) is titled
+ * - A SUCCESSOR's tab (a session bead with a `continues:` label, or since
+ *   home-base-ej8ag.5 I5 one with `compactions:` of 1 or more) is titled
  *   after its session, sessionName(repoTag, title, marks), the same name its
  *   workspace, its --name and its --remote-control name use (item 6). The
  *   marks come from its labels (home-base-6n7my.2 D9). The tab is the bead's
@@ -35,6 +36,7 @@ import {dirname, join} from 'node:path';
 import {z} from 'zod';
 
 import {readCmuxTree, renameTab, workspaceOfSurface} from './cmux';
+import {hasCountedCompaction} from './compaction-count';
 import {threadsStateDir} from './paths';
 import {
   AUTO_TITLE_LABEL,
@@ -187,8 +189,17 @@ export async function syncTabTitle(input: {
   const {env, session} = input;
   if (!input.enabled) return {kind: 'off'};
   const {labels} = session;
-  if (!labels.some((label) => label.startsWith(CONTINUES_LABEL_PREFIX))) {
-    return {kind: 'skipped', reason: 'not a successor (no continues: label)'};
+  // home-base-ej8ag.5 I5: a session whose number counts a compaction is titled
+  // like a successor, so a chain's first session that compacts shows [#1].
+  if (
+    !labels.some((label) => label.startsWith(CONTINUES_LABEL_PREFIX)) &&
+    !hasCountedCompaction(labels)
+  ) {
+    return {
+      kind: 'skipped',
+      reason:
+        'not a successor (no continues: label) and no compaction counted (no compactions: label)',
+    };
   }
   // home-base-dfilh.10: handedOffByLabels, not the handed-off label alone.
   // The handed-off mark is written only after the successor's tab opened

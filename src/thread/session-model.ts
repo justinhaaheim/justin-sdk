@@ -35,7 +35,7 @@
 import type {ExportBehind} from './export-behind';
 import type {MessageLine, MessageLogRead} from './message-log';
 import type {EnvLike} from './paths';
-import type {GitRun, SessionCommits} from './session-commits';
+import type {CommitEvidence, GitRun, SessionCommits} from './session-commits';
 import type {SessionSighting} from './session-index';
 import type {ExportIndexRead, SessionTree} from './session-tree';
 
@@ -62,6 +62,7 @@ import {
   readCommitEvidence,
   subagentTranscripts,
 } from './session-commits';
+import {attributeCommitsShared} from './session-commits-shared';
 import {
   corruptSightingsNote,
   readSessionIndex,
@@ -646,6 +647,42 @@ export type TranscriptLocation =
   | {ok: false; reason: string}
   | {ok: true; path: string};
 
+/** The session's commit evidence, from the transcript cache when it can. */
+function readSessionCommitEvidence(
+  transcript: TranscriptLocation,
+): {evidence: CommitEvidence; ok: true} | {ok: false; reason: string} {
+  return transcript.ok
+    ? readCommitEvidence(transcript.path, cachedCommitEvidence)
+    : {ok: false, reason: transcript.reason};
+}
+
+function measuredAttribution(
+  attributed: Awaited<ReturnType<typeof attributeCommits>>,
+): Measured<SessionCommits> {
+  return attributed.ok
+    ? measured(attributed.value)
+    : unmeasured(attributed.reason);
+}
+
+/** The `--since` count when the transcript could not be read, LABELLED with why. */
+async function commitsSinceFallback(
+  top: string,
+  readReason: string,
+  firstPromptAt: Measured<string>,
+): Promise<Measured<SessionCommits>> {
+  const since = await commitsSince(top, firstPromptAt);
+  if (!since.ok) {
+    return unmeasured(
+      `the transcript could not be read (${readReason}), and the fallback count failed too: ${since.reason}`,
+    );
+  }
+  return measured({
+    count: since.value,
+    fallbackBecause: readReason,
+    source: 'sinceFirstPrompt',
+  });
+}
+
 /**
  * This session's commits (home-base-vzwbj.4.4 item 4): from the transcript
  * when it can be read, resolved in `top`; else the `--since` count, LABELLED
@@ -657,31 +694,18 @@ async function sessionCommits(
   transcript: TranscriptLocation,
   firstPromptAt: Measured<string>,
 ): Promise<Measured<SessionCommits>> {
-  const read = transcript.ok
-    ? readCommitEvidence(transcript.path, cachedCommitEvidence)
-    : {ok: false as const, reason: transcript.reason};
+  const read = readSessionCommitEvidence(transcript);
   if (read.ok) {
-    const attributed = await attributeCommits(
-      read.evidence,
-      (args) => runGit(top, args),
-      // home-base-9uzxw.2 (D-PERF): every short sha in one git process.
-      (args, input) => runGit(top, args, input),
-    );
-    return attributed.ok
-      ? measured(attributed.value)
-      : unmeasured(attributed.reason);
-  }
-  const since = await commitsSince(top, firstPromptAt);
-  if (!since.ok) {
-    return unmeasured(
-      `the transcript could not be read (${read.reason}), and the fallback count failed too: ${since.reason}`,
+    return measuredAttribution(
+      await attributeCommits(
+        read.evidence,
+        (args) => runGit(top, args),
+        // home-base-9uzxw.2 (D-PERF): every short sha in one git process.
+        (args, input) => runGit(top, args, input),
+      ),
     );
   }
-  return measured({
-    count: since.value,
-    fallbackBecause: read.reason,
-    source: 'sinceFirstPrompt',
-  });
+  return await commitsSinceFallback(top, read.reason, firstPromptAt);
 }
 
 /**
@@ -723,6 +747,14 @@ export type CheckoutGit =
 export interface LoadCache {
   checkouts: Map<string, Promise<CheckoutGit>>;
   /**
+   * home-base-qzftf.24.2: each loaded session's commit evidence, waiting for
+   * `settleSharedCommits`, which attributes every session of a checkout from
+   * one `git log` and one `cat-file`. Null: each load attributes its own
+   * commits, as before. Only a caller that runs `settleSharedCommits` after
+   * its loads may turn it on (the inbox, `createLoadCache({shareCommitGit})`).
+   */
+  commitRequests: PendingCommits[] | null;
+  /**
    * home-base-9uzxw.7: each beads export read AND indexed once per run, so a
    * session's tree is a few map lookups instead of three scans of the whole
    * file. A failed read is kept as the failure, never as an empty index.
@@ -734,9 +766,36 @@ export interface LoadCache {
   repoTags: Map<string, string | null>;
 }
 
-export function createLoadCache(): LoadCache {
+/** One session whose commits wait for `settleSharedCommits`. */
+export interface PendingCommits {
+  evidence: CommitEvidence;
+  /** The session's measurements; `settleSharedCommits` writes its `commits`. */
+  target: GitMeasurements;
+  top: string;
+}
+
+/**
+ * Until `settleSharedCommits` runs, a deferred session's commits read as this
+ * failure, never as a count: a caller that forgot to settle prints an
+ * unknown, not "0 commits" (rule 7).
+ */
+export const COMMITS_NOT_SETTLED =
+  'the commits of this session were not attributed: the run that loaded it did not settle its shared git calls';
+
+/** The knob: this environment variable set to `off` gives every session its own commit git calls. */
+export const SHARED_COMMIT_GIT_KNOB = 'JUSTIN_THREADS_SHARED_COMMIT_GIT';
+
+/** Whether `env` leaves the shared commit git calls on (the default). */
+export function sharedCommitGitOn(env: EnvLike): boolean {
+  return env[SHARED_COMMIT_GIT_KNOB]?.trim().toLowerCase() !== 'off';
+}
+
+export function createLoadCache(
+  options: {shareCommitGit?: boolean} = {},
+): LoadCache {
   return {
     checkouts: new Map(),
+    commitRequests: options.shareCommitGit === true ? [] : null,
     exportIndexes: new Map(),
     lastCommits: new Map(),
     repoTags: new Map(),
@@ -1032,17 +1091,38 @@ export async function measureGit(input: {
     shared,
     transcript: input.transcript,
   });
-  return {
+  // home-base-qzftf.24.2: with shared commit calls on, the evidence is read
+  // now and attributed by `settleSharedCommits`, with the checkout's other
+  // sessions. The `--since` fallback runs here as before.
+  const pending = input.cache?.commitRequests ?? null;
+  let commits: Measured<SessionCommits>;
+  let deferred: CommitEvidence | null = null;
+  if (pending == null) {
+    commits = await sessionCommits(
+      shared.top,
+      input.transcript,
+      input.firstPromptAt,
+    );
+  } else {
+    const read = readSessionCommitEvidence(input.transcript);
+    if (read.ok) {
+      deferred = read.evidence;
+      commits = unmeasured(COMMITS_NOT_SETTLED);
+    } else {
+      commits = await commitsSinceFallback(
+        shared.top,
+        read.reason,
+        input.firstPromptAt,
+      );
+    }
+  }
+  const measurements: GitMeasurements = {
     aheadOfDefault: shared.aheadOfDefault,
     branch: shared.branch,
     checkout: shared.top,
     checkoutDirty: shared.uncommitted,
     checkoutSource,
-    commits: await sessionCommits(
-      shared.top,
-      input.transcript,
-      input.firstPromptAt,
-    ),
+    commits,
     defaultBranch: shared.defaultBranch,
     localDefaultBehind: shared.localDefaultBehind,
     merged: shared.merged,
@@ -1051,6 +1131,44 @@ export async function measureGit(input: {
     unpushed: shared.unpushed,
     worktree: shared.worktree,
   };
+  if (pending != null && deferred != null) {
+    pending.push({evidence: deferred, target: measurements, top: shared.top});
+  }
+  return measurements;
+}
+
+/**
+ * home-base-qzftf.24.2: attribute every deferred session's commits, each
+ * checkout's sessions from one `git log` and one `cat-file`
+ * (`attributeCommitsShared`), and write each answer into its session's
+ * measurements. Each answer is the one the session's own calls gave. Call it
+ * once the loads are done and before anything reads `git.commits`.
+ */
+export async function settleSharedCommits(cache: LoadCache): Promise<void> {
+  const pending = cache.commitRequests;
+  if (pending == null || pending.length === 0) return;
+  const taken = pending.splice(0);
+  const byTop = new Map<string, PendingCommits[]>();
+  for (const request of taken) {
+    const group = byTop.get(request.top) ?? [];
+    group.push(request);
+    byTop.set(request.top, group);
+  }
+  await Promise.all(
+    [...byTop].map(async ([top, group]) => {
+      const answers = await attributeCommitsShared(
+        group.map((request) => request.evidence),
+        async (args, input) => await runGit(top, args, input),
+      );
+      group.forEach((request, index) => {
+        const answer = answers[index];
+        request.target.commits =
+          answer == null
+            ? unmeasured(COMMITS_NOT_SETTLED)
+            : measuredAttribution(answer);
+      });
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------

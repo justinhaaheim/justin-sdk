@@ -88,6 +88,11 @@ import {
   runThreadWorkspaceName,
   withRetryAdvice,
 } from '../src/thread/workspace-name-session';
+import {
+  mainCompaction,
+  plainTranscript,
+  subagentCompaction,
+} from './compaction-fixture';
 import {createFakeBd} from './fake-bd';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
@@ -1462,11 +1467,123 @@ describe('j8q3e.5.3 F3: the capture child names the workspace', () => {
       kind: 'ran',
       tabTitle: {
         kind: 'skipped',
-        reason: 'not a successor (no continues: label)',
+        reason:
+          'not a successor (no continues: label) and no compaction counted (no compactions: label)',
       },
       workspaceName: {kind: 'renamed', to: '[NAMED] A real title'},
     });
     expect(looked).toEqual([SESSION]);
+  });
+
+  /**
+   * home-base-ej8ag.5.2 I9: the session's main transcript, where the hook
+   * payload names it (outside the search root, which holds none).
+   */
+  const transcriptOf = (w: {repo: string}) =>
+    join(w.repo, '..', 'transcripts', `${SESSION}.jsonl`);
+  const COMPACTED_AT = new Date('2026-10-16T10:00:00.000Z');
+
+  test('home-base-ej8ag.5 I4: a counted compaction is reconciled before the names sync, and the workspace shows it', async () => {
+    needBr();
+    const w = await captureWorld();
+    mainCompaction(w.env, SESSION, transcriptOf(w), COMPACTED_AT);
+    const cmux = fakeCmux([{id: WS_A, surfaces: [SURFACE], title: null}]);
+    const outcome = await applyCapture({
+      autoCommit: false,
+      cmux: cmux.run,
+      compactIteration: true,
+      cwd: w.repo,
+      env: w.env,
+      nameWorkspaces: true,
+      sessionBeads: true,
+      sessionId: SESSION,
+      transcriptPath: transcriptOf(w),
+    });
+    expect(outcome).toMatchObject({
+      compactionIteration: {count: 1, kind: 'bumped', number: 1},
+      kind: 'ran',
+      workspaceName: {kind: 'renamed', to: '[NAMED][#1] A real title'},
+    });
+  });
+
+  test('home-base-ej8ag.5.2 I9: a subagent-only compaction line renames nothing and is in the run record', async () => {
+    needBr();
+    const w = await captureWorld();
+    // The 8da4d4e9 case: the parent's transcript holds no compaction, and
+    // the subagent's boundary is in its own file under subagents/.
+    plainTranscript(transcriptOf(w), new Date('2026-10-16T09:00:00.000Z'));
+    subagentCompaction(
+      w.env,
+      join(w.repo, '..', 'transcripts-root'),
+      SESSION,
+      'a3c06a90dc54021ff',
+      COMPACTED_AT,
+    );
+    const cmux = fakeCmux([{id: WS_A, surfaces: [SURFACE], title: null}]);
+    const outcome = await applyCapture({
+      autoCommit: false,
+      cmux: cmux.run,
+      compactIteration: true,
+      cwd: w.repo,
+      env: w.env,
+      nameWorkspaces: true,
+      sessionBeads: true,
+      sessionId: SESSION,
+      transcriptPath: transcriptOf(w),
+    });
+    expect(outcome).toMatchObject({
+      compactionIteration: {count: 0, kind: 'current', unbacked: 1},
+      kind: 'ran',
+      workspaceName: {kind: 'renamed', to: '[NAMED] A real title'},
+    });
+    expect(captureRunRecord(SESSION, outcome, 5, new Date())).toMatchObject({
+      compactionIteration: {
+        detail:
+          '1 recorded compaction(s) are not in the main transcript, so they do not count',
+        kind: 'current',
+      },
+    });
+    const found = lookupWorkspaceSession({
+      cwd: w.repo,
+      env: w.env,
+      session: SESSION,
+    });
+    if (found.kind !== 'found') throw new Error(found.reason);
+    expect(
+      found.session.labels.filter(
+        (label) =>
+          label.startsWith('handoff-number:') ||
+          label.startsWith('compactions:'),
+      ),
+    ).toEqual([]);
+  });
+
+  test('home-base-ej8ag.5 I1: with nameWorkspaces off the compaction is still counted', async () => {
+    needBr();
+    const w = await captureWorld();
+    mainCompaction(w.env, SESSION, transcriptOf(w), COMPACTED_AT);
+    const outcome = await applyCapture({
+      autoCommit: false,
+      compactIteration: true,
+      cwd: w.repo,
+      env: w.env,
+      nameWorkspaces: false,
+      sessionBeads: true,
+      sessionId: SESSION,
+      transcriptPath: transcriptOf(w),
+    });
+    expect(outcome).toMatchObject({
+      compactionIteration: {count: 1, kind: 'bumped', number: 1},
+      kind: 'ran',
+    });
+    const found = lookupWorkspaceSession({
+      cwd: w.repo,
+      env: w.env,
+      session: SESSION,
+    });
+    if (found.kind !== 'found') throw new Error(found.reason);
+    expect(found.session.labels).toContain('handoff-number:1');
+    expect(found.session.labels).toContain('compactions:1');
   });
 
   describe('home-base-6n7my.2 D5: the self-heal, before the names sync', () => {

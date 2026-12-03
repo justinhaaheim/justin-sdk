@@ -105,6 +105,10 @@ import {
   sessionDisplayName,
   sessionName,
 } from '../src/thread/session-name';
+import {
+  resolveThreadsStateDir,
+  statusFilePath,
+} from '../src/thread/status-file';
 import {isHandedOffTabTitle} from '../src/thread/tab-title';
 import {readWorkspaceNames} from '../src/thread/workspace-name';
 import {gateSpend} from './spend-gate';
@@ -213,6 +217,10 @@ Options:
                       after Justin has pasted the entries there.
   --marker <uuid>     The TEST_DATA_DELETABLE uuid for every name, title and
                       prompt (default: a fresh uuid; it is printed and logged).
+  --probe-title       X only: add a SessionStart (compact) and a
+                      UserPromptSubmit hook that each try to rename the session
+                      (home-base-ej8ag.5 I6); the custom-title records say which
+                      Claude Code honoured.
   --model <m>         Model of the throwaway sessions (default: haiku).
   --settings-file <f> Like --settings, with this JSON file's content instead of
                       HANDOFF_SANDBOX_SETTINGS (to measure other entries).
@@ -244,6 +252,8 @@ interface Options {
   dryRun: boolean;
   marker: string;
   model: string;
+  /** --probe-title: X adds two hooks that try to rename the session (home-base-ej8ag.5 I6). */
+  probeTitle: boolean;
   scenarios: ScenarioId[];
   settings: boolean;
   /** --settings-file: this JSON instead of HANDOFF_SANDBOX_SETTINGS (implies --settings). */
@@ -276,6 +286,7 @@ function parseArgs(argv: string[]): Options | null {
     dryRun: false,
     marker: randomUUID(),
     model: 'haiku',
+    probeTitle: false,
     scenarios: [...SCENARIOS],
     settings: false,
     settingsFile: null,
@@ -285,6 +296,7 @@ function parseArgs(argv: string[]): Options | null {
     const arg = argv[i] ?? '';
     if (arg === '--help' || arg === '-h') return null;
     if (arg === '--settings') opts.settings = true;
+    else if (arg === '--probe-title') opts.probeTitle = true;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--marker') opts.marker = argv[++i] ?? '';
     else if (arg === '--model') opts.model = argv[++i] ?? '';
@@ -1053,6 +1065,8 @@ interface Ctx {
   marker: string;
   markerTag: string;
   model: string;
+  /** --probe-title (home-base-ej8ag.5 I6). */
+  probeTitle: boolean;
   runDir: string;
   settingsPath: string | null;
   stamp: string;
@@ -1222,7 +1236,7 @@ async function startThrowaway(
   /** X: its own user layer, settings file and mod folder. */
   own: {
     handoff: Record<string, unknown>;
-    pluginDir: string;
+    pluginDir: null | string;
     settingsPath: string;
   } | null = null,
 ): Promise<Throwaway | null> {
@@ -3994,6 +4008,21 @@ const GUIDANCE_HEADINGS = [
   'Identifiers',
 ] as const;
 
+/** home-base-ej8ag.5 I6: where the title probe logs every payload it saw. */
+function titleProbeLog(ctx: Ctx): string {
+  return join(ctx.runDir, 'X-title-probe.jsonl');
+}
+
+/** Route a's title: a SessionStart hook on source compact. */
+function probeTitleA(ctx: Ctx): string {
+  return `${ctx.markerTag} probe a SessionStart compact`;
+}
+
+/** Route b's title: a UserPromptSubmit hook on the mod's continue prompt. */
+function probeTitleB(ctx: Ctx): string {
+  return `${ctx.markerTag} probe b UserPromptSubmit continue`;
+}
+
 function compactNote(ctx: Ctx): string {
   return `TEST_DATA_DELETABLE ${ctx.marker} live compaction test`;
 }
@@ -4026,8 +4055,53 @@ function writeCompactSettings(ctx: Ctx): {
   const payloads = join(ctx.runDir, 'X-precompact-payloads.jsonl');
   const printed = join(ctx.runDir, 'X-precompact-stdout.txt');
   const command = `tee -a ${zshWord(payloads)} | bun run --cwd ${zshWord(REPO_ROOT)} justin-sdk thread compact-guidance --hook | tee -a ${zshWord(printed)}`;
+  // home-base-ej8ag.5 I6: with --probe-title, two hooks that try to rename
+  // the session after the compaction, each with its own title, so the
+  // transcript's custom-title records say which route Claude Code honours.
+  const titleProbe = (event: string, title: string, extra: string[]) =>
+    [
+      'bun',
+      join(REPO_ROOT, 'pkg', 'justin-sdk', 'scripts', 'probe-session-title.ts'),
+      '--event',
+      event,
+      '--log',
+      titleProbeLog(ctx),
+      '--title',
+      title,
+      ...extra,
+    ]
+      .map(zshWord)
+      .join(' ');
+  const probeHooks = ctx.probeTitle
+    ? {
+        SessionStart: [
+          {
+            hooks: [
+              {
+                command: titleProbe('SessionStart', probeTitleA(ctx), []),
+                type: 'command',
+              },
+            ],
+            matcher: 'compact',
+          },
+        ],
+        UserPromptSubmit: [
+          {
+            hooks: [
+              {
+                command: titleProbe('UserPromptSubmit', probeTitleB(ctx), [
+                  '--when-prompt-includes',
+                  'Compaction finished',
+                ]),
+                type: 'command',
+              },
+            ],
+          },
+        ],
+      }
+    : {};
   const settings = deepMerge(base, {
-    hooks: {PreCompact: [{hooks: [{command, type: 'command'}]}]},
+    hooks: {PreCompact: [{hooks: [{command, type: 'command'}]}], ...probeHooks},
   });
   const path = join(ctx.runDir, 'X-settings.json');
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
@@ -4135,22 +4209,146 @@ function afterCompaction(
   return {boundary, continuePrompt, done, summary};
 }
 
-async function scenarioX(ctx: Ctx): Promise<void> {
-  const before = realSwitch();
-  if (
-    !check(
+/**
+ * home-base-ej8ag.5's live proof, after X's compaction: the 📥 line on the
+ * screen, the bead's number up by one with compactions:1, the tab title and
+ * workspace name, the session name records, and the status file.
+ */
+async function iterationProof(
+  ctx: Ctx,
+  t: Throwaway,
+  labelsAtStart: readonly string[],
+  screen: {kind: 'read'; text: string} | {kind: 'unreadable'; reason: string},
+): Promise<void> {
+  const env = process.env;
+  const delimiter = String.fromCodePoint(0x1f4e5).repeat(8);
+  if (screen.kind === 'read') {
+    const lines = screen.text.split('\n');
+    const at = lines.findIndex((line) => line.includes(delimiter));
+    check(
       'X',
-      'the switch is off for every real session (only the throwaway’s own user layer turns it on)',
-      before.off,
-      before.evidence,
-    )
-  ) {
-    return;
+      'the 📥 delimiter is on the screen after the compaction',
+      at >= 0,
+      at < 0
+        ? `not on the screen:\n${lines.slice(-40).join('\n')}`
+        : lines.slice(Math.max(0, at - 6), at + 8).join('\n'),
+    );
+  } else {
+    check('X', 'the 📥 delimiter is on the screen', false, screen.reason);
   }
+
+  const stampedNumber = (labels: readonly string[]): number | null => {
+    const stamps = labels.filter((l) => l.startsWith('handoff-number:'));
+    if (stamps.length === 0) return 0;
+    const value = Number(stamps[0]?.slice('handoff-number:'.length));
+    return stamps.length === 1 && Number.isInteger(value) ? value : null;
+  };
+  const before = stampedNumber(labelsAtStart);
+  const counted = await waitFor(180_000, 3000, () => {
+    const labels = sessionBead(t.sessionId)?.labels ?? [];
+    return labels.includes('compactions:1') ? labels : null;
+  });
+  const labelsAfter =
+    counted.kind === 'ok'
+      ? counted.value
+      : (sessionBead(t.sessionId)?.labels ?? []);
+  const after = stampedNumber(labelsAfter);
+  check(
+    'X',
+    'the bead’s handoff-number: is up by one and it carries compactions:1',
+    before != null &&
+      after === before + 1 &&
+      labelsAfter.includes('compactions:1'),
+    `before: ${labelsAtStart.join(', ')}\nafter:  ${labelsAfter.join(', ')}`,
+  );
+
+  // The capture after that write renames the tab and the workspace.
+  const want = after == null ? '?' : String(after);
+  const named = await waitFor(120_000, 3000, async () => {
+    const read = await readWorkspace(t.workspaceId, ctx.marker);
+    if (read.kind !== 'read') return null;
+    const tab =
+      read.view.surfaces.find(
+        (s) => s.id.toUpperCase() === t.surfaceId.toUpperCase(),
+      )?.title ?? null;
+    const shows = (text: null | string) =>
+      text != null &&
+      (text.includes(`#${want}]`) || text.includes(`-${want}]`));
+    return shows(tab) && shows(read.view.title)
+      ? {tab, workspace: read.view.title}
+      : null;
+  });
+  const view = await readWorkspace(t.workspaceId, ctx.marker);
+  check(
+    'X',
+    `the tab title and the workspace name show the new number (${want})`,
+    named.kind === 'ok',
+    view.kind === 'read'
+      ? `workspace: ${view.view.title ?? '(none)'}\ntabs: ${view.view.surfaces.map((s) => `${s.id} ${s.title ?? '(none)'}`).join('\n      ')}`
+      : view.reason,
+  );
+
+  const titles = (readTranscript(transcriptPath(t.sessionId)) ?? [])
+    .filter((record) => record.type === 'custom-title')
+    .map(
+      (record) =>
+        `${record.timestamp ?? '(no time)'} ${JSON.stringify(record.customTitle)}`,
+    );
+  info('X', `custom-title records, oldest first:\n${titles.join('\n')}`);
+  const probeLines = readJsonl(titleProbeLog(ctx)) ?? [];
+  if (ctx.probeTitle) {
+    info(
+      'X',
+      `title probe log (${titleProbeLog(ctx)}):\n${probeLines
+        .map((line) => {
+          const payload = (line.payload ?? {}) as Record<string, unknown>;
+          return `${String(line.at)} ${String(line.event)} fired=${String(line.fired)} source=${String(payload.source)} prompt=${JSON.stringify(typeof payload.prompt === 'string' ? payload.prompt.slice(0, 60) : null)}`;
+        })
+        .join('\n')}`,
+    );
+  }
+
+  const statusPath = statusFilePath(resolveThreadsStateDir(env), t.sessionId);
+  const statusText = readText(statusPath);
+  let iteration: unknown = undefined;
+  try {
+    iteration =
+      statusText == null
+        ? undefined
+        : (JSON.parse(statusText) as Record<string, unknown>).iteration;
+  } catch {
+    iteration = undefined;
+  }
+  check(
+    'X',
+    `the status file holds iteration ${want}`,
+    after != null && iteration === after,
+    `${statusPath}: iteration ${JSON.stringify(iteration)}`,
+  );
+}
+
+async function scenarioX(ctx: Ctx): Promise<void> {
+  // Since 2026-12-02 Justin has the switch on in home-base and loads the mod
+  // for every session (CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json), so
+  // the switch's state is recorded, not required off (home-base-ej8ag.5).
+  const before = realSwitch();
+  info('X', `the switch before the run:\n${before.evidence}`);
   const probe = writeCompactSettings(ctx);
+  // The same mod loaded twice could compact twice: when the user settings
+  // already load a compact-handoff mod, --plugin-dir is left out.
+  const pluginDirs = process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '';
+  const modLoadedByUser = pluginDirs
+    .split(':')
+    .some((dir) => dir.replace(/\/+$/u, '').endsWith('/compact-handoff'));
+  info(
+    'X',
+    modLoadedByUser
+      ? `CLAUDE_CODE_PLUGIN_DIRS=${pluginDirs} already loads a compact-handoff mod: no --plugin-dir`
+      : `--plugin-dir ${COMPACT_MOD_DIR}`,
+  );
   const t = await startThrowaway(ctx, 'X', 'compact', {
     handoff: {compact: true},
-    pluginDir: COMPACT_MOD_DIR,
+    pluginDir: modLoadedByUser ? null : COMPACT_MOD_DIR,
     settingsPath: probe.path,
   });
   if (t == null) return;
@@ -4176,6 +4374,23 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   ) {
     return;
   }
+
+  // home-base-ej8ag.5: the name syncs skip a session still titled by its
+  // first message (auto-title), so the harness gives it a title first.
+  const titled = spawnSync(
+    'bun',
+    ['run', 'justin-sdk', 'thread', 'title', `${ctx.markerTag} lh X iteration`],
+    {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: {...strippedEnv(), CLAUDE_CODE_SESSION_ID: t.sessionId},
+    },
+  );
+  info(
+    'X',
+    `thread title for the throwaway: exit ${String(titled.status)}\n${(titled.stdout + titled.stderr).trim().slice(0, 400)}`,
+  );
+  const labelsTitled = sessionBead(t.sessionId)?.labels ?? [];
 
   const markerPath = modMarkerPath(env, t.sessionId);
   if (
@@ -4265,6 +4480,16 @@ async function scenarioX(ctx: Ctx): Promise<void> {
       : `${requestPath}: kind ${String(parsedRequest.kind)}, preparedAt ${String(parsedRequest.preparedAt)}, compactedAt ${String(parsedRequest.compactedAt)}, failedAt ${String(parsedRequest.failedAt)}`,
   );
 
+  // home-base-ej8ag.5 proof item 1: the screen right after the compaction,
+  // before later turns scroll the 📥 line out of read-screen's reach.
+  await waitFor(300_000, 1000, () =>
+    afterCompaction(t.sessionId, handedAt) == null ? null : true,
+  );
+  const screenAfterCompaction = await readScreen(
+    t.workspaceId,
+    t.surfaceId,
+    ctx.marker,
+  );
   const after = await waitFor(300_000, 2000, () => {
     const seen = afterCompaction(t.sessionId, handedAt);
     return seen?.done != null ? seen : null;
@@ -4369,13 +4594,9 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     `the turn after --done ${ended?.kind === 'ok' ? 'ended' : 'did not end within 180 s'}`,
   );
 
-  const afterRun = realSwitch();
-  check(
-    'X',
-    'the switch is still off for every real session',
-    afterRun.off,
-    afterRun.evidence,
-  );
+  await iterationProof(ctx, t, labelsTitled, screenAfterCompaction);
+
+  info('X', `the switch after the run:\n${realSwitch().evidence}`);
   logEvent('scenario-sessions', {caller: t.sessionId, scenario: 'X'});
 }
 
@@ -4557,6 +4778,7 @@ async function main(): Promise<number> {
     marker: opts.marker,
     markerTag: `[TEST_DATA_DELETABLE ${opts.marker} ]`,
     model: opts.model,
+    probeTitle: opts.probeTitle,
     runDir,
     settingsPath: opts.settings ? join(runDir, 'settings.json') : null,
     stamp,

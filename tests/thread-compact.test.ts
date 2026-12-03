@@ -1017,3 +1017,90 @@ describe('install follows componentConfig.thread.handoff.compact', () => {
     );
   });
 });
+
+describe('home-base-ej8ag.5 I4: --done names the number', () => {
+  test('a counted compaction: the line names the new number', async () => {
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['manual']),
+    });
+    const seen: string[][] = [];
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        reconcileIteration: ({labels}) => {
+          seen.push([...labels]);
+          return Promise.resolve({
+            count: 1,
+            detail: 'hb-s1 labelled handoff-number:26, compactions:1',
+            kind: 'bumped',
+            labels: [...labels, 'handoff-number:26', 'compactions:1'],
+            number: 26,
+            unbacked: 0,
+          });
+        },
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(seen).toEqual([[MAYOR_ROLE_LABEL]]);
+    expect(result.stdout).toContain('Iteration: this session is now #26');
+  });
+
+  test('already counted by the capture: the line names the number the bead holds', async () => {
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['manual']),
+    });
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        lookUpSession: () => ({
+          beadId: 'hb-s1',
+          checkoutPath: null,
+          db: '/x/beads.db',
+          kind: 'found',
+          labels: [MAYOR_ROLE_LABEL, 'handoff-number:26', 'compactions:1'],
+          notes: null,
+          sessionId: SID,
+        }),
+        reconcileIteration: () => Promise.resolve({count: 1, kind: 'current'}),
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.stdout).toContain(
+      'Iteration: this session is #26; its 1 compaction(s) are already counted.',
+    );
+  });
+
+  test('home-base-ej8ag.5.2 I9: --done hands the reconcile the transcript it found, and names a line no main compaction backs', async () => {
+    const transcript = transcriptWith(['manual']);
+    const {deps} = fakeDeps({knob: true, role: 'mayor', transcript});
+    const seen: (null | string)[] = [];
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        reconcileIteration: ({transcriptPath}) => {
+          seen.push(transcriptPath);
+          return Promise.resolve({count: 0, kind: 'current', unbacked: 1});
+        },
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(seen).toEqual([transcript]);
+    expect(result.stdout).toContain(
+      "Iteration: this session is unnumbered (a first session); no compaction of this session is counted. 1 recorded compaction(s) are not in this session's main transcript (a subagent's), so they do not count.",
+    );
+  });
+});

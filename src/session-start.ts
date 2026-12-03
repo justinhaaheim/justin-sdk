@@ -84,6 +84,18 @@ import {runSetupEnv} from './setup-env-command';
 
 const RULES_FILE_DISPLAY = '~/.claude/rules/justin-sdk/critical-rules.md';
 
+/**
+ * The line Justin sees first after a compaction (home-base-ej8ag.4): eight
+ * U+1F4E5 (📥), alone on its line, then an empty line, then everything
+ * session-start prints. Justin, 2026-12-02: "prints a delimiter when a session
+ * is "starting" from being compacted ... as a system message on a single line,
+ * so that I can see it but it doesn't get seen by the model." It goes into
+ * `forJustin`, which hook-output.ts puts in `systemMessage` only, so the model
+ * never reads it. No knob: he asked for it, and it changes nothing the model
+ * reads.
+ */
+export const COMPACTION_DELIMITER = String.fromCodePoint(0x1f4e5).repeat(8);
+
 export interface SessionStartOptions {
   /**
    * What a compaction adds (home-base-13h2s.7 D5). Default: thread/compact's
@@ -95,6 +107,15 @@ export interface SessionStartOptions {
     env: EnvLike;
     payload: HookPayload;
   }) => Promise<{forClaude: null | string; forJustin: null | string}>;
+  /**
+   * What counts a compaction (home-base-ej8ag.5 I2). Default: thread/compact's
+   * recordCompactionStart, loaded lazily. Tests stub it.
+   */
+  compactionStart?: (input: {
+    cwd: string;
+    env: EnvLike;
+    payload: HookPayload;
+  }) => Promise<{forJustin: null | string}>;
   /** Override the starting directory (tests). Default `process.cwd()`. */
   cwd?: string;
   /**
@@ -668,6 +689,31 @@ export async function runSessionStart(
   // byte for byte what it was. Loaded lazily: thread/compact reaches zod.
   let forClaude = message.forClaude;
   if (!userLevel && payload?.source === 'compact') {
+    // home-base-ej8ag.5 I2: count this compaction (switch on, any role, never
+    // a trial copy). Fenced like the addition below: a failure is one line
+    // for Justin, never a throw and never a blocked start.
+    try {
+      const compactionStart =
+        options.compactionStart ??
+        (await import('./thread/compact')).recordCompactionStart;
+      const recorded = await compactionStart({
+        cwd: payload.cwd ?? cwd,
+        env: process.env,
+        payload,
+      });
+      if (recorded.forJustin != null) {
+        forJustin = [forJustin, recorded.forJustin]
+          .filter((block) => block.length > 0)
+          .join('\n\n');
+      }
+    } catch (error) {
+      forJustin = [
+        forJustin,
+        `⚠️ compaction: this compaction was not counted: ${error instanceof Error ? error.message : String(error)}`,
+      ]
+        .filter((block) => block.length > 0)
+        .join('\n\n');
+    }
     try {
       const compactAddition =
         options.compactAddition ??
@@ -695,6 +741,16 @@ export async function runSessionStart(
         .filter((block) => block.length > 0)
         .join('\n\n');
     }
+  }
+
+  // home-base-ej8ag.4: every compaction, in either mode, whatever the role,
+  // the trigger or the compaction knob says, and whether or not the addition
+  // above could be built. Justin's half only: forClaude is untouched.
+  // home-base-ej8ag.5 live proof: Claude Code draws a hook's message as
+  // "SessionStart:compact says: <first line>", so the message opens with an
+  // empty line and the delimiter gets a line of its own.
+  if (payload?.source === 'compact') {
+    forJustin = `\n${COMPACTION_DELIMITER}\n\n${forJustin}`;
   }
 
   emitHookOutput({

@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.82.6",
+  "version": "0.82.7",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -16,6 +16,7 @@
     "test:parallel:symbolize": "bun scripts/symbolize-bun-sample.ts",
     "test:transcript-cache:golden": "bun scripts/transcript-cache-golden.ts",
     "test:quiet-hook:controls": "bun scripts/quiet-hook-controls.ts",
+    "test:ej8ag5:controls": "bun scripts/negative-controls-ej8ag5.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",
     "e2e:thread-answer-web": "bun scripts/e2e-thread-answer-web.ts",
     "live:handoff": "bun scripts/live-handoff.ts",

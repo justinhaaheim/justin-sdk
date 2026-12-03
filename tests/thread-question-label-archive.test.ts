@@ -25,6 +25,10 @@ import {archivedReason, itemArchive} from '../src/thread/item-archive';
 import {listPositionRefusal} from '../src/thread/question-ids';
 import {labelQuestion} from '../src/thread/question-label';
 import {ensureSessionBead} from '../src/thread/session-bead';
+import {
+  decodeQuestionLabel,
+  encodeQuestionLabel,
+} from '../src/thread/session-flags';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
 import {createSandbox, type Sandbox} from './sandbox';
@@ -35,6 +39,10 @@ const OTHER_SESSION = '9e000012-aaaa-4bbb-8ccc-0123456789ab';
 const SLOW = 60_000;
 const CLI = resolve(import.meta.dirname, '../src/cli.ts');
 const CLIPBOARD = 'mark:1f4cb';
+/** home-base-qzftf.9 L2: 46 letters and digits make `tag:` plus 46, br's 50. */
+const LONGEST = 'a'.repeat(23) + '0123456789'.repeat(2) + 'xyz';
+/** One character more: 51 characters stored, refused (L3). */
+const TOO_LONG = `${LONGEST}b`;
 
 const sandboxes: Sandbox[] = [];
 afterEach(() => {
@@ -317,7 +325,7 @@ describe('thread label', () => {
   );
 
   test(
-    'refusals write nothing: not one emoji (exit 2), Q99, a bead that is not a question, an id no repo holds',
+    'refusals write nothing: a label too long for br (exit 2), Q99, a bead that is not a question, an id no repo holds',
     async () => {
       const w = world();
       const {id} = await ask(w.other, '2', 'Keep the ledger export?');
@@ -332,10 +340,12 @@ describe('thread label', () => {
       expect(task).toStartWith('ob-');
       const before = snapshot(w.other.repo, id);
 
+      // home-base-qzftf.9: a text label is stored now; one whose stored form
+      // is past br's 50 characters is the usage refusal (L3).
       const words = labelQuestion({
         dryRun: false,
         env: w.home.env,
-        label: 'later',
+        label: TOO_LONG,
         op: 'add',
         question: id,
       });
@@ -345,7 +355,8 @@ describe('thread label', () => {
         refused: true,
         written: false,
       });
-      expect(words.json.reason).toContain('is not one emoji');
+      expect(words.json.reason).toContain('which is 51 characters');
+      expect(words.json.reason).toContain('br takes at most 50');
 
       const list = label(w, 'Q99', 'add');
       expect(list.exitCode).toBe(1);
@@ -405,6 +416,208 @@ describe('thread label', () => {
       expect(own.stdout.replaceAll(/\s+/g, ' ')).toContain(
         'thread label <op> <question> <label>',
       );
+    },
+    SLOW,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// home-base-qzftf.9: text labels, as `tag:<text>` (L1 to L4)
+//
+// NEGATIVE CONTROLS, run 2026-12-02 (each failed here, then was reverted):
+// C1 one emoji sent down the text path failed "one emoji is stored exactly
+// as before" (tag:_1f4cb_ for mark:1f4cb). C2 `_` left unescaped failed the
+// round trip (tag:a_b for tag:a_5f_b). C3 the length check removed failed
+// three tests; in the real br run br itself refused the 51-character label
+// (exit 1, not 2). C4 the decoder's re-encode check removed failed the
+// undecodable table (tag:_1f4cb_ read as a label). C5 `thread label` back on
+// encodeFlag failed the real-br text test (exit 2 for later).
+
+describe('question labels: encodeQuestionLabel and decodeQuestionLabel', () => {
+  test('one emoji is stored exactly as before: the labels of 📋 and ❤️‍🔥 are today’s strings', () => {
+    // The strings `thread label` stored before home-base-qzftf.9 (encodeFlag),
+    // typed out, so a change of the emoji path fails here (L1).
+    expect(encodeQuestionLabel('📋')).toEqual({kind: 'ok', label: CLIPBOARD});
+    expect(encodeQuestionLabel('📋️')).toEqual({
+      kind: 'ok',
+      label: CLIPBOARD,
+    });
+    expect(encodeQuestionLabel('❤️‍🔥')).toEqual({
+      kind: 'ok',
+      label: 'mark:2764-200d-1f525',
+    });
+    expect(encodeQuestionLabel('👨‍👩‍👧')).toEqual({
+      kind: 'ok',
+      label: 'mark:1f468-200d-1f469-200d-1f467',
+    });
+    expect(decodeQuestionLabel(CLIPBOARD)).toEqual({
+      kind: 'label',
+      label: CLIPBOARD,
+      stored: 'mark',
+      text: '📋',
+    });
+    // An emoji too long for a mark: label is still refused, not made a tag.
+    expect(encodeQuestionLabel('👩🏽‍❤️‍💋‍👨🏿').kind).toBe('refused');
+  });
+
+  test('round trip: encode then decode gives the same text, and the label is br-shaped', () => {
+    const table: [string, string][] = [
+      ['later', 'tag:later'],
+      ['spring planting', 'tag:spring_20_planting'],
+      ['a_b', 'tag:a_5f_b'],
+      ['📋 later', 'tag:_1f4cb__20_later'],
+      ['Grüße', 'tag:Gr_fc__df_e'],
+      ['日本', 'tag:_65e5__672c_'],
+      ['Later-2', 'tag:Later-2'],
+      ['⭐⭐', 'tag:_2b50__2b50_'],
+      [LONGEST, `tag:${LONGEST}`],
+    ];
+    for (const [text, stored] of table) {
+      expect({encoded: encodeQuestionLabel(text), text}).toEqual({
+        encoded: {kind: 'ok', label: stored},
+        text,
+      });
+      expect(stored).toMatch(/^[A-Za-z0-9_:-]+$/);
+      expect(stored.length).toBeLessThanOrEqual(50);
+      expect({read: decodeQuestionLabel(stored), text}).toEqual({
+        read: {kind: 'label', label: stored, stored: 'tag', text},
+        text,
+      });
+    }
+    expect(`tag:${LONGEST}`).toHaveLength(50);
+    // The text is triage's labelKey form: NFC, U+FE0F removed, case kept.
+    expect(encodeQuestionLabel('café')).toEqual({
+      kind: 'ok',
+      label: 'tag:caf_e9_',
+    });
+    expect(encodeQuestionLabel('a\u{fe0f}b')).toEqual({
+      kind: 'ok',
+      label: 'tag:ab',
+    });
+  });
+
+  test('refused, with nothing to write: one past br’s 50 characters (both numbers named), empty, two lines, outer spaces', () => {
+    const long = encodeQuestionLabel(TOO_LONG);
+    expect(long.kind).toBe('refused');
+    if (long.kind === 'refused') {
+      expect(long.reason).toContain('which is 51 characters');
+      expect(long.reason).toContain('br takes at most 50');
+    }
+    // 21 characters, inside triage's 40, but each space is 4 stored: 55.
+    expect(encodeQuestionLabel('a b c d e f g h i j').kind).toBe('ok');
+    expect(encodeQuestionLabel('a b c d e f g h i j k').kind).toBe('refused');
+    for (const text of ['', '   ', 'two\nlines', ' later', 'later ']) {
+      expect({kind: encodeQuestionLabel(text).kind, text}).toEqual({
+        kind: 'refused',
+        text,
+      });
+    }
+  });
+
+  test('a tag: or mark: label that does not decode is undecodable, with why; any other label is not a question label', () => {
+    for (const raw of [
+      'tag:',
+      'tag:a_5f',
+      'tag:a_5F_b',
+      'tag:_41_',
+      'tag:_020_',
+      'tag:_1f4cb_',
+      'tag:a:b',
+      'tag:_d800_',
+      'tag:_20_later',
+      'tag:a_fe0f_',
+      'tag:_110000_',
+      'tag:e_301_',
+      'mark:zz',
+      'mark:02b50',
+    ]) {
+      const read = decodeQuestionLabel(raw);
+      expect({kind: read.kind, raw}).toEqual({kind: 'undecodable', raw});
+      if (read.kind === 'undecodable') expect(read.reason).not.toBe('');
+    }
+    for (const other of ['archived', 'ask', 'sid:x', 'risky-default']) {
+      expect(decodeQuestionLabel(other)).toEqual({kind: 'notALabel'});
+    }
+  });
+});
+
+describe('thread label with a text label (home-base-qzftf.9)', () => {
+  test(
+    'adds later and spring planting as tag: labels in a real br, by Q id and through the CLI; removes one; one too long writes nothing',
+    async () => {
+      const w = world();
+      const {id, shortId} = await ask(w.other, '2', 'Plant the bulbs?');
+      expect(shortId).not.toBeNull();
+
+      const later = labelQuestion({
+        dryRun: false,
+        env: w.home.env,
+        label: 'later',
+        op: 'add',
+        question: shortId ?? '',
+      });
+      expect(later.exitCode).toBe(0);
+      expect(later.json).toMatchObject({
+        label: 'tag:later',
+        questionBead: id,
+        refused: false,
+        written: true,
+      });
+      expect(later.lines[0]).toBe('✓ Labelled later (tag:later) at its source');
+      expect(labelsOf(w.other.repo, id)).toContain('tag:later');
+
+      // The CLI takes the text as its positional argument.
+      const run = cli(w, ['label', 'add', id, 'spring planting', '--json']);
+      expect(run.status).toBe(0);
+      const json = JSON.parse(run.stdout) as Record<string, unknown>;
+      expect(json.label).toBe('tag:spring_20_planting');
+      expect(json.written).toBe(true);
+      expect(labelsOf(w.other.repo, id)).toContain('tag:later');
+      expect(labelsOf(w.other.repo, id)).toContain('tag:spring_20_planting');
+
+      // A dry run of a text label: only reads, the bead unchanged.
+      const before = snapshot(w.other.repo, id);
+      const dry = brCallsDuring(() =>
+        labelQuestion({
+          dryRun: true,
+          env: w.home.env,
+          label: 'a_b',
+          op: 'add',
+          question: id,
+        }),
+      );
+      expect(dry.result.json).toMatchObject({
+        label: 'tag:a_5f_b',
+        written: false,
+      });
+      expect(writesIn(dry.subcommands)).toEqual([]);
+      expect(snapshot(w.other.repo, id)).toEqual(before);
+
+      const removed = labelQuestion({
+        dryRun: false,
+        env: w.home.env,
+        label: 'later',
+        op: 'remove',
+        question: id,
+      });
+      expect(removed.json.written).toBe(true);
+      expect(labelsOf(w.other.repo, id)).not.toContain('tag:later');
+      expect(labelsOf(w.other.repo, id)).toContain('tag:spring_20_planting');
+
+      const kept = snapshot(w.other.repo, id);
+      const long = brCallsDuring(() =>
+        labelQuestion({
+          dryRun: false,
+          env: w.home.env,
+          label: TOO_LONG,
+          op: 'add',
+          question: id,
+        }),
+      );
+      expect(long.result.exitCode).toBe(2);
+      expect(long.result.json.written).toBe(false);
+      expect(long.subcommands).toEqual([]);
+      expect(snapshot(w.other.repo, id)).toEqual(kept);
     },
     SLOW,
   );

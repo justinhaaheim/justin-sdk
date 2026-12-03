@@ -29,8 +29,24 @@ import {ARCHIVED_PREFIX, DONE_PREFIX} from './ask-format';
 import {probeErrorMessage, threadsStateDir} from './paths';
 import {deriveAction, sectionFor} from './session-card';
 import {loadSession} from './session-model';
+import {sessionMarksOf} from './session-name';
 import {deriveStatus, statusCounts, statusFactsOf} from './session-status';
 import {readStatusFile, writeStatusFile} from './status-file';
+
+/**
+ * The session's number in its chain (home-base-ej8ag.6 S1), from its session
+ * bead's labels alone, through the reader the session's name, tab title and
+ * workspace name use, so the status line and the name cannot disagree. Every
+ * writer of the status file goes through this. `null` labels means the
+ * session bead could not be read: that is 'unknown', never a first session
+ * (rule 7). Pure.
+ */
+export function iterationFromLabels(
+  labels: readonly string[] | null,
+): ThreadStatusFile['iteration'] {
+  if (labels == null) return 'unknown';
+  return sessionMarksOf(labels).handoff;
+}
 
 /** The status file's content for a loaded session. Pure. */
 export function statusFromModel(
@@ -51,6 +67,8 @@ export function statusFromModel(
     at: now.toISOString(),
     closedRequests: facts.requests.closed,
     done: !archived && (markedDone || status.kind === 'done'),
+    // No session bead in the export (it can lag the database): unknown.
+    iteration: iterationFromLabels(model.beads.session?.labels ?? null),
     openP0: facts.openP0,
     openRequests: facts.requests.total - facts.requests.closed,
     section: sectionFor(action.rule, status, counts),
@@ -157,6 +175,11 @@ export function statusAfterClose(input: {
   releasedIds: ReadonlySet<string>;
   requests: readonly LocatedIssue[];
   sessionBeadId: string;
+  /**
+   * The session bead's labels, as the mark read them: the iteration number
+   * survives `thread done` and `thread archive` (home-base-ej8ag.6).
+   */
+  sessionLabels: readonly string[];
 }): ThreadStatusFile {
   const closedNow = (entry: LocatedIssue): boolean =>
     isClosedStatus(entry.issue.status) || input.closedIds.has(entry.issue.id);
@@ -171,6 +194,7 @@ export function statusAfterClose(input: {
     at: input.now.toISOString(),
     closedRequests,
     done: input.mode === 'done',
+    iteration: iterationFromLabels(input.sessionLabels),
     openP0: input.questions.filter(
       (entry) =>
         entry.issue.id !== input.sessionBeadId &&

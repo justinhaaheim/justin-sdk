@@ -13,11 +13,14 @@
  * uses the same lookup through `findArchivableAtSource`, which also accepts a
  * record by its bead id (home-base-qzftf.6.4); this command never does.
  *
- * THE LABEL is stored the way stars are stored on session beads:
- * `mark:<code points>` (session-flags.ts `encodeFlag`, reused, not copied). So
- * a label is ONE emoji: br takes only letters, digits, `-`, `_` and `:` in a
- * label, and `encodeFlag` refuses anything that is not one emoji. 📋 and 📋️
- * are one label, `mark:1f4cb`.
+ * THE LABEL is stored by `encodeQuestionLabel` (session-flags.ts,
+ * home-base-qzftf.9 L1 to L3), because br takes only letters, digits, `-`, `_`
+ * and `:` in a label, at most 50 characters. One emoji is stored the way stars
+ * are stored on session beads, `mark:<code points>` (`encodeFlag`, unchanged):
+ * 📋 and 📋️ are one label, `mark:1f4cb`. Any other text is `tag:<text>`, every
+ * character outside `[A-Za-z0-9-]` written as `_<hex code point>_`: `later` is
+ * `tag:later`, `spring planting` is `tag:spring_20_planting`. A label whose
+ * stored form is longer than br takes is refused, writing nothing.
  *
  * THE WRITE is `brUpdate --add-label` / `--remove-label` on that database,
  * with br run from that checkout, so mise picks the br that repo pins. A label
@@ -26,7 +29,7 @@
  * the write: no br write of any kind.
  *
  * Exit: 0 written, nothing to change, or a clean dry run · 1 refused or not
- * written (why is printed) · 2 usage (a label that is not one emoji).
+ * written (why is printed) · 2 usage (a label that cannot be stored).
  */
 
 import type {BrIssue} from '../beads/br';
@@ -52,7 +55,7 @@ import {
   shortIdText,
 } from './question-ids';
 import {locateRelaySource} from './question-relay';
-import {decodeFlagLabel, encodeFlag} from './session-flags';
+import {decodeQuestionLabel, encodeQuestionLabel} from './session-flags';
 
 // ---------------------------------------------------------------------------
 // The lookup, shared with item-archive.ts
@@ -347,7 +350,7 @@ function sorted(labels: readonly string[]): string[] {
 /** One `thread label` run. Writes only when it says `written`. */
 export function labelQuestion(options: LabelOptions): LabelOutcome {
   const {dryRun, env, op} = options;
-  const encoded = encodeFlag(options.label);
+  const encoded = encodeQuestionLabel(options.label);
   const base: LabelJson = {
     database: null,
     label: null,
@@ -361,7 +364,7 @@ export function labelQuestion(options: LabelOptions): LabelOutcome {
     written: false,
   };
   if (encoded.kind === 'refused') {
-    const reason = `${encoded.reason}: a label on a question is one emoji, stored as mark:<code points>. Nothing was written.`;
+    const reason = `${encoded.reason}: a label on a question is one emoji, stored as mark:<code points>, or one line of text, stored as tag:<text>. Nothing was written.`;
     return {
       exitCode: 2,
       json: {...base, reason, refused: true},
@@ -380,8 +383,8 @@ export function labelQuestion(options: LabelOptions): LabelOutcome {
   }
   const {issue} = found;
   const has = issue.labels.includes(label);
-  const emoji = decodeFlagLabel(label);
-  const shown = emoji.kind === 'flag' ? emoji.emoji : label;
+  const read = decodeQuestionLabel(label);
+  const shown = read.kind === 'label' ? read.text : label;
   const who = `${issue.id}${found.known.shownId == null ? '' : ` [${found.known.shownId}]`}`;
   const json: LabelJson = {
     ...base,

@@ -1017,6 +1017,7 @@ export async function closeSession(
           ),
           requests: requests.issues,
           sessionBeadId: session.bead.id,
+          sessionLabels: session.bead.labels,
         }),
       )
     : null;

@@ -28,6 +28,11 @@ import {
   registryChainNamer,
   reserveChainName,
 } from '../src/thread/chain-names';
+import {
+  appendCompactionStart,
+  BOUNDARY_LEEWAY_MS,
+  compactionStartsPath,
+} from '../src/thread/compaction-count';
 import {runAutoPickup} from '../src/thread/handoff-auto-pickup-run';
 import {walkedSessionMarks} from '../src/thread/handoff-marks';
 import {
@@ -62,6 +67,7 @@ import {
   healHandoffNumber,
   linkContinuation,
   realHandoffNumberReaders,
+  reconcileCompactionIteration,
 } from '../src/thread/session-handoff';
 import {
   NO_MARKS,
@@ -77,6 +83,15 @@ import {
 } from '../src/thread/spawn';
 import {handedOffTabTitle} from '../src/thread/tab-title';
 import {workspaceToolPart} from '../src/thread/workspace-name';
+import {
+  appendTranscriptLine,
+  boundaryLine,
+  mainCompaction,
+  mainTranscriptPath,
+  plainTranscript,
+  subagentCompaction,
+  subagentTranscriptPath,
+} from './compaction-fixture';
 import {initRepo} from './git-fixtures';
 import {needBr, PINNED_BR} from './pinned-br';
 import {createSandbox} from './sandbox';
@@ -1446,5 +1461,357 @@ describe('chain names: a handed-off chain keeps one name', () => {
     });
     // The first bead's next prompt changes nothing.
     expect(healIn(A)).toEqual({kind: 'current'});
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-ej8ag.5 I3: each compaction counts into the number
+// ---------------------------------------------------------------------------
+
+/** The world's transcripts root (findTranscript looks only here). */
+function transcriptsRootOf(w: World): string {
+  return w.env.JUSTIN_THREADS_TRANSCRIPTS_ROOT ?? '';
+}
+
+/** A session's main transcript in the world's transcripts root. */
+function mainOf(w: World, session: string): string {
+  return mainTranscriptPath(transcriptsRootOf(w), session);
+}
+
+/** Compaction times, an hour apart, so every one is after the first line. */
+let compactionClock = Date.parse('2030-01-02T00:00:00.000Z');
+function nextCompactionAt(): Date {
+  compactionClock += 3_600_000;
+  return new Date(compactionClock);
+}
+
+describe('home-base-ej8ag.5 I3: the compaction reconcile', () => {
+  // home-base-ej8ag.5.2 I9: each compaction of the session itself, so its
+  // boundary is in the main transcript as well as a line in the starts file.
+  const compacted = (w: World, session: string, times: number): void => {
+    for (let i = 0; i < times; i += 1) {
+      mainCompaction(w.env, session, mainOf(w, session), nextCompactionAt());
+    }
+  };
+  const reconcile = (
+    w: World,
+    session: string,
+    extra: {
+      enabled?: boolean;
+      env?: Record<string, string | undefined>;
+      labels?: readonly string[];
+      transcriptPath?: string;
+      write?: (change: {add: string[]; remove: string[]}) => {
+        detail: string;
+        ok: boolean;
+      };
+    } = {},
+  ) =>
+    reconcileCompactionIteration({
+      beadId: beadOf(w, session),
+      db: w.db,
+      enabled: extra.enabled ?? true,
+      env: extra.env ?? w.env,
+      labels: extra.labels ?? labelsOf(w, session),
+      sessionId: session,
+      ...(extra.transcriptPath == null
+        ? {}
+        : {transcriptPath: extra.transcriptPath}),
+      ...(extra.write == null ? {} : {write: extra.write}),
+    });
+  const numberLabels = (labels: readonly string[]) =>
+    labels
+      .filter((l) => l.startsWith(NUMBER_LABEL) || l.startsWith('compactions:'))
+      .sort();
+
+  test('a first session goes from no number to 1, and a second run changes nothing', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    const first = reconcile(w, A);
+    expect(first).toMatchObject({count: 1, kind: 'bumped', number: 1});
+    expect(numberLabels(labelsOf(w, A))).toEqual([
+      'compactions:1',
+      `${NUMBER_LABEL}1`,
+    ]);
+    // Idempotent: the same file, the labels it wrote: nothing to do.
+    expect(reconcile(w, A)).toEqual({count: 1, kind: 'current'});
+    expect(numberLabels(labelsOf(w, A))).toEqual([
+      'compactions:1',
+      `${NUMBER_LABEL}1`,
+    ]);
+  });
+
+  test('a numbered session goes up by one, and the old number label goes in the same write', () => {
+    const w = world([A, B]);
+    link(w, A, B);
+    expect(numberLabels(labelsOf(w, B))).toEqual([`${NUMBER_LABEL}1`]);
+    compacted(w, B, 1);
+    expect(reconcile(w, B)).toMatchObject({kind: 'bumped', number: 2});
+    expect(numberLabels(labelsOf(w, B))).toEqual([
+      'compactions:1',
+      `${NUMBER_LABEL}2`,
+    ]);
+    // A second compaction: 2 -> 3, compactions 1 -> 2, one label of each.
+    compacted(w, B, 1);
+    expect(reconcile(w, B)).toMatchObject({
+      count: 2,
+      kind: 'bumped',
+      number: 3,
+    });
+    expect(numberLabels(labelsOf(w, B))).toEqual([
+      'compactions:2',
+      `${NUMBER_LABEL}3`,
+    ]);
+  });
+
+  test('a writer that read the bead before another wrote it writes the same labels, and leaves one of each', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    const stale = labelsOf(w, A);
+    expect(reconcile(w, A)).toMatchObject({kind: 'bumped', number: 1});
+    // The second writer still holds the labels from before the first write.
+    expect(reconcile(w, A, {labels: stale})).toMatchObject({
+      kind: 'bumped',
+      number: 1,
+    });
+    expect(numberLabels(labelsOf(w, A))).toEqual([
+      'compactions:1',
+      `${NUMBER_LABEL}1`,
+    ]);
+  });
+
+  test('no compaction counted (L equal to K, or no file) writes nothing', () => {
+    const w = world([A]);
+    const labels = labelsOf(w, A);
+    const before = readFileSync(w.brLog, 'utf8');
+    // No starts file at all.
+    expect(reconcile(w, A, {labels})).toEqual({count: 0, kind: 'current'});
+    // A file whose one line is already counted (K = L = 1).
+    compacted(w, A, 1);
+    expect(
+      reconcile(w, A, {
+        labels: [...labels, `${NUMBER_LABEL}1`, 'compactions:1'],
+      }),
+    ).toEqual({count: 1, kind: 'current'});
+    // Not one br call: no read and no write.
+    expect(readFileSync(w.brLog, 'utf8')).toBe(before);
+  });
+
+  test('an unknown own number writes nothing', () => {
+    const w = world([A]);
+    // Two number labels read as [#?]: the number cannot be established.
+    addLabels(w, A, [`${NUMBER_LABEL}4`, `${NUMBER_LABEL}5`]);
+    compacted(w, A, 1);
+    const outcome = reconcile(w, A);
+    expect(outcome.kind).toBe('unknown');
+    expect(numberLabels(labelsOf(w, A))).toEqual([
+      `${NUMBER_LABEL}4`,
+      `${NUMBER_LABEL}5`,
+    ]);
+  });
+
+  test('a failed write changes nothing, and the next run counts it', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    const failed = reconcile(w, A, {
+      write: () => ({detail: 'br exited 1', ok: false}),
+    });
+    expect(failed.kind).toBe('failed');
+    expect(numberLabels(labelsOf(w, A))).toEqual([]);
+    expect(reconcile(w, A)).toMatchObject({kind: 'bumped', number: 1});
+  });
+
+  test('a locked database changes nothing, and the next run counts it', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    const locked = reconcile(w, A, {
+      write: () => ({detail: 'database is locked', ok: false}),
+    });
+    expect(locked).toMatchObject({kind: 'failed'});
+    if (locked.kind !== 'failed') throw new Error('not failed');
+    expect(locked.detail).toContain('database is locked');
+    expect(numberLabels(labelsOf(w, A))).toEqual([]);
+    expect(reconcile(w, A)).toMatchObject({kind: 'bumped', number: 1});
+  });
+
+  test('a write to a database that cannot be opened fails without throwing', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    const outcome = reconcileCompactionIteration({
+      beadId: beadOf(w, A),
+      db: join(w.repo, 'no-such-dir', 'beads.db'),
+      enabled: true,
+      env: w.env,
+      labels: [`${NUMBER_LABEL}3`],
+      sessionId: A,
+    });
+    expect(outcome.kind).toBe('failed');
+  });
+
+  test('switch off, or a trial copy: nothing read, nothing written', () => {
+    const w = world([A]);
+    compacted(w, A, 1);
+    expect(reconcile(w, A, {enabled: false}).kind).toBe('off');
+    expect(
+      reconcile(w, A, {env: {...w.env, JUSTIN_SDK_COMPACT_TRIAL: 'x'}}).kind,
+    ).toBe('off');
+    expect(numberLabels(labelsOf(w, A))).toEqual([]);
+  });
+
+  describe('home-base-ej8ag.5.2 I9: only the main transcript counts', () => {
+    const AGENT = 'a3c06a90dc54021ff';
+    const subagentCompacted = (w: World, session: string): void => {
+      subagentCompaction(
+        w.env,
+        transcriptsRootOf(w),
+        session,
+        AGENT,
+        nextCompactionAt(),
+      );
+    };
+
+    test('I9: a starts line with no main boundary since writes nothing and names nothing (the 8da4d4e9 case)', () => {
+      const w = world([A, B]);
+      link(w, A, B);
+      // The parent's transcript holds no compaction; the subagent's file does.
+      plainTranscript(mainOf(w, B), new Date('2030-01-01T09:00:00.000Z'));
+      subagentCompacted(w, B);
+      const labels = labelsOf(w, B);
+      const before = readFileSync(w.brLog, 'utf8');
+      expect(reconcile(w, B, {labels})).toEqual({
+        count: 0,
+        kind: 'current',
+        unbacked: 1,
+      });
+      // Handed the subagent's own file as the transcript, it is no different.
+      expect(
+        reconcile(w, B, {
+          labels,
+          transcriptPath: subagentTranscriptPath(
+            transcriptsRootOf(w),
+            B,
+            AGENT,
+          ),
+        }),
+      ).toEqual({count: 0, kind: 'current', unbacked: 1});
+      // No br write (and no read): the number and the name stay as they were.
+      expect(readFileSync(w.brLog, 'utf8')).toBe(before);
+      expect(numberLabels(labelsOf(w, B))).toEqual([`${NUMBER_LABEL}1`]);
+    });
+
+    test('I9: one starts line and one main boundary after it: counted, number up by one', () => {
+      const w = world([A, B]);
+      link(w, A, B);
+      compacted(w, B, 1);
+      expect(reconcile(w, B, {transcriptPath: mainOf(w, B)})).toMatchObject({
+        count: 1,
+        kind: 'bumped',
+        number: 2,
+        unbacked: 0,
+      });
+      expect(numberLabels(labelsOf(w, B))).toEqual([
+        'compactions:1',
+        `${NUMBER_LABEL}2`,
+      ]);
+    });
+
+    for (const order of ['subagent first', 'main first'] as const) {
+      test(`I9: two starts lines and one main boundary (${order}): up by one; a later main compaction brings it to 2`, () => {
+        const w = world([A, B]);
+        link(w, A, B);
+        if (order === 'subagent first') {
+          subagentCompacted(w, B);
+          compacted(w, B, 1);
+        } else {
+          compacted(w, B, 1);
+          subagentCompacted(w, B);
+        }
+        expect(reconcile(w, B)).toMatchObject({
+          count: 1,
+          kind: 'bumped',
+          number: 2,
+          unbacked: 1,
+        });
+        expect(numberLabels(labelsOf(w, B))).toEqual([
+          'compactions:1',
+          `${NUMBER_LABEL}2`,
+        ]);
+        // Three lines, two main boundaries.
+        compacted(w, B, 1);
+        expect(reconcile(w, B)).toMatchObject({
+          count: 2,
+          kind: 'bumped',
+          number: 3,
+          unbacked: 1,
+        });
+        expect(numberLabels(labelsOf(w, B))).toEqual([
+          'compactions:2',
+          `${NUMBER_LABEL}3`,
+        ]);
+      });
+    }
+
+    test('I9: a boundary dated before the first starts line minus 60 s is not counted; one inside the 60 s is', () => {
+      const w = world([A, B]);
+      const first = nextCompactionAt();
+      // A: a compaction from before this feature, 61 s before the first line.
+      appendTranscriptLine(
+        mainOf(w, A),
+        boundaryLine(new Date(first.getTime() - BOUNDARY_LEEWAY_MS - 1000)),
+      );
+      appendCompactionStart(compactionStartsPath(w.env, A), first);
+      const labels = labelsOf(w, A);
+      const before = readFileSync(w.brLog, 'utf8');
+      expect(reconcile(w, A, {labels})).toEqual({
+        count: 0,
+        kind: 'current',
+        unbacked: 1,
+      });
+      expect(readFileSync(w.brLog, 'utf8')).toBe(before);
+      expect(numberLabels(labelsOf(w, A))).toEqual([]);
+      // B: stamped 59 s before the hook ran: it is this line's compaction.
+      appendTranscriptLine(
+        mainOf(w, B),
+        boundaryLine(new Date(first.getTime() - BOUNDARY_LEEWAY_MS + 1000)),
+      );
+      appendCompactionStart(compactionStartsPath(w.env, B), first);
+      expect(reconcile(w, B)).toMatchObject({
+        count: 1,
+        kind: 'bumped',
+        number: 1,
+      });
+    });
+
+    test('I9: a missing or unreadable main transcript is unknown, writes nothing, and the next run counts it', () => {
+      const w = world([A]);
+      const at = nextCompactionAt();
+      appendCompactionStart(
+        compactionStartsPath(w.env, A),
+        new Date(at.getTime() + 1000),
+      );
+      const labels = labelsOf(w, A);
+      const before = readFileSync(w.brLog, 'utf8');
+      const missing = reconcile(w, A, {labels});
+      expect(missing.kind).toBe('unknown');
+      expect(missing.kind === 'unknown' ? missing.detail : '').toContain(
+        "the session's main transcript could not be read",
+      );
+      // Unreadable: the file is there, its mode refuses the read.
+      appendTranscriptLine(mainOf(w, A), boundaryLine(at));
+      chmodSync(mainOf(w, A), 0o000);
+      try {
+        expect(reconcile(w, A, {labels}).kind).toBe('unknown');
+      } finally {
+        chmodSync(mainOf(w, A), 0o644);
+      }
+      expect(readFileSync(w.brLog, 'utf8')).toBe(before);
+      expect(numberLabels(labelsOf(w, A))).toEqual([]);
+      // Readable again: the next run counts it.
+      expect(reconcile(w, A)).toMatchObject({
+        count: 1,
+        kind: 'bumped',
+        number: 1,
+      });
+    });
   });
 });

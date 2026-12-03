@@ -5,7 +5,13 @@
  *
  *   <threadsStateDir>/status/<sessionId>.json
  *     {at, section, statusWord, openRequests, closedRequests, openP0,
- *      archived, done}
+ *      archived, done, iteration}
+ *
+ * `iteration` (home-base-ej8ag.6) is the session's number in its chain, the
+ * one its name shows (`[#25]`, `[Cecil III-25]`): a number from 1, 'unknown'
+ * when the session continues another and its number cannot be established
+ * (`[#?]`), or null for a first session. A file written before the field
+ * existed has no key and reads as null, so every file on disk stays readable.
  *
  * Written by the detached `thread capture --apply` child after every prompt
  * and every stop (session-status-file.ts builds it from the session model),
@@ -53,6 +59,12 @@ export interface ThreadStatusFile {
    * and the work landed. Never true for an archived session.
    */
   done: boolean;
+  /**
+   * The session's number in its chain (home-base-ej8ag.6 S1): a whole number
+   * from 1, 'unknown' (`[#?]` in its name), or null for a first session. From
+   * the session bead's labels, through `sessionMarksOf(labels).handoff`.
+   */
+  iteration: 'unknown' | number | null;
   /** Open P0 questions: the session is stopped on Justin. */
   openP0: number;
   /** Requests of this session that are still open. */
@@ -89,6 +101,22 @@ function errorText(error: unknown): string {
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * An `iteration` value as the shape allows it. An absent key is null (a file
+ * from before the field); any other value than these is unreadable (rule 7).
+ */
+function iterationOf(
+  record: Record<string, unknown>,
+): {ok: false} | {ok: true; value: 'unknown' | number | null} {
+  if (!('iteration' in record)) return {ok: true, value: null};
+  const value = record.iteration;
+  if (value === null || value === 'unknown') return {ok: true, value};
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
+    return {ok: true, value};
+  }
+  return {ok: false};
 }
 
 /** The file's text as the documented shape, or why it is not that shape. */
@@ -130,6 +158,13 @@ export function parseStatusFile(
   if (typeof section !== 'string' || typeof statusWord !== 'string') {
     return {error: '`section` and `statusWord` must be strings', ok: false};
   }
+  const iteration = iterationOf(record);
+  if (!iteration.ok) {
+    return {
+      error: '`iteration` must be a whole number from 1, "unknown" or null',
+      ok: false,
+    };
+  }
   return {
     ok: true,
     status: {
@@ -137,6 +172,7 @@ export function parseStatusFile(
       at,
       closedRequests,
       done,
+      iteration: iteration.value,
       openP0,
       openRequests,
       section,

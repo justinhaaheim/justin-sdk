@@ -461,6 +461,95 @@ export const BATCH_CHECK_ARGS = [
   '--batch-check=%(objectname) %(objecttype)',
 ];
 
+/** A session's short shas, each once, in the order its confirmation lines name them. */
+export function shortShasOf(
+  confirmations: readonly Pick<CommitConfirmation, 'shortSha'>[],
+): string[] {
+  return [...new Set(confirmations.map((entry) => entry.shortSha))];
+}
+
+/**
+ * Short shas come from a hex-only pattern; anything else is not batched (one
+ * name per line on cat-file's stdin, so a name must never hold a newline).
+ */
+export function batchableShortShas(shorts: readonly string[]): boolean {
+  return shorts.every((shortSha) => /^[0-9a-f]{4,64}$/.test(shortSha));
+}
+
+/** The name one short sha is asked for on `git cat-file --batch-check`'s stdin. */
+export function batchName(shortSha: string): string {
+  return `${shortSha}^{commit}`;
+}
+
+/** One `git commit` call's time window, in ms, slack included. */
+export interface CommitWindow {
+  command: string;
+  end: number;
+  /** Set by `attributeCommits` when a commit falls inside the window. */
+  matched: boolean;
+  start: number;
+}
+
+/**
+ * The windows of a session's `git commit` calls, or why the commits cannot be
+ * matched to them (a call no record dates, or a time that is not a time): an
+ * unknown, never zero windows (rule 7).
+ */
+export function commitWindows(
+  calls: readonly CommitCall[],
+): {ok: false; reason: string} | {ok: true; windows: CommitWindow[]} {
+  const undated = calls.filter((call) => call.startedAt == null);
+  if (undated.length > 0) {
+    return {
+      ok: false,
+      reason: `${undated.length} git commit call${undated.length === 1 ? '' : 's'} in the transcript carr${undated.length === 1 ? 'ies' : 'y'} no timestamp, so the commits cannot be matched to them`,
+    };
+  }
+  const windows = calls.flatMap((call): CommitWindow[] => {
+    const start = Date.parse(call.startedAt ?? '');
+    const end =
+      call.endedAt == null
+        ? start + OPEN_COMMIT_WINDOW_MS
+        : Date.parse(call.endedAt);
+    if (Number.isNaN(start) || Number.isNaN(end)) return [];
+    return [
+      {
+        command: call.command,
+        end: Math.max(start, end) + COMMIT_WINDOW_SLACK_MS,
+        matched: false,
+        start: start - COMMIT_WINDOW_SLACK_MS,
+      },
+    ];
+  });
+  if (windows.length !== calls.length) {
+    return {
+      ok: false,
+      reason:
+        'a git commit call in the transcript has a timestamp that is not a time',
+    };
+  }
+  return {ok: true, windows};
+}
+
+/** Where the windows' `git log` starts, in ms; null when there are no windows (no log runs). */
+export function earliestWindowStart(
+  windows: readonly Pick<CommitWindow, 'start'>[],
+): number | null {
+  return windows.length === 0
+    ? null
+    : Math.min(...windows.map((window) => window.start));
+}
+
+/** The `git log` whose commits the windows are matched against, from `earliest` (ms). */
+export function windowLogArgs(earliest: number): string[] {
+  return [
+    'log',
+    '--all',
+    `--since=${new Date(earliest).toISOString()}`,
+    '--format=%H %ct',
+  ];
+}
+
 /**
  * Every short sha resolved by ONE `git cat-file --batch-check`, in the shape
  * one `rev-parse --verify --quiet <sha>^{commit}` each would have given
@@ -481,11 +570,8 @@ export async function batchShortShaLookups(
   run: GitInputRunner,
 ): Promise<ShortShaLookup[] | null> {
   if (shorts.length === 0) return [];
-  // Short shas come from a hex-only pattern; anything else is not batched.
-  if (shorts.some((shortSha) => !/^[0-9a-f]{4,64}$/.test(shortSha))) {
-    return null;
-  }
-  const names = shorts.map((shortSha) => `${shortSha}^{commit}`);
+  if (!batchableShortShas(shorts)) return null;
+  const names = shorts.map(batchName);
   const batch = await run(BATCH_CHECK_ARGS, `${names.join('\n')}\n`);
   if (batch.kind !== 'ok') return null;
   const lines = batch.stdout.split('\n');
@@ -534,9 +620,7 @@ export async function attributeCommits(
 > {
   const shas: string[] = [];
   const unresolved: string[] = [];
-  const shorts = [
-    ...new Set(evidence.confirmations.map((entry) => entry.shortSha)),
-  ];
+  const shorts = shortShasOf(evidence.confirmations);
   // F7: every look-up runs at once; their answers are judged in order below,
   // so the first failure in transcript order still decides, as before.
   const batched =
@@ -562,44 +646,12 @@ export async function attributeCommits(
     }
   }
 
-  const undated = evidence.calls.filter((call) => call.startedAt == null);
-  if (undated.length > 0) {
-    return {
-      ok: false,
-      reason: `${undated.length} git commit call${undated.length === 1 ? '' : 's'} in the transcript carr${undated.length === 1 ? 'ies' : 'y'} no timestamp, so the commits cannot be matched to them`,
-    };
-  }
-  const windows = evidence.calls.flatMap((call) => {
-    const start = Date.parse(call.startedAt ?? '');
-    const end =
-      call.endedAt == null
-        ? start + OPEN_COMMIT_WINDOW_MS
-        : Date.parse(call.endedAt);
-    if (Number.isNaN(start) || Number.isNaN(end)) return [];
-    return [
-      {
-        command: call.command,
-        end: Math.max(start, end) + COMMIT_WINDOW_SLACK_MS,
-        matched: false,
-        start: start - COMMIT_WINDOW_SLACK_MS,
-      },
-    ];
-  });
-  if (windows.length !== evidence.calls.length) {
-    return {
-      ok: false,
-      reason:
-        'a git commit call in the transcript has a timestamp that is not a time',
-    };
-  }
-  if (windows.length > 0) {
-    const earliest = Math.min(...windows.map((window) => window.start));
-    const args = [
-      'log',
-      '--all',
-      `--since=${new Date(earliest).toISOString()}`,
-      '--format=%H %ct',
-    ];
+  const windowed = commitWindows(evidence.calls);
+  if (!windowed.ok) return windowed;
+  const {windows} = windowed;
+  const earliest = earliestWindowStart(windows);
+  if (earliest != null) {
+    const args = windowLogArgs(earliest);
     const run = await git(args);
     if (run.kind !== 'ok') {
       return {ok: false, reason: describeGitFailure(args, run)};

@@ -1068,6 +1068,29 @@ describe('home-base-dfilh.8: the saved block says what became of the tab', () =>
     );
   });
 
+  test('home-base-dfilh.13: the first save failing (exit 1): the printed block says no new session started, and nothing says it is opening', async () => {
+    const w = world(ON);
+    // A FILE where the handoffs folder belongs: the save must fail.
+    mkdirSync(w.stateDir, {recursive: true});
+    writeFileSync(handoffsDir(w), 'not a folder\n');
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(fakeCmux(), gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(1);
+    const text = result.lines.join('\n');
+    expect(text).toContain(
+      '- **Status:** ⚠️ Handed off, but no new session started: the block file could not be saved. Start the next session from this block.',
+    );
+    expect(text).not.toContain(OPENING);
+    expect(text).toContain(
+      `⚠️ The handoff block could NOT be saved to ${blockPathOf(w)}: `,
+    );
+    // Still a file, not a folder: nothing was saved on a second try.
+    expect(readFileSync(handoffsDir(w), 'utf8')).toBe('not a folder\n');
+    expect(bead(w).labels).toContain('handed-off');
+  });
+
   test('exit 0: the saved Status line still says the next session is opening', async () => {
     const w = world(ON);
     const result = await threadHandoffCommand(

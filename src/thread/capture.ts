@@ -81,9 +81,16 @@ import {readCaptureLockHolder} from './capture-lock';
 // Its registry module is already in the hook's graph, through session-handoff.
 import {chainNameBirth} from './chain-name-birth';
 import {commitThreadsRepo} from './commit';
+import {
+  compactionStartsPath,
+  countedCompactions,
+  newestStartIsRecent,
+  readCompactionStarts,
+} from './compaction-count';
 import {resolveThreadConfig} from './config';
 // Already in the hook's import graph through ./archive, so static costs nothing.
 import {findTranscript} from './facts';
+import {handoffNumberOf} from './handoff-number';
 import {
   appendMessageLine,
   capturedAssistantText,
@@ -95,6 +102,7 @@ import {
 import {probeErrorMessage} from './paths';
 import {ownerOf, sessionPrivacy} from './privacy';
 import {
+  AUTO_TITLE_LABEL,
   cmuxLabelRefresh,
   ensureSessionBead,
   type SessionBeadOutcome,
@@ -102,11 +110,16 @@ import {
 // Already in the hook's import graph through ./workspace-name-session.
 import {
   type ChainNameHeal,
+  type CompactionIterationReconcile,
+  effectiveCompactions,
   type HandoffNumberHeal,
   healChainName,
   healHandoffNumber,
+  realHandoffNumberReaders,
+  reconcileCompactionIteration,
 } from './session-handoff';
 import {sessionContextLine} from './session-line';
+import {sessionMarksOf, sessionName} from './session-name';
 import {
   type StatusFileOutcome,
   writeStatusForSession,
@@ -394,6 +407,127 @@ function computeContextLine(
 }
 
 /**
+ * home-base-ej8ag.5 I6: the Claude Code session name for the first prompt
+ * after a compaction, or null. Reads one missing file in a session that never
+ * compacted. When session-start recorded more compactions (L) than this has
+ * seen (`<sid>.titled.json` `count`), it reads the main transcript once for
+ * E, the compactions that count (home-base-ej8ag.5.2 I9: effectiveCompactions,
+ * as the reconcile does). When E is above what it has named (`counted`), it
+ * reads the bead and names the session sessionName(repoTag, title, marks) with
+ * the number the reconcile will write, own + E − K, without waiting for that
+ * write. A subagent's compaction raises L, never E: no lookup and no name.
+ *
+ * Every path that read the transcript records L as seen, so an ordinary
+ * prompt reads nothing more than the two small files, with one exception:
+ * while a line no main boundary backs is under 60 s old, it is not recorded,
+ * because live run 20261203T081026Z showed the transcript still lacking the
+ * boundary about 60 ms before the continue prompt's hook ran (whether this
+ * hook then saw it was not measured: the live run to settle it was refused by
+ * the permission system on 2026-12-03). A session still on its
+ * first message as title (auto-title) is not renamed, as the name syncs do
+ * not rename it. Not found, an unreadable count, an unknown number or a main
+ * transcript that cannot be read: no name, and the compaction is still
+ * recorded as seen, so a compaction costs at most one lookup
+ * (home-base-ej8ag.5.1 F1). Never throws.
+ */
+export function compactionSessionTitle(input: {
+  /** Tests count the transcript reads; default effectiveCompactions. */
+  countCompactions?: typeof effectiveCompactions;
+  cwd: string;
+  env: EnvLike;
+  lookup?: SessionLookupFn;
+  /** Tests set the clock; default now. */
+  now?: Date;
+  sessionId: string;
+  /** The hook payload's transcript_path, when it carried one (I9). */
+  transcriptPath?: null | string;
+}): null | string {
+  try {
+    const {env, sessionId} = input;
+    const starts = readCompactionStarts(compactionStartsPath(env, sessionId));
+    if (starts.kind !== 'read' || starts.count === 0) return null;
+    const titledPath = `${compactionStartsPath(env, sessionId).replace(/\.starts\.jsonl$/u, '')}.titled.json`;
+    // `count`: the starts lines already seen. `counted`: the compactions that
+    // count (E) the name already shows; absent in a record from before I9.
+    let titled = {count: 0, counted: 0};
+    try {
+      const parsed = JSON.parse(readFileSync(titledPath, 'utf8')) as {
+        count?: unknown;
+        counted?: unknown;
+      };
+      titled = {
+        count: typeof parsed.count === 'number' ? parsed.count : 0,
+        counted: typeof parsed.counted === 'number' ? parsed.counted : 0,
+      };
+    } catch {
+      titled = {count: 0, counted: 0};
+    }
+    if (starts.count <= titled.count) return null;
+    const markTitled = (counted: number): void => {
+      writeFileSync(
+        titledPath,
+        `${JSON.stringify({count: starts.count, counted})}\n`,
+      );
+    };
+    const effective = (input.countCompactions ?? effectiveCompactions)({
+      env,
+      sessionId,
+      starts,
+      transcriptPath: input.transcriptPath ?? null,
+    });
+    if (effective.kind !== 'read' || effective.count <= titled.counted) {
+      // A boundary can reach the file after this prompt's hook has read it
+      // (UNBACKED_RETRY_MS). While the newest line is unbacked and recent,
+      // record nothing, so the next prompt reads again; after that, a
+      // subagent's line is recorded as seen and costs no more reads.
+      if (
+        effective.kind === 'read' &&
+        effective.unbacked > 0 &&
+        newestStartIsRecent(starts.lastAt, input.now ?? new Date())
+      ) {
+        return null;
+      }
+      markTitled(titled.counted);
+      return null;
+    }
+    const namedNothing = (): null => {
+      markTitled(effective.count);
+      return null;
+    };
+    const lookup = (input.lookup ?? lookupWorkspaceSession)({
+      cwd: input.cwd,
+      env,
+      session: sessionId,
+    });
+    if (lookup.kind !== 'found') return namedNothing();
+    const {labels} = lookup.session;
+    if (labels.includes(AUTO_TITLE_LABEL)) return namedNothing();
+    const counted = countedCompactions(labels);
+    if (counted.kind !== 'read') return namedNothing();
+    const own = handoffNumberOf(
+      {id: lookup.session.beadId, labels},
+      realHandoffNumberReaders({
+        env,
+        fallbackDbs: lookup.db == null ? [] : [lookup.db],
+      }),
+    );
+    if (own.kind === 'unknown') return namedNothing();
+    const number = own.number + Math.max(0, effective.count - counted.count);
+    const marks = sessionMarksOf(labels, {
+      chainNames: lookup.session.chainNames === true,
+    });
+    const name = sessionName(lookup.session.repoTag, lookup.session.title, {
+      ...marks,
+      handoff: number === 0 ? null : number,
+    });
+    markTitled(effective.count);
+    return name;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The hook. SYNCHRONOUS, ALWAYS RETURNS exit 0, never throws.
  *
  * STDOUT: nothing — EXCEPT, with `componentConfig.thread.sessionBeads` on, ONE
@@ -421,6 +555,7 @@ export function runThreadCaptureHook(
   let spawned: SpawnOutcome | null = null;
   let contextLine: string | null = null;
   let contextLineMs: number | null = null;
+  let sessionTitle: null | string = null;
   // P3 (home-base-vzwbj.4.9): the line is printed AT MOST ONCE. If anything in
   // finish() throws after the emit (the --explain writes, say), the catch below
   // calls finish() again — and a second JSON document on stdout would reach
@@ -428,9 +563,13 @@ export function runThreadCaptureHook(
   let emitted = false;
 
   const finish = (decision: CaptureDecision): CaptureHookResult => {
-    if (contextLine != null && !emitted) {
+    if ((contextLine != null || sessionTitle != null) && !emitted) {
       emitted = true;
-      emitHookOutput({event: 'UserPromptSubmit', forClaude: contextLine});
+      emitHookOutput({
+        event: 'UserPromptSubmit',
+        forClaude: contextLine ?? '',
+        sessionTitle,
+      });
     }
     const elapsedMs = Math.round((performance.now() - started) * 10) / 10;
     if (explain) {
@@ -501,6 +640,18 @@ export function runThreadCaptureHook(
       const lineStarted = performance.now();
       contextLine = computeContextLine(decision, env);
       contextLineMs = Math.round((performance.now() - lineStarted) * 10) / 10;
+      // home-base-ej8ag.5 I6: the first prompt after a compaction renames
+      // the session (measured: a SessionStart hook's sessionTitle is not
+      // honoured, a UserPromptSubmit hook's is, the mod's prompt included).
+      if (config.handoff.compact) {
+        sessionTitle = compactionSessionTitle({
+          cwd: decision.cwd ?? process.cwd(),
+          env,
+          now,
+          sessionId: decision.sessionId,
+          transcriptPath: decision.transcriptPath,
+        });
+      }
     }
 
     append = appendMessageLine(
@@ -858,6 +1009,17 @@ export interface ApplyOptions {
   chainNames?: boolean;
   /** The cmux runner for workspace naming; tests inject a fake. */
   cmux?: CmuxRunner;
+  /**
+   * componentConfig.thread.handoff.compact (home-base-ej8ag.5 I1): count each
+   * compaction into the session's number. `runThreadCaptureApply` resolves it
+   * when absent; absent here means off.
+   */
+  compactIteration?: boolean;
+  /** The compaction reconcile's br write (tests inject a failing one). */
+  compactIterationWrite?: (change: {add: string[]; remove: string[]}) => {
+    detail: string;
+    ok: boolean;
+  };
   /** The spawning hook's context-line ms (`--line-ms`), recorded as-is. */
   contextLineMs?: number | null;
   cwd?: string | null;
@@ -1091,6 +1253,11 @@ export type CaptureApplyOutcome =
       cmuxLabels?: CmuxLabelsOutcome | null;
       commit: CommitOutcome | null;
       /**
+       * What counting compactions into the number did (home-base-ej8ag.5 I4);
+       * absent when it did not run.
+       */
+      compactionIteration?: CompactionIterationReconcile;
+      /**
        * What the handoff number's self-heal did (home-base-6n7my.2 D5); absent
        * when the workspace sync did not run.
        */
@@ -1247,6 +1414,53 @@ async function pickupForCapture(
 }
 
 /**
+ * home-base-ej8ag.5 I4 where nameWorkspaces is off: the lookup the name syncs
+ * would have made, made only when session-start counted a compaction, so a
+ * session that never compacted pays one missing-file read. Never throws.
+ */
+function reconcileWithoutNames(
+  options: ApplyOptions,
+  env: EnvLike,
+): CompactionIterationReconcile {
+  try {
+    const starts = readCompactionStarts(
+      compactionStartsPath(env, options.sessionId),
+    );
+    if (starts.kind === 'read' && starts.count === 0) {
+      return {count: 0, kind: 'current'};
+    }
+    const lookup = (options.lookupSession ?? lookupWorkspaceSession)({
+      cwd: options.cwd ?? process.cwd(),
+      env,
+      session: options.sessionId,
+    });
+    if (lookup.kind !== 'found') {
+      return {
+        detail: `the session bead could not be read: ${lookup.reason}`,
+        kind: 'failed',
+      };
+    }
+    return reconcileCompactionIteration({
+      beadId: lookup.session.beadId,
+      db: lookup.db ?? null,
+      enabled: true,
+      env,
+      labels: lookup.session.labels,
+      sessionId: options.sessionId,
+      transcriptPath: options.transcriptPath ?? null,
+      ...(options.handoffNumberReaders != null
+        ? {readers: options.handoffNumberReaders}
+        : {}),
+      ...(options.compactIterationWrite != null
+        ? {write: options.compactIterationWrite}
+        : {}),
+    });
+  } catch (error) {
+    return {detail: `threw: ${probeErrorMessage(error)}`, kind: 'failed'};
+  }
+}
+
+/**
  * The child's whole job: take the lock, apply until no newer message is
  * waiting, release, commit once (K10 c, d).
  *
@@ -1286,6 +1500,7 @@ export async function applyCapture(
   let workspaceDescription: null | WorkspaceDescriptionOutcome = null;
   let cmuxLabels: CmuxLabelsOutcome | null = null;
   let handoffNumber: HandoffNumberHeal | null = null;
+  let compactionIteration: CompactionIterationReconcile | null = null;
   let chainName: ChainNameHeal | null = null;
   try {
     // Under the lock, before the first pass: the pass then applies the seeded
@@ -1360,6 +1575,35 @@ export async function applyCapture(
               session: {...lookup.session, labels: handoffNumber.labels},
             };
           }
+          // home-base-ej8ag.5 I4: after the heal, before the syncs, so the
+          // tab and workspace show the counted compaction on this very run.
+          // It never throws; a failure is retried by the next run.
+          if (options.compactIteration === true) {
+            compactionIteration = reconcileCompactionIteration({
+              beadId: lookup.session.beadId,
+              db: lookup.db ?? null,
+              enabled: true,
+              env,
+              labels: lookup.session.labels,
+              sessionId: options.sessionId,
+              transcriptPath: options.transcriptPath ?? null,
+              ...(options.handoffNumberReaders != null
+                ? {readers: options.handoffNumberReaders}
+                : {}),
+              ...(options.compactIterationWrite != null
+                ? {write: options.compactIterationWrite}
+                : {}),
+            });
+            if (compactionIteration.kind === 'bumped') {
+              lookup = {
+                ...lookup,
+                session: {
+                  ...lookup.session,
+                  labels: compactionIteration.labels,
+                },
+              };
+            }
+          }
           // home-base-l2ejg.11: after the number, before the syncs, so the
           // names show the chain's name on this very prompt. It never throws,
           // and a failure leaves the session unnamed, in the run record.
@@ -1430,6 +1674,14 @@ export async function applyCapture(
             workspaceId: null,
           };
         }
+      } else if (
+        options.compactIteration === true &&
+        (sessionBead.kind === 'created' || sessionBead.kind === 'exists')
+      ) {
+        // home-base-ej8ag.5 I1: the number counts compactions whatever the
+        // naming knob says; with no names to sync it needs its own lookup,
+        // made only when session-start counted a compaction.
+        compactionIteration = reconcileWithoutNames(options, env);
       }
     }
     for (;;) {
@@ -1502,6 +1754,7 @@ export async function applyCapture(
     ...(workspaceDescription == null ? {} : {workspaceDescription}),
     ...(cmuxLabels == null ? {} : {cmuxLabels}),
     ...(handoffNumber == null ? {} : {handoffNumber}),
+    ...(compactionIteration == null ? {} : {compactionIteration}),
     ...(chainName == null || chainName.kind === 'off' ? {} : {chainName}),
     ...(pickup == null ? {} : {pickup}),
   };
@@ -1593,6 +1846,28 @@ export function captureRunRecord(
       kind: outcome.handoffNumber.kind,
     };
   }
+  // home-base-ej8ag.5: a counted compaction, or why one was not counted.
+  if (
+    outcome.compactionIteration != null &&
+    outcome.compactionIteration.kind !== 'current'
+  ) {
+    const it = outcome.compactionIteration;
+    record.compactionIteration =
+      it.kind === 'off'
+        ? {detail: it.reason, kind: it.kind}
+        : {detail: it.detail, kind: it.kind};
+  }
+  // home-base-ej8ag.5.2 I9: a recorded compaction the main transcript does
+  // not show (a subagent's), so a future one can be traced.
+  if (
+    outcome.compactionIteration?.kind === 'current' &&
+    (outcome.compactionIteration.unbacked ?? 0) > 0
+  ) {
+    record.compactionIteration = {
+      detail: `${outcome.compactionIteration.unbacked ?? 0} recorded compaction(s) are not in the main transcript, so they do not count`,
+      kind: 'current',
+    };
+  }
   // home-base-l2ejg.11: the same, so a chain that stays unnamed can be traced.
   if (
     outcome.chainName != null &&
@@ -1668,10 +1943,16 @@ export async function runThreadCaptureApply(
       options.chainNames ??
       (nameWorkspaces &&
         resolveThreadConfig({cwd: cwd ?? undefined, env}).chainNames);
+    // home-base-ej8ag.5 I1: the compaction switch, any role.
+    const compactIteration =
+      options.compactIteration ??
+      (sessionBeads &&
+        resolveThreadConfig({cwd: cwd ?? undefined, env}).handoff.compact);
     outcome = await applyCapture({
       ...options,
       autoPickup,
       chainNames,
+      compactIteration,
       cwd,
       nameWorkspaces,
       sessionBeads,

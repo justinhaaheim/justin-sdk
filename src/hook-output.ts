@@ -76,11 +76,22 @@ export interface HookMessage {
    * the mirror then says the rest went to Claude unseen.
    */
   fullTextCommand?: string | null;
+  /**
+   * Rename the running Claude Code session (`hookSpecificOutput.sessionTitle`,
+   * home-base-ej8ag.5 I6). Absent, null or blank: no rename. Claude Code reads
+   * it on UserPromptSubmit (JOURNAL 2026-11-06) and, per the mods type
+   * declarations, SessionStart.
+   */
+  sessionTitle?: null | string;
 }
 
 /** The JSON object a hook prints. Fields absent when they would be empty. */
 export interface HookOutputJson {
-  hookSpecificOutput?: {additionalContext: string; hookEventName: string};
+  hookSpecificOutput?: {
+    additionalContext?: string;
+    hookEventName: string;
+    sessionTitle?: string;
+  };
   systemMessage?: string;
 }
 
@@ -152,13 +163,18 @@ export function hookOutputJson(message: HookMessage): HookOutputJson | null {
         ? forJustin
         : mirror;
 
-  if (forClaude === '' && systemMessage === '') return null;
+  const sessionTitle = message.sessionTitle?.trim() ?? '';
+
+  if (forClaude === '' && systemMessage === '' && sessionTitle === '') {
+    return null;
+  }
   return {
-    ...(forClaude !== ''
+    ...(forClaude !== '' || sessionTitle !== ''
       ? {
           hookSpecificOutput: {
-            additionalContext: forClaude,
+            ...(forClaude !== '' ? {additionalContext: forClaude} : {}),
             hookEventName: message.event,
+            ...(sessionTitle !== '' ? {sessionTitle} : {}),
           },
         }
       : {}),
@@ -312,6 +328,7 @@ export function mergeHandlerOutputs(
 ): MergedHookOutput {
   const messages: string[] = [];
   const contexts: string[] = [];
+  let sessionTitle: null | string = null;
   const blockReasons: string[] = [];
   const stopReasons: string[] = [];
   const failures: string[] = [];
@@ -373,7 +390,7 @@ export function mergeHandlerOutputs(
       messages.push(json.systemMessage);
     }
     const specific = json.hookSpecificOutput as
-      | {additionalContext?: unknown}
+      | {additionalContext?: unknown; sessionTitle?: unknown}
       | undefined;
     if (
       specific != null &&
@@ -381,6 +398,14 @@ export function mergeHandlerOutputs(
       specific.additionalContext !== ''
     ) {
       contexts.push(specific.additionalContext);
+    }
+    // home-base-ej8ag.5 I6: a session name passes through; the last wins.
+    if (
+      specific != null &&
+      typeof specific.sessionTitle === 'string' &&
+      specific.sessionTitle.trim() !== ''
+    ) {
+      sessionTitle = specific.sessionTitle;
     }
     if (json.decision === 'block') {
       blockReasons.push(
@@ -411,10 +436,13 @@ export function mergeHandlerOutputs(
     output.decision = 'block';
     output.reason = blockReasons.join('\n\n');
   }
-  if (contexts.length > 0) {
+  if (contexts.length > 0 || sessionTitle != null) {
     output.hookSpecificOutput = {
-      additionalContext: contexts.join('\n\n'),
+      ...(contexts.length > 0
+        ? {additionalContext: contexts.join('\n\n')}
+        : {}),
       hookEventName: event,
+      ...(sessionTitle != null ? {sessionTitle} : {}),
     };
   }
   if (systemMessage !== '') output.systemMessage = systemMessage;

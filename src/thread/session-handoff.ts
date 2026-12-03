@@ -56,7 +56,19 @@ import {
   registryChainNamer,
 } from './chain-names';
 import {backLinkOf, successorsOf} from './chain-step';
+import {
+  COMPACT_TRIAL_ENV_NAME,
+  compactionStartsPath,
+  countedCompactions,
+  effectiveCompactionCount,
+  iterationLabelChange,
+  labelsAfterChange,
+  mainCompactionsSince,
+  readCompactBoundaries,
+  readCompactionStarts,
+} from './compaction-count';
 import {HANDOFF_DEFAULTS} from './defaults';
+import {findTranscript} from './facts';
 import {handoffDeferralMessage} from './handoff-gate';
 import {walkedSessionMarks} from './handoff-marks';
 import {
@@ -369,6 +381,262 @@ export function healHandoffNumber(input: {
       kind: 'stamped',
       labels: [...labels, label],
       number: number.number,
+    };
+  } catch (error) {
+    return {detail: `threw: ${String(error)}`, kind: 'failed'};
+  }
+}
+
+export type CompactionIterationReconcile =
+  /** The compaction switch is off, or this is a trial copy: nothing read. */
+  | {kind: 'off'; reason: string}
+  /**
+   * Every compaction of this session is already in the number. `count` is K.
+   * `unbacked` (I9): the starts lines no main-transcript compaction backs,
+   * present when the transcript was read; absent when it was not read because
+   * the bead already counts every starts line (L ≤ K).
+   */
+  | {count: number; kind: 'current'; unbacked?: number}
+  /** The number or the count cannot be established: nothing was written. */
+  | {detail: string; kind: 'unknown'}
+  /** A read or the br write failed: nothing changed, the next run retries. */
+  | {detail: string; kind: 'failed'}
+  /**
+   * `labels` are the bead's as they are now, for the name syncs that follow.
+   * `count` is the main compactions now counted (E); `unbacked` as above.
+   */
+  | {
+      count: number;
+      detail: string;
+      kind: 'bumped';
+      labels: string[];
+      number: number;
+      unbacked: number;
+    };
+
+/** I9: E, the compactions that count, or why it cannot be established. */
+export type EffectiveCompactions =
+  | {count: number; kind: 'read'; path: null | string; unbacked: number}
+  | {kind: 'unknown'; reason: string};
+
+/**
+ * Whether a hook payload's transcript path can be this session's MAIN
+ * transcript: named `<session id>.jsonl` and not under `subagents/` (a
+ * subagent's file is `<sid>/subagents/agent-<id>.jsonl`, and the `sessionId`
+ * inside it is the parent's, so only the path tells them apart).
+ */
+function mainTranscriptCandidate(
+  path: null | string | undefined,
+  sessionId: string,
+): null | string {
+  if (path == null || path === '') return null;
+  if (path.includes('/subagents/')) return null;
+  return path.endsWith(`/${sessionId}.jsonl`) ? path : null;
+}
+
+/**
+ * home-base-ej8ag.5.2 I9: a compaction counts only when the session's own MAIN
+ * transcript shows it. E = min(L, C): L is the starts file's line count, C
+ * the main transcript's `compact_boundary` records at or after the first
+ * starts line's `at` minus 60 seconds (mainCompactionsSince). A subagent's
+ * boundary is in its own file, never in the main one, so it never counts.
+ *
+ * The transcript: the hook payload's path when it can be the main one, else
+ * the by-session-id search (facts.ts findTranscript, which looks only at
+ * `<projects>/<dir>/<sid>.jsonl`). A transcript that cannot be found or read
+ * is unknown, never C = 0 (rule 7). L = 0 reads nothing.
+ */
+export function effectiveCompactions(input: {
+  env: EnvLike;
+  sessionId: string;
+  starts: {count: number; firstAt: null | string};
+  transcriptPath?: null | string;
+}): EffectiveCompactions {
+  const {env, sessionId, starts} = input;
+  const firstAt = starts.firstAt;
+  if (starts.count === 0 || firstAt == null) {
+    return {count: 0, kind: 'read', path: null, unbacked: 0};
+  }
+  const tried: string[] = [];
+  // Null when the file could not be read, so the next candidate is tried.
+  const countIn = (path: string): EffectiveCompactions | null => {
+    const read = readCompactBoundaries(path);
+    if (read.kind === 'unreadable') {
+      tried.push(read.reason);
+      return null;
+    }
+    const main = mainCompactionsSince(read.boundaries, firstAt);
+    if (main.kind === 'unreadable') {
+      return {kind: 'unknown', reason: `${path}: ${main.reason}`};
+    }
+    return {
+      ...effectiveCompactionCount({main: main.count, starts: starts.count}),
+      kind: 'read',
+      path,
+    };
+  };
+  // The payload's path first: a transcript moves when its session enters a
+  // worktree, and the payload follows it.
+  const fromPayload = mainTranscriptCandidate(input.transcriptPath, sessionId);
+  if (fromPayload != null) {
+    const counted = countIn(fromPayload);
+    if (counted != null) return counted;
+  }
+  const found = findTranscript(sessionId, env);
+  if (found.status === 'found') {
+    if (found.path !== fromPayload) {
+      const counted = countIn(found.path);
+      if (counted != null) return counted;
+    }
+  } else {
+    tried.push(
+      found.status === 'failed'
+        ? `the transcript search failed: ${found.error}`
+        : `no ${sessionId}.jsonl under ${found.searched}`,
+    );
+  }
+  return {
+    kind: 'unknown',
+    reason: `the session's main transcript could not be read: ${tried.join('; ')}`,
+  };
+}
+
+/**
+ * home-base-ej8ag.5 I3, home-base-ej8ag.5.2 I9: one idempotent reconcile of
+ * the compactions that count (E, effectiveCompactions: session-start's starts
+ * lines that the main transcript backs) against the ones the bead's number
+ * already counts (K, its `compactions:` label). When E > K and the bead's own
+ * number is known (handoffNumberOf; a first session is 0), ONE br write moves
+ * `handoff-number:` to own + E − K and `compactions:` to E, and takes the old
+ * labels off in the same write (iterationLabelChange). Unknown number, or a
+ * main transcript that cannot be found or read: nothing is written, the name
+ * keeps showing what it showed, and the next run retries.
+ *
+ * Never throws: the capture child (I4) calls this before its name syncs, and
+ * a failure here must never stop a capture. `thread compact --done` calls it
+ * too; both writers write the same absolute labels.
+ */
+export function reconcileCompactionIteration(input: {
+  beadId: string;
+  /** Null when the caller does not know which DB holds the bead. */
+  db: null | string;
+  /** componentConfig.thread.handoff.compact, as the caller resolved it (I1). */
+  enabled: boolean;
+  env: EnvLike;
+  labels: readonly string[];
+  readers?: ChainReaders;
+  sessionId: string;
+  /**
+   * The hook payload's transcript, or the one the caller found (I9). Used
+   * when it can be the main one; else the by-session-id search runs.
+   */
+  transcriptPath?: null | string;
+  /** Tests inject a failing or locked write; default brUpdate. */
+  write?: (change: {add: string[]; remove: string[]}) => {
+    detail: string;
+    ok: boolean;
+  };
+}): CompactionIterationReconcile {
+  const {beadId, db, env, labels, sessionId} = input;
+  try {
+    if (!input.enabled) {
+      return {
+        kind: 'off',
+        reason: 'componentConfig.thread.handoff.compact is off',
+      };
+    }
+    const trial = env[COMPACT_TRIAL_ENV_NAME];
+    if (trial != null && trial.trim() !== '') {
+      return {
+        kind: 'off',
+        reason: `a compaction trial copy (${COMPACT_TRIAL_ENV_NAME} is set) never counts`,
+      };
+    }
+    const starts = readCompactionStarts(compactionStartsPath(env, sessionId));
+    if (starts.kind === 'unreadable') {
+      return {detail: starts.reason, kind: 'failed'};
+    }
+    const counted = countedCompactions(labels);
+    if (counted.kind === 'unreadable') {
+      return {detail: counted.reason, kind: 'unknown'};
+    }
+    // E ≤ L, so L ≤ K needs no transcript read.
+    if (starts.count <= counted.count) {
+      return {count: counted.count, kind: 'current'};
+    }
+    // I9: only the starts lines the main transcript backs count.
+    const effective = effectiveCompactions({
+      env,
+      sessionId,
+      starts,
+      transcriptPath: input.transcriptPath ?? null,
+    });
+    if (effective.kind === 'unknown') {
+      return {
+        detail: `${starts.count - counted.count} recorded compaction(s) not counted, and the next run tries again: ${effective.reason}`,
+        kind: 'unknown',
+      };
+    }
+    if (effective.count <= counted.count) {
+      return {
+        count: counted.count,
+        kind: 'current',
+        unbacked: effective.unbacked,
+      };
+    }
+    if (db == null) {
+      return {
+        detail: 'the beads DB of the session bead is not known',
+        kind: 'failed',
+      };
+    }
+    const own = handoffNumberOf(
+      {id: beadId, labels},
+      input.readers ?? realHandoffNumberReaders({env, fallbackDbs: [db]}),
+    );
+    if (own.kind === 'unknown') {
+      return {
+        detail: `${effective.count - counted.count} compaction(s) not counted: the session's own number is unknown: ${own.reason}`,
+        kind: 'unknown',
+      };
+    }
+    const change = iterationLabelChange({
+      counted: counted.count,
+      own: own.number,
+      starts: effective.count,
+    });
+    if (change == null) {
+      return {
+        count: counted.count,
+        kind: 'current',
+        unbacked: effective.unbacked,
+      };
+    }
+    const written =
+      input.write != null
+        ? input.write({add: change.add, remove: change.remove})
+        : (() => {
+            const result = brUpdate({db, env}, beadId, {
+              addLabels: change.add,
+              removeLabels: change.remove,
+            });
+            return result.kind === 'failed'
+              ? {detail: describeBrFailed(result), ok: false}
+              : {detail: '', ok: true};
+          })();
+    if (!written.ok) {
+      return {
+        detail: `br update failed, so the next run tries again: ${written.detail}`,
+        kind: 'failed',
+      };
+    }
+    return {
+      count: effective.count,
+      detail: `${beadId} labelled ${change.add.join(', ')}${change.remove.length > 0 ? ` (removed ${change.remove.join(', ')})` : ''}`,
+      kind: 'bumped',
+      labels: labelsAfterChange(labels, change),
+      number: change.number,
+      unbacked: effective.unbacked,
     };
   } catch (error) {
     return {detail: `threw: ${String(error)}`, kind: 'failed'};

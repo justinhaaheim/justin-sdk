@@ -182,6 +182,8 @@ import {
   loadSession,
   measured,
   newestLogAt,
+  settleSharedCommits,
+  sharedCommitGitOn,
 } from './session-model';
 import {sessionDisplayName} from './session-name';
 import {sessionPickupState} from './session-pickup';
@@ -1002,9 +1004,12 @@ async function readInboxOnce(input: {
   // at a time, sharing one cache for this run only (each checkout's git facts
   // and each beads export, read once). The rows are then built in index
   // order, exactly as the one-at-a-time loop built them.
-  const cache = createLoadCache();
-  const pendingLoads = timed(input.timings, 'session loads', () =>
-    mapConcurrently(
+  // home-base-qzftf.24.2: the sessions' commits are attributed once the loads
+  // are done, each checkout's from one `git log` and one `cat-file`, inside
+  // this phase; `JUSTIN_THREADS_SHARED_COMMIT_GIT=off` gives each load its own.
+  const cache = createLoadCache({shareCommitGit: sharedCommitGitOn(env)});
+  const pendingLoads = timed(input.timings, 'session loads', async () => {
+    const loads = await mapConcurrently(
       candidates,
       input.concurrency ?? INBOX_CONCURRENCY,
       async (candidate) =>
@@ -1017,8 +1022,10 @@ async function readInboxOnce(input: {
             sessionIdOption: candidate.indexed.sessionId,
           }),
         ),
-    ),
-  );
+    );
+    await settleSharedCommits(cache);
+    return loads;
+  });
   // D6 (home-base-j8q3e.1.2): every OTHER session under the dev root. Started
   // after the tracked loads, so their git runs while the transcripts are
   // scanned; it shares their cache, so a shared checkout is measured once.

@@ -1060,8 +1060,9 @@ export async function handoffWithSuccessor(
   // home-base-dfilh.8: every return below that starts no successor first
   // corrects the block's Status line, which says the next session is opening
   // in a new tab, and saves it again, so the file Justin is sent says what
-  // happened. Not when the first save failed: its line already says so, and
-  // no file holds the wrong words.
+  // happened. When the first save failed, no file holds the wrong words and
+  // nothing is saved again, but the printed block is corrected all the same
+  // (home-base-dfilh.13), so it never says the next session is opening.
   const restated = (status: HandoffBlockStatus): string[] => {
     const printed = (block: string, file: string): string[] => [
       ...(block === '' ? [] : ['', block]),
@@ -1069,7 +1070,15 @@ export async function handoffWithSuccessor(
       file,
     ];
     if (blockFile.kind === 'failed') {
-      return printed(handed.block, blockFileLine(blockFile));
+      const corrected = restatedBlock(handed.block, {kind: 'newTab'}, status);
+      return [
+        ...printed(corrected ?? handed.block, blockFileLine(blockFile)),
+        ...(corrected == null && handed.block !== ''
+          ? [
+              '⚠️ The block above still says the next session is opening in a new tab: its Status line could not be found to correct.',
+            ]
+          : []),
+      ];
     }
     const block = restatedBlock(handed.block, {kind: 'newTab'}, status);
     if (block == null) {

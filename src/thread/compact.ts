@@ -34,6 +34,7 @@
  */
 
 import type {EnvLike} from './paths';
+import type {CompactionIterationReconcile} from './session-handoff';
 
 import {
   appendFileSync,
@@ -47,9 +48,20 @@ import {
 import {dirname, join, resolve} from 'path';
 
 import {SDK_HANDOFF_CALL, sdkRun} from '../sdk-invocation';
+import {
+  appendCompactionStart,
+  COMPACT_TRIAL_ENV_NAME,
+  type CompactionSeen,
+  compactionSkippedPath,
+  compactionStartsPath,
+  readCompactBoundaries,
+  subagentCompactionReason,
+  usableSessionId,
+} from './compaction-count';
 import {findTranscript} from './facts';
 import {threadsStateDir} from './paths';
 import {MAYOR_ROLE_LABEL} from './session-bead';
+import {handoffNumberText, stampedHandoffNumber} from './session-name';
 import {selectSession, sessionIdFrom} from './session-select';
 
 // ---------------------------------------------------------------------------
@@ -65,7 +77,7 @@ export const COMPACT_KNOB_PATH = 'componentConfig.thread.handoff.compact';
  * carries `JUSTIN_SDK_COMPACT_TRIAL` is in scope whatever the knob and the role
  * say. `JUSTIN_SDK_COMPACT_TRIAL_OF` names the original session, when set.
  */
-export const COMPACT_TRIAL_ENV = 'JUSTIN_SDK_COMPACT_TRIAL';
+export const COMPACT_TRIAL_ENV = COMPACT_TRIAL_ENV_NAME;
 export const COMPACT_TRIAL_OF_ENV = 'JUSTIN_SDK_COMPACT_TRIAL_OF';
 
 /**
@@ -378,59 +390,9 @@ function writePreparedState(path: string, state: PreparedState): void {
   renameSync(temporary, path);
 }
 
-// ---------------------------------------------------------------------------
-// The transcript's compactions (F1)
-// ---------------------------------------------------------------------------
-
-export interface CompactBoundary {
-  /** The record's timestamp, or null when it has none. */
-  at: null | string;
-  /** compactMetadata.trigger: manual or auto, or null when absent. */
-  trigger: null | string;
-}
-
-export type CompactionsRead =
-  | {boundaries: CompactBoundary[]; kind: 'read'}
-  | {kind: 'unreadable'; reason: string};
-
-/**
- * Every `compact_boundary` record in a transcript, oldest first. A compaction
- * writes one into the SAME session's file (F1), so the count is the session's
- * compaction number.
- */
-export function readCompactBoundaries(path: string): CompactionsRead {
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    return {kind: 'unreadable', reason: `${path}: ${errorText(error)}`};
-  }
-  const boundaries: CompactBoundary[] = [];
-  for (const line of text.split('\n')) {
-    // Cheap filter first: a transcript can be hundreds of MB of other records.
-    if (!line.includes('compact_boundary')) continue;
-    try {
-      const record = JSON.parse(line) as {
-        compactMetadata?: {trigger?: unknown};
-        subtype?: unknown;
-        timestamp?: unknown;
-        type?: unknown;
-      };
-      if (record.type !== 'system' || record.subtype !== 'compact_boundary') {
-        continue;
-      }
-      const trigger = record.compactMetadata?.trigger;
-      boundaries.push({
-        at: typeof record.timestamp === 'string' ? record.timestamp : null,
-        trigger: typeof trigger === 'string' ? trigger : null,
-      });
-    } catch {
-      // A line that merely mentions the word (a message about compaction) is
-      // not a record of one.
-    }
-  }
-  return {boundaries, kind: 'read'};
-}
+// The transcript's compactions (F1): readCompactBoundaries lives in
+// compaction-count.ts since home-base-ej8ag.5.2, so the reconcile and the
+// capture hook read the same records without loading this module.
 
 // ---------------------------------------------------------------------------
 // After the compaction (D5)
@@ -518,6 +480,109 @@ async function whenInWords(
   if (Number.isNaN(at.getTime())) return null;
   const {absoluteWhen} = await import('./part-one');
   return absoluteWhen(at, timeZone);
+}
+
+/** What recordCompactionStart did, for session-start to show. */
+export interface CompactionStartRecorded {
+  /** One ⚠️ line for Justin when the line could not be written; else null. */
+  forJustin: null | string;
+  /**
+   * What happened, for tests and the hook's own record. `skipped`: the
+   * payload names a subagent (home-base-ej8ag.5.2 I9), so nothing was counted.
+   */
+  kind: 'appended' | 'failed' | 'off' | 'skipped';
+}
+
+/** What a payload says about who compacted, as recordCompactionStart keeps it. */
+function compactionSeenOf(payload: object): CompactionSeen {
+  const raw = payload as {
+    agent_id?: unknown;
+    agent_type?: unknown;
+    transcript_path?: unknown;
+  };
+  return {
+    ...(typeof raw.agent_id === 'string' ? {agentId: raw.agent_id} : {}),
+    ...(typeof raw.agent_type === 'string' ? {agentType: raw.agent_type} : {}),
+    payloadKeys: Object.keys(payload).sort(),
+    ...(typeof raw.transcript_path === 'string'
+      ? {transcriptPath: raw.transcript_path}
+      : {}),
+  };
+}
+
+/**
+ * home-base-ej8ag.5 I1, I2: session-start on source `compact` appends one line
+ * to `<threads state dir>/compactions/<session id>.starts.jsonl`, whatever the
+ * session's role and whatever started the compaction. The switch off, a trial
+ * copy or no usable session id: nothing is written. It writes no bead (I4):
+ * the capture child and `thread compact --done` move the number.
+ *
+ * home-base-ej8ag.5.2 I9, the cheap first line: a payload with a non-empty
+ * `agent_id`, or a `transcript_path` under `/subagents/`, is a subagent's
+ * compaction (a subagent shares its parent's session id). It appends nothing
+ * to the starts file and one line to `<sid>.starts-skipped.jsonl` instead.
+ * Each line says what the payload carried, so the next real subagent
+ * compaction shows which field, if any, identifies it. Unverified by design:
+ * the reconcile's main-transcript check (I9) is the one that must hold.
+ *
+ * Never throws: a failure is one ⚠️ line for Justin, never a blocked start.
+ */
+export async function recordCompactionStart(input: {
+  cwd: string;
+  env: EnvLike;
+  now?: Date;
+  payload: {
+    agent_id?: unknown;
+    agent_type?: unknown;
+    session_id?: unknown;
+    source?: unknown;
+    transcript_path?: unknown;
+  } | null;
+  /** Tests inject the switch. */
+  readKnob?: () => boolean;
+}): Promise<CompactionStartRecorded> {
+  const off: CompactionStartRecorded = {
+    forJustin: null,
+    kind: 'off',
+  };
+  try {
+    if (input.payload?.source !== 'compact') return off;
+    if (envText(input.env, COMPACT_TRIAL_ENV) != null) return off;
+    const sessionId = usableSessionId(input.payload.session_id);
+    if (sessionId == null) return off;
+    const knob =
+      input.readKnob != null
+        ? input.readKnob()
+        : await compactKnobOn({cwd: input.cwd, env: input.env});
+    if (!knob) return off;
+    const seen = compactionSeenOf(input.payload);
+    if (subagentCompactionReason(seen) != null) {
+      try {
+        appendCompactionStart(
+          compactionSkippedPath(input.env, sessionId),
+          input.now ?? new Date(),
+          seen,
+        );
+      } catch (error) {
+        return {
+          forJustin: `⚠️ compaction: a subagent's compaction was not counted, as intended, but the record of what its payload carried was not written: ${errorText(error)}`,
+          kind: 'skipped',
+        };
+      }
+      return {forJustin: null, kind: 'skipped'};
+    }
+    appendCompactionStart(
+      compactionStartsPath(input.env, sessionId),
+      input.now ?? new Date(),
+      seen,
+    );
+    return {forJustin: null, kind: 'appended'};
+  } catch (error) {
+    return {
+      forJustin: `⚠️ compaction: this compaction was not counted, so the session's number stays where it is: ${errorText(error)}`,
+      kind: 'failed',
+    };
+  }
 }
 
 /** What session-start adds: Claude's context and, on failure, Justin's line. */
@@ -902,6 +967,19 @@ export interface CompactDeps {
   }): {kind: 'found'; path: string} | {kind: 'missing'; reason: string};
   knob(input: {cwd: string; env: EnvLike}): Promise<boolean>;
   lookUpSession(input: {env: EnvLike; sessionId: null | string}): SessionLookup;
+  /**
+   * home-base-ej8ag.5 I4: count this session's compactions into its number.
+   * Default: session-handoff's reconcileCompactionIteration, loaded lazily.
+   */
+  reconcileIteration?: (input: {
+    beadId: string;
+    db: string;
+    env: EnvLike;
+    labels: readonly string[];
+    sessionId: string;
+    /** The main transcript `--done` found, or null (home-base-ej8ag.5.2 I9). */
+    transcriptPath: null | string;
+  }) => Promise<CompactionIterationReconcile>;
 }
 
 export const realCompactDeps: CompactDeps = {
@@ -980,7 +1058,50 @@ export const realCompactDeps: CompactDeps = {
   },
   knob: compactKnobOn,
   lookUpSession,
+  reconcileIteration: async (input) => {
+    const {reconcileCompactionIteration} = await import('./session-handoff');
+    return reconcileCompactionIteration({...input, enabled: true});
+  },
 };
+
+/** home-base-ej8ag.5: what `--done` says about the session's number. */
+export function iterationLine(
+  reconciled: CompactionIterationReconcile,
+  labels: readonly string[],
+): string {
+  // home-base-ej8ag.5.2 I9: starts lines the main transcript does not back.
+  const unbacked =
+    reconciled.kind !== 'bumped' && reconciled.kind !== 'current'
+      ? ''
+      : reconciled.unbacked == null || reconciled.unbacked === 0
+        ? ''
+        : ` ${reconciled.unbacked} recorded compaction(s) are not in this session's main transcript (a subagent's), so they do not count.`;
+  switch (reconciled.kind) {
+    case 'bumped':
+      return `Iteration: this session is now ${handoffNumberText(reconciled.number)} (compaction ${reconciled.count} counted: ${reconciled.detail}).${unbacked}`;
+    case 'current': {
+      const stamped = stampedHandoffNumber(labels);
+      const number =
+        stamped.kind === 'number'
+          ? handoffNumberText(stamped.number)
+          : stamped.kind === 'none'
+            ? 'unnumbered (a first session)'
+            : handoffNumberText('unknown');
+      if (reconciled.count > 0) {
+        return `Iteration: this session is ${number}; its ${reconciled.count} compaction(s) are already counted.${unbacked}`;
+      }
+      return unbacked === ''
+        ? `Iteration: this session is ${number}; session-start recorded no compaction for it, so nothing was counted.`
+        : `Iteration: this session is ${number}; no compaction of this session is counted.${unbacked}`;
+    }
+    case 'off':
+      return `Iteration: not counted: ${reconciled.reason}.`;
+    case 'unknown':
+      return `Iteration: unknown, nothing written: ${reconciled.detail}.`;
+    case 'failed':
+      return `Iteration: ⚠️ not counted yet (the next capture tries again): ${reconciled.detail}.`;
+  }
+}
 
 export interface CompactCommandResult {
   exitCode: 0 | 1 | 2;
@@ -1166,6 +1287,29 @@ async function compactDone(input: {
   lines.push(
     `Recorded on ${session.beadId}: continued by compaction ${which}.`,
   );
+
+  // home-base-ej8ag.5 I4: the capture child may have counted it already;
+  // either way the line names the number. A failure is the line, never a
+  // failed --done: the next capture retries it.
+  try {
+    const reconcile =
+      deps.reconcileIteration ?? realCompactDeps.reconcileIteration;
+    if (reconcile != null) {
+      const reconciled = await reconcile({
+        beadId: session.beadId,
+        db: session.db,
+        env,
+        labels: session.labels,
+        sessionId: session.sessionId,
+        transcriptPath: transcript.kind === 'found' ? transcript.path : null,
+      });
+      lines.push(iterationLine(reconciled, session.labels));
+    }
+  } catch (error) {
+    lines.push(
+      `Iteration: ⚠️ not counted yet (the next capture tries again): ${errorText(error)}.`,
+    );
+  }
 
   const block = await deps.buildBlock({
     cwd,

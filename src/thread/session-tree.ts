@@ -165,11 +165,15 @@ function parentIdsOf(record: Record<string, unknown>, id: string): string[] {
   return parents;
 }
 
-/** Parse one export line into a TreeIssue, or say why it is not one. */
-export function parseExportLine(
-  raw: string,
-  beadsDir: string,
-): {issue: TreeIssue; ok: true} | {ok: false; reason: string} {
+/**
+ * One export line parsed into everything a TreeIssue holds but the `.beads/`
+ * directory it is read for (home-base-qzftf.24.1), or why it is not a record.
+ */
+export type ExportRecordParse =
+  | {issue: BrIssue; ok: true; parentIds: string[]}
+  | {ok: false; reason: string};
+
+function parseExportRecord(raw: string): ExportRecordParse {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -181,13 +185,28 @@ export function parseExportLine(
   const [issue] = parsed.issues;
   if (issue == null) return {ok: false, reason: 'no record'};
   return {
-    issue: {
-      ...issue,
-      beadsDir,
-      parentIds: parentIdsOf(value as Record<string, unknown>, issue.id),
-    },
+    issue,
     ok: true,
+    parentIds: parentIdsOf(value as Record<string, unknown>, issue.id),
   };
+}
+
+/** A parsed record as the TreeIssue read for `beadsDir`. */
+function treeIssueOf(
+  parsed: Extract<ExportRecordParse, {ok: true}>,
+  beadsDir: string,
+): TreeIssue {
+  return {...parsed.issue, beadsDir, parentIds: parsed.parentIds};
+}
+
+/** Parse one export line into a TreeIssue, or say why it is not one. */
+export function parseExportLine(
+  raw: string,
+  beadsDir: string,
+): {issue: TreeIssue; ok: true} | {ok: false; reason: string} {
+  const parsed = parseExportRecord(raw);
+  if (!parsed.ok) return parsed;
+  return {issue: treeIssueOf(parsed, beadsDir), ok: true};
 }
 
 /** What looking one id up in one export found. */
@@ -318,54 +337,121 @@ function pushTo(
   else list.push(record);
 }
 
-/** Index one export read. A failed read stays a failure, with its reason. */
-export function indexExport(
-  read: ExportRead,
+/**
+ * One export's text, split and parsed ONCE, before any `.beads/` directory is
+ * stamped on its records (home-base-qzftf.24.1): every non-blank line with its
+ * 1-based number, its raw text and its parse. Tombstones are kept here and
+ * skipped by `indexParsedExport`, as `indexExport` always skipped them.
+ */
+export interface ParsedExport {
+  lines: ({lineNumber: number; raw: string} & ExportRecordParse)[];
+  path: string;
+}
+
+/** Split and parse one export's text; no `.beads/` directory is needed. */
+export function parseExport(path: string, text: string): ParsedExport {
+  const lines: ParsedExport['lines'] = [];
+  for (const [at, raw] of text.split('\n').entries()) {
+    if (raw.trim() === '') continue;
+    lines.push({lineNumber: at + 1, raw, ...parseExportRecord(raw)});
+  }
+  return {lines, path};
+}
+
+/**
+ * The index of a parsed export as read for `beadsDir`: each record a TreeIssue
+ * that names `beadsDir`. The one place an index is built, for the memo and
+ * for the uncached read alike, so the two cannot differ.
+ */
+export function indexParsedExport(
+  parsed: ParsedExport,
   beadsDir: string,
 ): ExportIndexRead {
-  if (read.kind === 'failed') return read;
   const index: ExportIndex = {
     beadsDir,
     byId: new Map(),
     byLabel: new Map(),
     byParent: new Map(),
-    path: read.path,
+    path: parsed.path,
     unparsed: [],
   };
-  const lines = read.text.split('\n');
-  for (const [at, raw] of lines.entries()) {
-    if (raw.trim() === '') continue;
-    const parsed = parseExportLine(raw, beadsDir);
-    if (!parsed.ok) {
-      index.unparsed.push({lineNumber: at + 1, raw, reason: parsed.reason});
+  for (const line of parsed.lines) {
+    const {lineNumber, raw} = line;
+    if (!line.ok) {
+      index.unparsed.push({lineNumber, raw, reason: line.reason});
       continue;
     }
     // recordsMatching skips tombstones, so the index never holds them.
-    if (parsed.issue.status === 'tombstone') continue;
-    const record: IndexedRecord = {
-      issue: parsed.issue,
-      lineNumber: at + 1,
-      raw,
-    };
-    pushTo(index.byId, parsed.issue.id, record);
-    for (const label of new Set(parsed.issue.labels)) {
+    if (line.issue.status === 'tombstone') continue;
+    const issue = treeIssueOf(line, beadsDir);
+    const record: IndexedRecord = {issue, lineNumber, raw};
+    pushTo(index.byId, issue.id, record);
+    for (const label of new Set(issue.labels)) {
       pushTo(index.byLabel, label, record);
     }
-    for (const parent of new Set(parsed.issue.parentIds)) {
+    for (const parent of new Set(issue.parentIds)) {
       pushTo(index.byParent, parent, record);
     }
   }
   return {index, kind: 'read'};
 }
 
+/** Index one export read. A failed read stays a failure, with its reason. */
+export function indexExport(
+  read: ExportRead,
+  beadsDir: string,
+): ExportIndexRead {
+  if (read.kind === 'failed') return read;
+  return indexParsedExport(parseExport(read.path, read.text), beadsDir);
+}
+
 /**
- * home-base-9uzxw.12: each export's index, kept in memory until the file
- * changes (file-memo.ts), so a long-lived process (the --web server) does not
- * read and index every export again on every refresh. The `.beads/` directory
- * is part of the key: two directories can share one export (a worktree whose
- * br uses its primary's DB), and the index records which one it was built for.
+ * home-base-9uzxw.12: each export, kept in memory until the file changes
+ * (file-memo.ts), so a long-lived process (the --web server) does not read
+ * and index every export again on every refresh.
+ *
+ * home-base-qzftf.24.1: the memo is keyed by the export's PATH alone, and
+ * holds the parsed lines, not an index. Several `.beads/` directories can
+ * share one export (a worktree whose br uses its primary's DB: three of
+ * home-base's on 2026-12-02), and with the directory in the key each of them
+ * read and parsed home-base's 18 MB export again, 4 reads in one inbox load.
+ * Now the export is read and parsed once per change of the file, and each
+ * directory's index is built from those lines (`indexParsedExport`) and kept
+ * beside them: `indexesByExport` is keyed by the parsed object itself, which
+ * the memo replaces whenever the file's size or times change, so an index can
+ * never outlive the bytes it was built from.
  */
-const exportIndexMemo = createFileMemo<ExportIndexRead>();
+const parsedExportMemo = createFileMemo<ParsedExport>();
+const indexesByExport = new WeakMap<
+  ParsedExport,
+  Map<string, ExportIndexRead>
+>();
+
+/**
+ * The index of the export at `path` as read for `beadsDir`: from the memo
+ * when the file has not changed, else read once (whichever directory asks
+ * first) and parsed once. When the memo cannot give it (off, or any failure)
+ * the file is read here exactly as before, and a failed read is never cached.
+ */
+export function readExportIndexAt(
+  path: string,
+  beadsDir: string,
+): ExportIndexRead {
+  const parsed = parsedExportMemo.read(path, (bytes) =>
+    parseExport(path, bytes.toString('utf8')),
+  );
+  if (parsed == null) return indexExport(readExportAt(path), beadsDir);
+  let byDir = indexesByExport.get(parsed);
+  if (byDir == null) {
+    byDir = new Map();
+    indexesByExport.set(parsed, byDir);
+  }
+  const known = byDir.get(beadsDir);
+  if (known != null) return known;
+  const index = indexParsedExport(parsed, beadsDir);
+  byDir.set(beadsDir, index);
+  return index;
+}
 
 /**
  * `indexExport(readBeadsExport(beadsDir), beadsDir)`, from the memo when the
@@ -377,18 +463,7 @@ export function readExportIndex(beadsDir: string): ExportIndexRead {
   if (located.kind === 'failed') {
     return indexExport(unlocatedExport(beadsDir, located.reason), beadsDir);
   }
-  const {path} = located;
-  return (
-    exportIndexMemo.read(
-      path,
-      (bytes) =>
-        indexExport(
-          {kind: 'read', path, text: bytes.toString('utf8')},
-          beadsDir,
-        ),
-      beadsDir,
-    ) ?? indexExport(readExportAt(path), beadsDir)
-  );
+  return readExportIndexAt(located.path, beadsDir);
 }
 
 /**

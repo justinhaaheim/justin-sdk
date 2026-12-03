@@ -44,6 +44,8 @@ BEFORE. Run \`thread handoff\` as always. With the knob on in a mayor session it
 DURING. With the knob on, install writes a PreCompact hook, \`thread compact-guidance --hook\`, which gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions, under 9,000 characters. Its log: <threads state dir>/compactions/<session id>.jsonl.
 
 AFTER. session-start tells the session it continued by compaction #N. Run \`thread compact --done\` then. N and the trigger come from the transcript's compact_boundary records. With nothing requested (an automatic compaction) it still records and prints, and says no question was pending.
+
+ITERATION (home-base-ej8ag.5). With the knob on, every compaction of any session (the mod's, a typed /compact, an automatic one) counts as the next iteration: session-start appends a line to <threads state dir>/compactions/<session id>.starts.jsonl, and the next capture, or \`thread compact --done\`, moves the bead's handoff-number: up by one and sets compactions:<count> in one write, so [Cecil III-25] becomes [Cecil III-26]. \`--done\` names the number. The first prompt after it renames the Claude Code session. A compaction counts only when the session's own main transcript shows it (a compact_boundary at or after the first recorded line minus 60 seconds), so a subagent's compaction, which shares the session id, never raises the number (home-base-ej8ag.5.2). The knob off, or a trial copy, counts nothing: the knob is the off switch.
 `;
 
 const HANDOFF_NARRATIVE = `
@@ -1983,7 +1985,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'label <op> <question> <label>',
-        'Add or remove one of Justin’s labels on a QUESTION bead, at its source in any repo (home-base-qzftf.4). <question> is its Q id or bead id, found as `thread answer --relay` finds it. <label> is one emoji, stored as `mark:<code points>` like a session’s flags (📋 and 📋️ are one label, mark:1f4cb). A label already there, or already absent, writes nothing and says so. --dry-run does every read and writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, label, labels. Exit 0 written, nothing to change, or a clean dry run · 1 refused or not written · 2 usage.',
+        'Add or remove one of Justin’s labels on a QUESTION bead, at its source in any repo (home-base-qzftf.4). <question> is its Q id or bead id, found as `thread answer --relay` finds it. <label> is one emoji, stored as `mark:<code points>` like a session’s flags (📋 and 📋️ are one label, mark:1f4cb), or one line of text, stored as `tag:<text>` with every character outside A-Z, a-z, 0-9 and - written as _<hex code point>_ (later is tag:later, spring planting is tag:spring_20_planting) (home-base-qzftf.9). A label whose stored form is longer than br’s 50 characters is refused (exit 2). A label already there, or already absent, writes nothing and says so. --dry-run does every read and writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, label, labels. Exit 0 written, nothing to change, or a clean dry run · 1 refused or not written · 2 usage.',
         (yy) =>
           yy
             .positional('op', {

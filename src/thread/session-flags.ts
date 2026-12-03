@@ -194,6 +194,180 @@ export function decodeFlagLabel(label: string): FlagLabelRead {
   return {emoji: displayFlag(points), kind: 'flag', label};
 }
 
+// ---------------------------------------------------------------------------
+// Labels on QUESTION beads (home-base-qzftf.9, decisions L1 to L5)
+// ---------------------------------------------------------------------------
+//
+// One rule for Justin's labels on a question, used by `thread label`
+// (question-label.ts) and by home-base's triage reader. Session flags (`thread
+// flag`, `thread star`) keep `encodeFlag` alone and never read a `tag:` label.
+//
+// L1. A label that is exactly one emoji is `encodeFlag`'s `mark:<code points>`,
+//     unchanged, so 📋 is `mark:1f4cb` as before.
+// L2. Any other label is `tag:` plus its text, every character outside
+//     `[A-Za-z0-9-]` written as `_<hex code point>_` (lowercase, unpadded):
+//     `later` is `tag:later`, `spring planting` is `tag:spring_20_planting`, a
+//     literal `_` is `_5f_`. The text is first put in the form triage compares
+//     labels in (src/triage/marks.ts `labelKey`): NFC, U+FE0F removed, case
+//     kept.
+// L3. A stored form longer than BR_LABEL_MAX is refused, naming both numbers:
+//     no shortening and no hash, so a label always reads back exactly.
+// L4. Reading: a `tag:` body with a bad escape, or one that does not encode
+//     back to itself, is undecodable, as a `mark:` one is in `decodeFlagLabel`.
+
+/** The prefix of a question label that is text (L2). */
+export const TAG_LABEL_PREFIX = 'tag:';
+
+/** The characters a `tag:` body keeps as they are; every other is escaped (L2). */
+const TAG_PLAIN = /^[A-Za-z0-9-]$/u;
+
+/** The text of one escape: lowercase hex, no leading zero (L2). */
+const TAG_ESCAPE_HEX = /^[1-9a-f][0-9a-f]{0,5}$|^0$/u;
+
+const EMOJI_PRESENTATION = 0xfe0f;
+
+/**
+ * The form a question label's text is compared and stored in: NFC, with
+ * U+FE0F removed (triage's `labelKey`, src/triage/marks.ts, which must stay
+ * the same rule).
+ */
+export function questionLabelText(text: string): string {
+  return String.fromCodePoint(
+    ...codePointsOf(text.normalize('NFC')).filter(
+      (point) => point !== EMOJI_PRESENTATION,
+    ),
+  );
+}
+
+export type EncodedQuestionLabel =
+  | {kind: 'ok'; label: string}
+  | {kind: 'refused'; reason: string};
+
+/** Why `text` (already in `questionLabelText` form) cannot be a text label. */
+function tagTextProblem(text: string): null | string {
+  if (text.trim() === '') return 'a label cannot be empty';
+  if (/[\n\r]/u.test(text)) return 'a label is one line';
+  if (text.trim() !== text) return 'a label cannot start or end with a space';
+  return null;
+}
+
+/**
+ * The label for one of Justin's labels on a question (L1 to L3), or why it
+ * cannot be one. One emoji is `encodeFlag`'s label; any other text is a
+ * `tag:` label.
+ */
+export function encodeQuestionLabel(label: string): EncodedQuestionLabel {
+  const bare = String.fromCodePoint(
+    ...codePointsOf(label.trim()).filter(
+      (point) => !VARIATION_SELECTORS.has(point),
+    ),
+  );
+  // L1: exactly as `thread label` stored an emoji before home-base-qzftf.9.
+  if (isOneEmoji(bare)) return encodeFlag(label);
+  const text = questionLabelText(label);
+  const problem = tagTextProblem(text);
+  if (problem != null) {
+    return {kind: 'refused', reason: `${JSON.stringify(label)}: ${problem}`};
+  }
+  let body = '';
+  for (const point of codePointsOf(text)) {
+    const char = String.fromCodePoint(point);
+    body += TAG_PLAIN.test(char) ? char : `_${point.toString(16)}_`;
+  }
+  const stored = `${TAG_LABEL_PREFIX}${body}`;
+  if (stored.length > BR_LABEL_MAX) {
+    return {
+      kind: 'refused',
+      reason: `${JSON.stringify(label)} needs the label ${stored}, which is ${stored.length} characters, and br takes at most ${BR_LABEL_MAX}`,
+    };
+  }
+  return {kind: 'ok', label: stored};
+}
+
+export type QuestionLabelRead =
+  /** `text`: the emoji as `decodeFlagLabel` shows it, or the label's text. */
+  | {kind: 'label'; label: string; stored: 'mark' | 'tag'; text: string}
+  | {kind: 'notALabel'}
+  | {kind: 'undecodable'; label: string; reason: string};
+
+/** The text of a `tag:` body, or why it has none (L4). */
+function tagBodyText(
+  body: string,
+): {kind: 'bad'; reason: string} | {kind: 'ok'; text: string} {
+  if (body === '') return {kind: 'bad', reason: 'it holds no text'};
+  let text = '';
+  let index = 0;
+  while (index < body.length) {
+    const char = body.charAt(index);
+    if (char !== '_') {
+      if (!TAG_PLAIN.test(char)) {
+        return {
+          kind: 'bad',
+          reason: `${JSON.stringify(char)} is not a letter, digit, - or an escape`,
+        };
+      }
+      text += char;
+      index += 1;
+      continue;
+    }
+    const end = body.indexOf('_', index + 1);
+    if (end === -1) {
+      return {kind: 'bad', reason: `the escape at ${index} has no closing _`};
+    }
+    const hex = body.slice(index + 1, end);
+    const point = TAG_ESCAPE_HEX.test(hex) ? Number.parseInt(hex, 16) : null;
+    if (
+      point == null ||
+      point > 0x10ffff ||
+      (point >= 0xd800 && point <= 0xdfff)
+    ) {
+      return {
+        kind: 'bad',
+        reason: `_${hex}_ is not a code point in lowercase hex`,
+      };
+    }
+    text += String.fromCodePoint(point);
+    index = end + 1;
+  }
+  return {kind: 'ok', text};
+}
+
+/**
+ * What one label on a question says (L4): a label, with its text; not a
+ * question label (neither `mark:` nor `tag:`); or a `mark:` or `tag:` label
+ * that does not decode, with why. A label decodes only when it is spelled
+ * exactly as `encodeQuestionLabel` writes its text, so removing it by its text
+ * removes it.
+ */
+export function decodeQuestionLabel(label: string): QuestionLabelRead {
+  if (label.startsWith(FLAG_LABEL_PREFIX)) {
+    const read = decodeFlagLabel(label);
+    if (read.kind === 'flag') {
+      return {kind: 'label', label, stored: 'mark', text: read.emoji};
+    }
+    return read.kind === 'undecodable'
+      ? read
+      : {kind: 'undecodable', label, reason: 'it is not a mark: label'};
+  }
+  if (!label.startsWith(TAG_LABEL_PREFIX)) return {kind: 'notALabel'};
+  const body = tagBodyText(label.slice(TAG_LABEL_PREFIX.length));
+  if (body.kind === 'bad') {
+    return {kind: 'undecodable', label, reason: body.reason};
+  }
+  const again = encodeQuestionLabel(body.text);
+  if (again.kind === 'refused') {
+    return {kind: 'undecodable', label, reason: again.reason};
+  }
+  if (again.label !== label) {
+    return {
+      kind: 'undecodable',
+      label,
+      reason: `it is not spelled the way its text is written (${again.label}), so removing the label would not remove it`,
+    };
+  }
+  return {kind: 'label', label, stored: 'tag', text: body.text};
+}
+
 /** A session's flags, or a chain's: the set, as labels and as emoji. */
 export interface FlagSet {
   /** Each flag as the emoji to show, in the order of `labels`. */

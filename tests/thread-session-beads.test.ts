@@ -71,6 +71,7 @@ import {
 import {
   cutOnWord,
   ensureSessionBead,
+  HANDOFF_NUMBER_LABEL_PREFIX,
   resolveSession,
   sessionTitleFrom,
 } from '../src/thread/session-bead';
@@ -1225,6 +1226,7 @@ describe('status line file', () => {
       'at',
       'closedRequests',
       'done',
+      'iteration',
       'openP0',
       'openRequests',
       'section',
@@ -1234,6 +1236,8 @@ describe('status line file', () => {
       archived: false,
       closedRequests: 0,
       done: false,
+      // A first session: no number in its name, none in the file.
+      iteration: null,
       openP0: 0,
       openRequests: 0,
     });
@@ -1291,6 +1295,49 @@ describe('status line file', () => {
     ]);
   });
 
+  // home-base-ej8ag.6: the capture child writes the number the session's name
+  // shows, from its bead's labels, and `thread done` / `thread archive` keep
+  // it. NEGATIVE CONTROLS in the bead notes: statusFromModel writing iteration
+  // null fails the capture half; statusAfterClose writing null fails the mark
+  // half.
+  test.each(['done', 'archive'] as const)(
+    'the iteration number comes from the session bead labels and survives thread %s',
+    async (mode) => {
+      needBr();
+      const cw = captureWorld(ON);
+      captureStdout();
+      runHook(cw, prompt(cw, 'Number me'));
+      await runChild(cw);
+      expect(statusRead(cw).iteration).toBeNull();
+
+      const [bead] = sessionBeads(cw.repo);
+      if (bead == null) throw new Error('no session bead was filed');
+      const labelled = brUpdate({cwd: cw.repo}, bead.id, {
+        addLabels: [`${HANDOFF_NUMBER_LABEL_PREFIX}25`],
+      });
+      expect(labelled.kind).toBe('ok');
+      runHook(cw, prompt(cw, 'and again'));
+      await runChild(cw);
+      expect(statusRead(cw).iteration).toBe(25);
+
+      const outcome = await closeSession(mode, {
+        cwd: cw.repo,
+        env: cw.env,
+        reason: mode === 'archive' ? 'not needed any more' : null,
+        selector: null,
+        sessionId: SESSION,
+      });
+      expect(outcome).toMatchObject({
+        kind: 'closed',
+        statusFile: {kind: 'written'},
+      });
+      expect(statusRead(cw)).toMatchObject({
+        archived: mode === 'archive',
+        iteration: 25,
+      });
+    },
+  );
+
   test('thread done rewrites it as done', async () => {
     needBr();
     const cw = captureWorld(ON);
@@ -1326,6 +1373,7 @@ describe('status line file', () => {
       at: later,
       closedRequests: 0,
       done: false,
+      iteration: null,
       openP0: 0,
       openRequests: 0,
       section: 'archived',

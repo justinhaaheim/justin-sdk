@@ -19,7 +19,14 @@ import {tmpdir} from 'os';
 import {join} from 'path';
 
 import {threadsStateDir} from '../src/thread/paths';
-import {statusAfterClose} from '../src/thread/session-status-file';
+import {
+  CONTINUES_LABEL_PREFIX,
+  HANDOFF_NUMBER_LABEL_PREFIX,
+} from '../src/thread/session-bead';
+import {
+  iterationFromLabels,
+  statusAfterClose,
+} from '../src/thread/session-status-file';
 import {
   parseStatusFile,
   readStatusFile,
@@ -46,6 +53,7 @@ const STATUS: ThreadStatusFile = {
   at: '2026-10-18T09:00:00.000Z',
   closedRequests: 3,
   done: false,
+  iteration: 25,
   openP0: 0,
   openRequests: 2,
   section: 'stoppedOpen',
@@ -72,6 +80,7 @@ describe('status-file.ts', () => {
       'at',
       'closedRequests',
       'done',
+      'iteration',
       'openP0',
       'openRequests',
       'section',
@@ -130,6 +139,38 @@ describe('status-file.ts', () => {
     expect(parseStatusFile(JSON.stringify(value)).ok).toBe(false);
   });
 
+  // home-base-ej8ag.6. NEGATIVE CONTROLS in the bead notes: reading an absent
+  // key as unreadable fails the first test; accepting any value fails the
+  // second.
+  test('iteration: a file from before the field reads as null; a number, "unknown" and null read as themselves', () => {
+    const withoutKey: Record<string, unknown> = {...STATUS};
+    delete withoutKey.iteration;
+    expect(Object.keys(withoutKey)).not.toContain('iteration');
+    const old = parseStatusFile(JSON.stringify(withoutKey));
+    expect(old).toEqual({ok: true, status: {...STATUS, iteration: null}});
+    for (const iteration of [1, 25, 'unknown', null] as const) {
+      expect(parseStatusFile(JSON.stringify({...STATUS, iteration}))).toEqual({
+        ok: true,
+        status: {...STATUS, iteration},
+      });
+    }
+  });
+
+  test.each([
+    ['zero', 0],
+    ['a negative number', -3],
+    ['a fraction', 2.5],
+    ['a number as a string', '25'],
+    ['another word', 'Unknown'],
+    ['a boolean', true],
+    ['an object', {n: 25}],
+  ])('iteration: parse refuses %s', (_name, iteration) => {
+    expect(parseStatusFile(JSON.stringify({...STATUS, iteration}))).toEqual({
+      error: '`iteration` must be a whole number from 1, "unknown" or null',
+      ok: false,
+    });
+  });
+
   test('the status line resolves the same state dir as paths.ts, with and without the override', () => {
     for (const env of [{}, {JUSTIN_THREADS_STATE_DIR: '/x/y'}]) {
       expect(resolveThreadsStateDir(env)).toBe(threadsStateDir(env));
@@ -156,16 +197,58 @@ describe('statusAfterClose', () => {
         located('s.5', 'open'),
       ],
       sessionBeadId: 's',
+      sessionLabels: [],
     });
     expect(status).toEqual({
       archived: true,
       at: '2026-10-18T10:00:00.000Z',
       closedRequests: 2,
       done: false,
+      iteration: null,
       openP0: 1,
       openRequests: 1,
       section: 'archived',
       statusWord: 'done',
     });
+  });
+
+  // home-base-ej8ag.6: the number survives `thread done` and `thread archive`.
+  // NEGATIVE CONTROL in the bead notes: statusAfterClose writing iteration
+  // null fails this test.
+  test.each([
+    ['a number label', [`${HANDOFF_NUMBER_LABEL_PREFIX}7`], 7],
+    ['continues with no number', [`${CONTINUES_LABEL_PREFIX}s0`], 'unknown'],
+    ['no mark: a first session', ['request'], null],
+  ] as const)(
+    'carries the iteration from the session bead labels (%s)',
+    (_name, labels, iteration) => {
+      for (const mode of ['done', 'archive'] as const) {
+        const status = statusAfterClose({
+          closedIds: new Set(),
+          mode,
+          now: new Date('2026-10-18T10:00:00.000Z'),
+          questions: [],
+          releasedIds: new Set(),
+          requests: [],
+          sessionBeadId: 's',
+          sessionLabels: labels,
+        });
+        expect(status.iteration).toBe(iteration);
+      }
+    },
+  );
+});
+
+describe('iterationFromLabels (home-base-ej8ag.6 S1)', () => {
+  test('is what the session name shows, through sessionMarksOf', () => {
+    expect(iterationFromLabels([`${HANDOFF_NUMBER_LABEL_PREFIX}25`])).toBe(25);
+    expect(iterationFromLabels([`${CONTINUES_LABEL_PREFIX}s0`])).toBe(
+      'unknown',
+    );
+    expect(iterationFromLabels([])).toBeNull();
+  });
+
+  test('a session bead that could not be read is unknown, never a first session (rule 7)', () => {
+    expect(iterationFromLabels(null)).toBe('unknown');
   });
 });
