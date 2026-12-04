@@ -38,6 +38,12 @@
  * reason named. All time (D10) has no start: every request counts, dated or
  * not, and no week is read.
  *
+ * FOUR WINDOWS IN ONE READ (home-base-z2ynt.5 E1): since the chain's start
+ * (each member's whole life, start null), this week, since a mid-week reset
+ * (only when one was found) and today (from local midnight, localDayOf). The
+ * cache holds one entry per (member, window start), so a new day or a new week
+ * re-reads only the members with a file changed since that start.
+ *
  * CRITICAL RULE 7. A week or chain that cannot be read is `unknown` with the
  * reason, never $0; a reset that could not be looked for is `couldNotCheck`,
  * never "no reset". `readChainCost` never throws: anything thrown becomes
@@ -52,10 +58,10 @@ import type {
   ChainWalkReaders,
 } from './chain-walk';
 import type {TranscriptLookup} from './facts';
+import type {MessageLogRead} from './message-log';
 import type {EnvLike} from './paths';
 
 import {statSync} from 'fs';
-import {join} from 'path';
 
 import {
   readLive,
@@ -81,18 +87,19 @@ import {
   subagentTranscriptPaths,
 } from '../session-cost';
 import {
-  chainCostCacheKey,
+  chainCostFilesKey,
   fileMemberCostCache,
   type FileStat,
   type MemberCostCache,
 } from './chain-cost-cache';
+import {chainCostCacheDir} from './chain-cost-summary-read';
 import {
   realChainWalkReaders,
   registryChainNames,
   walkChain,
 } from './chain-walk';
 import {findTranscript} from './facts';
-import {threadsStateDir} from './paths';
+import {readMessageLog} from './message-log';
 import {handedOffByLabels} from './session-bead';
 
 // ---------------------------------------------------------------------------
@@ -180,6 +187,16 @@ export interface AllTimeWindow {
 /** Across all time (D10): every request of every member, whatever its date. */
 export type AllTimeChainCost = WindowChainCost<AllTimeWindow>;
 
+/** Today (home-base-z2ynt.5 E1): from local midnight of now. */
+export interface DayWindow {
+  /** The local date, YYYY-MM-DD. */
+  dayKey: string;
+  /** Local midnight, epoch ms. */
+  startMs: number;
+}
+
+export type TodayChainCost = WindowChainCost<DayWindow>;
+
 /** The time since a mid-week reset (D11). */
 export type SinceResetCost =
   /** A reset was found: the chain's cost from its bracket's earlier end. */
@@ -190,13 +207,50 @@ export type SinceResetCost =
     } & ResetSourcesChecked)
   /** The readings were checked and hold no mid-week reset. */
   | ({kind: 'none'} & ResetSourcesChecked)
-  /** The reset could not be looked for: a source could not be read, or the week is unknown. Never "none". */
-  | {kind: 'couldNotCheck'; reason: string};
+  /** A usage file exists and could not be read, or the look threw. Never "none". */
+  | {kind: 'couldNotCheck'; reason: string}
+  /**
+   * home-base-z2ynt.5 E6b: the week is unknown, so no reset was looked for.
+   * Shown nowhere: the week's own figure already says UNKNOWN, with `reason`.
+   */
+  | {kind: 'weekUnknown'; reason: string};
 
-/** What `readChainCost` returns: this week, and the time since a mid-week reset. */
-export interface ChainCostRead {
+/** When the chain began (E2): the first dated line of its first session's message log. */
+export type ChainStartRead =
+  | {at: string; kind: 'known'}
+  | {kind: 'unknown'; reason: string};
+
+/** The running session's place in its chain, counting from 1, from the walk. */
+export type ChainIndexRead =
+  | {
+      /** True for the chain's first session (no handoff or compaction yet). */
+      first: boolean;
+      index: number;
+      kind: 'known';
+    }
+  | {kind: 'unknown'; reason: string};
+
+/** The chain itself, from the one walk (E2, E6). */
+export interface ChainFacts {
+  /** The start bead's place: its handoff number plus 1. */
+  index: ChainIndexRead;
+  /** The chain's name (`Scorpio`), null when it has none or the walk failed. */
+  name: null | string;
+  start: ChainStartRead;
+}
+
+/** The four windows (E1). */
+export interface ChainCostWindows {
   sinceReset: SinceResetCost;
+  /** Since the chain's start: every member's whole life. */
+  sinceStart: AllTimeChainCost;
+  today: TodayChainCost;
   week: ChainCost;
+}
+
+/** What `readChainCost` returns: the four windows and the chain's facts. */
+export interface ChainCostRead extends ChainCostWindows {
+  chain: ChainFacts;
 }
 
 /** What the measurement reads; injected, so tests need no real state. */
@@ -219,24 +273,21 @@ export interface ChainCostReaders {
   subagentPaths: (mainPath: string) => string[];
 }
 
-/** The cache's directory: <threads state dir>/chain-cost (D7). */
-export function chainCostCacheDir(env: EnvLike): string {
-  return join(threadsStateDir(env), 'chain-cost');
-}
+/**
+ * The cache's directory: <threads state dir>/chain-cost (D7). Defined in
+ * chain-cost-summary-read.ts, the statusline's light reader, so the two never
+ * disagree (home-base-z2ynt.6).
+ */
+export {chainCostCacheDir};
 
 /**
- * The real readers. All time keeps its own cache directory, so running
- * `--all-time` never replaces the entries the status block's footer reads.
+ * The real readers. One cache directory for every window: an entry per
+ * (member, window start), so `--all-time` adds its entry beside the footer's
+ * and never replaces them (E1).
  */
-export function realChainCostReaders(
-  env: EnvLike,
-  options: {allTime?: boolean} = {},
-): ChainCostReaders {
-  const dir = chainCostCacheDir(env);
+export function realChainCostReaders(env: EnvLike): ChainCostReaders {
   return {
-    cache: fileMemberCostCache(
-      options.allTime === true ? join(dir, 'all-time') : dir,
-    ),
+    cache: fileMemberCostCache(chainCostCacheDir(env)),
     findTranscript: (sessionId) => findTranscript(sessionId, env),
     price: (mainPath, starts) =>
       estimateTranscriptCostWindows(mainPath, starts),
@@ -263,6 +314,7 @@ interface MeasuredWindow {
 const WEEK_WORDS = 'this week';
 const SINCE_RESET_WORDS = 'the time since the mid-week reset';
 const ALL_TIME_WORDS = 'all time';
+const TODAY_WORDS = 'today';
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -396,36 +448,58 @@ async function measureMember(
     Number.NEGATIVE_INFINITY,
     ...stats.map((stat) => stat.mtimeMs),
   );
-  const starts = windows.map((window) => window.startMs);
   // D4: a record is written at or after its own timestamp, so no file
   // modified before a window's start can hold a request inside it.
   const skip = (startMs: null | number): boolean =>
     startMs != null && newestMs < startMs;
-  if (starts.every(skip)) return starts.map(nothingUnread);
-
-  // D7: a member none of whose files changed since its last measurement of
-  // these windows is not read again. Any cache problem is a miss.
-  const key = chainCostCacheKey(starts, files, stats);
-  const cached = readers.cache?.read(sessionId, key) ?? null;
-  if (cached?.length === windows.length) return cached;
-  let priced: WindowedTranscriptCost[];
-  try {
-    priced = await readers.price(mainPath, starts);
-  } catch (error) {
-    const cost = unknown(
-      `its transcripts could not be read: ${message(error)}`,
-    );
-    return windows.map(() => cost);
+  // D7, E1: one cache entry per (member, window start). A window whose entry
+  // matches the member's files is not priced again; any cache problem is a
+  // miss. So a new day or week reads only a member changed since its start.
+  const filesKey = chainCostFilesKey(files, stats);
+  const cached =
+    readers.cache?.read(
+      sessionId,
+      filesKey,
+      windows.map((window) => window.startMs),
+    ) ?? [];
+  const costs: (MemberWeekCost | null)[] = windows.map((window, index) =>
+    skip(window.startMs) ? nothingUnread() : (cached[index] ?? null),
+  );
+  const missed = windows.flatMap((window, index) =>
+    costs[index] == null ? [{index, window}] : [],
+  );
+  if (missed.length > 0) {
+    let priced: WindowedTranscriptCost[];
+    try {
+      priced = await readers.price(
+        mainPath,
+        missed.map(({window}) => window.startMs),
+      );
+    } catch (error) {
+      const cost = unknown(
+        `its transcripts could not be read: ${message(error)}`,
+      );
+      return windows.map(() => cost);
+    }
+    const written: {cost: MemberWeekCost; startMs: null | number}[] = [];
+    missed.forEach(({index, window}, at) => {
+      const one = priced[at];
+      const cost =
+        one == null
+          ? unknown(`its transcripts were not priced for ${window.words}`)
+          : costOfPriced(one, window.words);
+      costs[index] = cost;
+      if (one != null) written.push({cost, startMs: window.startMs});
+    });
+    readers.cache?.write(sessionId, filesKey, written);
   }
-  const costs = windows.map((window, index): MemberWeekCost => {
-    if (skip(window.startMs)) return nothingUnread();
-    const one = priced[index];
-    return one == null
-      ? unknown(`its transcripts were not priced for ${window.words}`)
-      : costOfPriced(one, window.words);
-  });
-  readers.cache?.write(sessionId, key, costs);
-  return costs;
+  return costs.map(
+    (cost, index) =>
+      cost ??
+      unknown(
+        `its transcripts were not priced for ${windows[index]?.words ?? 'this window'}`,
+      ),
+  );
 }
 
 interface MeasuredMember {
@@ -554,61 +628,149 @@ export async function measureChainCost(input: {
   return totalOf(walk, measured, 0, weekBoundsOf(week));
 }
 
-function unknownWeek(reason: string): ChainCostRead {
+/** Every window unknown for one reason (the reset left out: the week says it). */
+function allUnknown(reason: string): ChainCostWindows {
+  const cost = {kind: 'unknown' as const, reason};
   return {
-    sinceReset: {
-      kind: 'couldNotCheck',
-      reason: `the week is unknown, so a mid-week reset cannot be looked for: ${reason}`,
+    sinceReset: {kind: 'weekUnknown', reason},
+    sinceStart: cost,
+    today: cost,
+    week: cost,
+  };
+}
+
+/** Every figure and fact unknown for one reason: what a throw becomes. */
+export function unknownChainCostRead(reason: string): ChainCostRead {
+  return {
+    ...allUnknown(reason),
+    chain: {
+      index: {kind: 'unknown', reason},
+      name: null,
+      start: {kind: 'unknown', reason},
     },
-    week: {kind: 'unknown', reason},
   };
 }
 
 /**
- * The walked chain's cost this week and, when the week had a mid-week reset,
- * since that reset: each member's files read once for both (D11).
+ * E1: today, from local midnight of `nowMs` in `timeZone` (the Mac's own when
+ * absent). Midnight is found from the zone's own offset at that hour, so a day
+ * that changes to or from daylight time starts at its real midnight.
+ */
+export function localDayOf(nowMs: number, timeZone?: string): DayWindow {
+  const format = new Intl.DateTimeFormat('en-US', {
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+    minute: '2-digit',
+    month: '2-digit',
+    second: '2-digit',
+    timeZone,
+    year: 'numeric',
+  });
+  const partsOf = (ms: number): Record<string, number> =>
+    Object.fromEntries(
+      format
+        .formatToParts(new Date(ms))
+        .filter((part) => part.type !== 'literal')
+        .map((part) => [part.type, Number(part.value)]),
+    );
+  /** The zone's offset from UTC at `ms`: its wall clock read as UTC, minus `ms`. */
+  const offsetAt = (ms: number): number => {
+    const p = partsOf(ms);
+    const wall = Date.UTC(
+      p.year ?? 0,
+      (p.month ?? 1) - 1,
+      p.day ?? 1,
+      p.hour ?? 0,
+      p.minute ?? 0,
+      p.second ?? 0,
+    );
+    return wall - (ms - (((ms % 1000) + 1000) % 1000));
+  };
+  const today = partsOf(nowMs);
+  const wallMidnight = Date.UTC(
+    today.year ?? 0,
+    (today.month ?? 1) - 1,
+    today.day ?? 1,
+  );
+  // The offset at midnight can differ from the offset now (a daylight-time
+  // change in between), so it is read again at the first guess.
+  const guess = wallMidnight - offsetAt(nowMs);
+  const startMs = wallMidnight - offsetAt(guess);
+  const pad = (value: number | undefined, width: number): string =>
+    String(value ?? 0).padStart(width, '0');
+  return {
+    dayKey: `${pad(today.year, 4)}-${pad(today.month, 2)}-${pad(today.day, 2)}`,
+    startMs,
+  };
+}
+
+/**
+ * The walked chain's cost in the four windows (E1): since its start, this
+ * week, since a mid-week reset when one was found, and today, each member's
+ * files read at most once for all of them (D11). A failed week leaves the
+ * week unknown and the reset not looked for (E6b); the other two are measured.
  */
 export async function measureChainCosts(input: {
+  day: DayWindow;
   readers: ChainCostReaders;
   reset: MidWeekResetRead;
   walk: ChainWalk;
   week: WeekRead;
-}): Promise<ChainCostRead> {
-  const {readers, reset, walk, week} = input;
-  if (week.kind === 'failed') return unknownWeek(week.reason);
-  if (reset.kind === 'unknown') {
-    return {
-      sinceReset: {kind: 'couldNotCheck', reason: reset.reason},
-      week: await measureChainCost({readers, walk, week}),
+}): Promise<ChainCostWindows> {
+  const {day, readers, reset, walk, week} = input;
+  const windows: MeasuredWindow[] = [
+    {startMs: null, words: ALL_TIME_WORDS},
+    {startMs: day.startMs, words: TODAY_WORDS},
+  ];
+  const weekIndex =
+    week.kind === 'ok'
+      ? windows.push({startMs: week.startMs, words: WEEK_WORDS}) - 1
+      : null;
+  const resetIndex =
+    week.kind === 'ok' && reset.kind === 'found'
+      ? windows.push({startMs: reset.reset.startMs, words: SINCE_RESET_WORDS}) -
+        1
+      : null;
+  const measured =
+    walk.kind === 'failed'
+      ? null
+      : await measureMembers(walk, windows, readers);
+  const total = <W>(index: number, window: W): WindowChainCost<W> =>
+    walk.kind === 'failed' || measured == null
+      ? walkUnknown(walk.kind === 'failed' ? walk.reason : 'not walked')
+      : totalOf(walk, measured, index, window);
+  const weekCost: ChainCost =
+    week.kind === 'failed' || weekIndex == null
+      ? {
+          kind: 'unknown',
+          reason: week.kind === 'failed' ? week.reason : 'not measured',
+        }
+      : total(weekIndex, weekBoundsOf(week));
+  let sinceReset: SinceResetCost;
+  if (week.kind === 'failed') {
+    sinceReset = {kind: 'weekUnknown', reason: week.reason};
+  } else if (reset.kind === 'unknown') {
+    sinceReset = {kind: 'couldNotCheck', reason: reset.reason};
+  } else if (reset.kind === 'none') {
+    sinceReset = {kind: 'none', missing: reset.missing, used: reset.used};
+  } else {
+    sinceReset = {
+      cost:
+        resetIndex == null
+          ? {kind: 'unknown', reason: 'not measured'}
+          : total(resetIndex, reset.reset),
+      kind: 'found',
+      missing: reset.missing,
+      reset: reset.reset,
+      used: reset.used,
     };
   }
-  if (reset.kind === 'none') {
-    return {
-      sinceReset: {kind: 'none', missing: reset.missing, used: reset.used},
-      week: await measureChainCost({readers, walk, week}),
-    };
-  }
-  const found = {
-    kind: 'found' as const,
-    missing: reset.missing,
-    reset: reset.reset,
-    used: reset.used,
-  };
-  if (walk.kind === 'failed') {
-    const cost = walkUnknown(walk.reason);
-    return {sinceReset: {...found, cost}, week: cost};
-  }
-  const measured = await measureMembers(
-    walk,
-    [
-      {startMs: week.startMs, words: WEEK_WORDS},
-      {startMs: reset.reset.startMs, words: SINCE_RESET_WORDS},
-    ],
-    readers,
-  );
   return {
-    sinceReset: {...found, cost: totalOf(walk, measured, 1, reset.reset)},
-    week: totalOf(walk, measured, 0, weekBoundsOf(week)),
+    sinceReset,
+    sinceStart: total(0, {kind: 'allTime'}),
+    today: total(1, day),
+    week: weekCost,
   };
 }
 
@@ -679,6 +841,8 @@ export interface ReadChainCostInput {
   env: EnvLike;
   /** Default: now. */
   nowMs?: number;
+  /** Tests: a session's message log, for the chain's start (E2); the real log when absent. */
+  readLog?: (sessionId: string) => MessageLogRead;
   /** Tests: the mid-week reset; samples.jsonl and the statusline history when absent. */
   readReset?: (week: WeekBounds) => MidWeekResetRead;
   /** Tests: the week; live.json and samples.jsonl when absent. */
@@ -690,6 +854,91 @@ export interface ReadChainCostInput {
    * from it: a running session that has not handed off has no successor.
    */
   startIsRunningSession?: boolean;
+  /** Tests: the zone whose midnight starts today (E1); the Mac's own when absent. */
+  timeZone?: string;
+}
+
+/** A member's first and newest dated message-log line, as `thread chain` prints them (E2). */
+export interface MemberLogDates {
+  lastActiveAt: null | string;
+  /** Why the dates are unknown; null when they were read. */
+  problem: null | string;
+  startedAt: null | string;
+}
+
+/** The one reading of a member's log dates: `thread chain`'s Started and the chain's start. */
+export function memberLogDates(
+  member: Pick<ChainMember, 'sessionId' | 'sessionIdProblem'>,
+  readLog: (sessionId: string) => MessageLogRead,
+): MemberLogDates {
+  if (member.sessionId == null) {
+    return {
+      lastActiveAt: null,
+      problem: member.sessionIdProblem ?? 'it has no session id',
+      startedAt: null,
+    };
+  }
+  const log = readLog(member.sessionId);
+  if (log.kind !== 'read') {
+    return {
+      lastActiveAt: null,
+      problem:
+        log.kind === 'missing'
+          ? `no message log at ${log.path}`
+          : `its message log could not be read: ${log.error}`,
+      startedAt: null,
+    };
+  }
+  const dated = log.lines
+    .map((line) => line.at)
+    .filter((at): at is string => at != null)
+    .sort();
+  return {
+    lastActiveAt: dated.at(-1) ?? null,
+    problem: dated.length === 0 ? 'no line of its message log is dated' : null,
+    startedAt: dated[0] ?? null,
+  };
+}
+
+/** The chain's name, the start bead's place and the chain's start, from the walk. */
+export function chainFactsOf(
+  walk: ChainWalk,
+  readLog: (sessionId: string) => MessageLogRead,
+): ChainFacts {
+  if (walk.kind === 'failed') {
+    const reason = `the chain could not be read: ${walk.reason}`;
+    return {
+      index: {kind: 'unknown', reason},
+      name: null,
+      start: {kind: 'unknown', reason},
+    };
+  }
+  const startMember = walk.members[walk.startIndex];
+  const number = startMember?.handoffNumber ?? null;
+  const index: ChainIndexRead =
+    number == null
+      ? {kind: 'unknown', reason: 'the walk holds no start bead'}
+      : number.kind === 'known'
+        ? {first: number.number === 0, index: number.number + 1, kind: 'known'}
+        : {kind: 'unknown', reason: number.reason};
+  const first = walk.members[0];
+  let start: ChainStartRead;
+  if (walk.root == null || first == null) {
+    start = {
+      kind: 'unknown',
+      reason: `the chain's first session could not be reached: ${walk.kind === 'incomplete' ? walk.problems.join('; ') : 'no members'}`,
+    };
+  } else {
+    const dates = memberLogDates(first, readLog);
+    start =
+      dates.startedAt == null
+        ? {
+            kind: 'unknown',
+            reason: `${first.name}: ${dates.problem ?? 'its start is not dated'}`,
+          }
+        : {at: dates.startedAt, kind: 'known'};
+  }
+  return {index, name: walk.chainName, start};
 }
 
 /** The walk's readers with each bead read at most once, so the start's own read is reused. */
@@ -735,15 +984,18 @@ export async function readChainCost(
     const nowMs = input.nowMs ?? Date.now();
     const usage = realUsageReaders(input.env, nowMs);
     const week = input.readWeek?.(nowMs) ?? usage.readWeek();
-    if (week.kind === 'failed') return unknownWeek(week.reason);
     let reset: MidWeekResetRead;
-    try {
-      reset = (input.readReset ?? usage.readReset)(weekBoundsOf(week));
-    } catch (error) {
-      reset = {
-        kind: 'unknown',
-        reason: `looking for a mid-week reset threw: ${message(error)}`,
-      };
+    if (week.kind === 'failed') {
+      reset = {kind: 'unknown', reason: week.reason};
+    } else {
+      try {
+        reset = (input.readReset ?? usage.readReset)(weekBoundsOf(week));
+      } catch (error) {
+        reset = {
+          kind: 'unknown',
+          reason: `looking for a mid-week reset threw: ${message(error)}`,
+        };
+      }
     }
     const baseReaders =
       input.chainReaders ??
@@ -755,17 +1007,31 @@ export async function readChainCost(
       skipReverseSearchFromStart:
         running && startHasNoHandoffMark(readers, input.beadId),
     });
-    return await measureChainCosts({
+    const windows = await measureChainCosts({
+      day: localDayOf(nowMs, input.timeZone),
       readers: input.costReaders ?? realChainCostReaders(input.env),
       reset,
       walk,
       week,
     });
+    let chain: ChainFacts;
+    try {
+      chain = chainFactsOf(
+        walk,
+        input.readLog ?? ((sessionId) => readMessageLog(sessionId, input.env)),
+      );
+    } catch (error) {
+      const reason = `reading the chain's start threw: ${message(error)}`;
+      chain = {
+        index: {kind: 'unknown', reason},
+        name: walk.kind === 'failed' ? null : walk.chainName,
+        start: {kind: 'unknown', reason},
+      };
+    }
+    return {...windows, chain};
   } catch (error) {
-    const reason = `measuring the chain's cost threw: ${message(error)}`;
-    return {
-      sinceReset: {kind: 'couldNotCheck', reason},
-      week: {kind: 'unknown', reason},
-    };
+    return unknownChainCostRead(
+      `measuring the chain's cost threw: ${message(error)}`,
+    );
   }
 }

@@ -12,7 +12,7 @@ import type {
   ChainWalk,
   ChainWalkReaders,
 } from '../src/thread/chain-walk';
-import type {MessageLogRead} from '../src/thread/message-log';
+import type {MessageLine, MessageLogRead} from '../src/thread/message-log';
 
 import {afterEach, describe, expect, test} from 'bun:test';
 import {mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync} from 'fs';
@@ -28,13 +28,20 @@ import {
 import {
   type ChainCost,
   type ChainCostReaders,
+  chainFactsOf,
+  localDayOf,
   measureChainCost,
   measureChainCostAllTime,
   measureChainCosts,
   readChainCost,
   realChainCostReaders,
+  unknownChainCostRead,
   type WindowChainCost,
 } from '../src/thread/chain-cost';
+import {
+  CHAIN_COST_CACHE_VERSION,
+  memberCacheFileName,
+} from '../src/thread/chain-cost-cache';
 import {walkChain} from '../src/thread/chain-walk';
 import {captureWriteStdout} from './capture-stdout';
 
@@ -50,6 +57,8 @@ const WEEK: WeekRead = {
   source: 'live.json',
   startMs: START_MS,
 };
+/** Today (home-base-z2ynt.5 E1), from the week's start, so it holds every request here. */
+const DAY = {dayKey: '2026-11-28', startMs: START_MS};
 /** claude-opus-5-5 input is $4 per million tokens. */
 const OPUS = 'claude-opus-5-5';
 const NO_RESET: MidWeekResetRead = {
@@ -442,8 +451,9 @@ describe('chain cost this week (home-base-6xvia.1)', () => {
       "the current week's reset is unknown",
     );
     expect('usd' in cost).toBe(false);
-    // The reset cannot be looked for without a week: never "no reset".
-    expect(read.sinceReset.kind).toBe('couldNotCheck');
+    // home-base-z2ynt.5 E6b: without a week no reset is looked for, and the
+    // reset line is left out (the week line says UNKNOWN): never "no reset".
+    expect(read.sinceReset.kind).toBe('weekUnknown');
   });
 
   test('anything thrown inside the entry point gives unknown with its message', async () => {
@@ -460,10 +470,10 @@ describe('chain cost this week (home-base-6xvia.1)', () => {
       },
     });
     const reason = "measuring the chain's cost threw: live.json exploded";
-    expect(read).toEqual({
-      sinceReset: {kind: 'couldNotCheck', reason},
-      week: {kind: 'unknown', reason},
-    });
+    expect(read).toEqual(unknownChainCostRead(reason));
+    expect(read.week).toEqual({kind: 'unknown', reason});
+    expect(read.today).toEqual({kind: 'unknown', reason});
+    expect(read.sinceStart).toEqual({kind: 'unknown', reason});
   });
 
   test('the entry point walks the chain from any member and measures it', async () => {
@@ -496,7 +506,8 @@ describe('chain cost this week (home-base-6xvia.1)', () => {
 });
 
 describe('the per-member cache (home-base-6xvia D7)', () => {
-  const CACHE_FILE = 'state/chain-cost/a-session.json';
+  // home-base-z2ynt.8: the cache version is in the file name.
+  const CACHE_FILE = `state/chain-cost/${memberCacheFileName('a-session', CHAIN_COST_CACHE_VERSION)}`;
 
   /** Measure chain [a] with a price reader that counts its calls. */
   async function measure(w: World): Promise<{calls: number; cost: ChainCost}> {
@@ -568,6 +579,7 @@ describe('thread chain --cost (home-base-6xvia.1)', () => {
     cost: boolean;
     readReset?: () => MidWeekResetRead;
     readWeek?: () => WeekRead;
+    timeZone?: string;
     w: World;
   }): Promise<{code: number; text: string}> {
     const out: string[] = [];
@@ -587,6 +599,7 @@ describe('thread chain --cost (home-base-6xvia.1)', () => {
         readReset: options.readReset ?? (() => NO_RESET),
         readWeek: options.readWeek ?? (() => WEEK),
         readers: readersOf(CHAIN),
+        ...(options.timeZone == null ? {} : {timeZone: options.timeZone}),
         width: null,
       });
     } finally {
@@ -594,6 +607,30 @@ describe('thread chain --cost (home-base-6xvia.1)', () => {
     }
     return {code, text: out.join('')};
   }
+
+  test('--cost adds Today, under each session and in the summary, from local midnight (home-base-z2ynt.5 E5)', async () => {
+    const w = world();
+    w.session('a-session', [], {mtimeMs: START_MS - 1});
+    // b0 a second before UTC midnight of Nov 30 (now is Nov 30, 23:00Z).
+    w.session(
+      'b-session',
+      [
+        request('b0', '2026-11-29T23:59:59.000Z', 1_000_000),
+        request('b1', IN_WEEK, 1_000_000),
+      ],
+      {mtimeMs: Date.parse('2026-11-30T13:00:00.000Z')},
+    );
+    const {text} = await printed({cost: true, timeZone: 'UTC', w});
+    const flat = text.replace(/\s+/gu, ' ');
+    expect(flat).toContain('This week: nothing this week Today: nothing today');
+    expect(flat).toContain('This week: $8.00 Today: $4.00');
+    // c has no sid: label, so the summary's Today is a lower bound.
+    expect(flat).toContain(
+      'Today: at least $4.00, 1 of 3 sessions counted, since ',
+    );
+    const {text: allTime} = await printed({allTime: true, cost: true, w});
+    expect(allTime).not.toContain('Today');
+  });
 
   function chainWorld(): World {
     const w = world();
@@ -652,10 +689,16 @@ describe('thread chain --cost (home-base-6xvia.1)', () => {
     expect(text.replace(/ +/gu, ' ')).toContain(
       "Total: UNKNOWN: the current week's reset is unknown",
     );
+    // home-base-z2ynt.5 E6b: no reset is looked for without a week.
     expect(text.replace(/ +/gu, ' ')).toContain(
-      'Since reset: UNKNOWN whether this week had a mid-week reset: the week is unknown',
+      'Since reset: not looked for: the week is unknown',
     );
-    expect(text).not.toContain('$0.00');
+    // The week is never $0. Today (E5) needs no week, so it is still measured.
+    const weekLines = text
+      .split('\n')
+      .filter((line) => /This week:|Total:/u.test(line));
+    expect(weekLines.length).toBeGreaterThan(0);
+    expect(weekLines.join('\n')).not.toContain('$0.00');
   });
 
   test('without --cost the listing is exactly what renderChainListing gives', async () => {
@@ -731,13 +774,17 @@ describe('since a mid-week reset, in one read (home-base-6xvia.3 D11)', () => {
       costReaders: readers,
       cwd: '/',
       env: {},
+      nowMs: Date.parse('2026-12-03T12:00:00.000Z'),
       readReset: () => RESET,
       readWeek: () => WEEK,
+      timeZone: 'UTC',
     });
-    // One call per member, each with both starts.
+    // One call per member, each with every start (home-base-z2ynt.5 E1):
+    // since the chain's start (null), today, the week and since the reset.
+    const today = Date.parse('2026-12-03T00:00:00.000Z');
     expect(calls).toEqual([
-      [START_MS, RESET_BEFORE_MS],
-      [START_MS, RESET_BEFORE_MS],
+      [null, today, START_MS, RESET_BEFORE_MS],
+      [null, today, START_MS, RESET_BEFORE_MS],
     ]);
     // The week: $4 + $8 + $4 (a) and $4 (b). Since the reset, from its
     // earlier reading on (>=): $8 + $4 (a) and $4 (b).
@@ -800,9 +847,21 @@ describe('since a mid-week reset, in one read (home-base-6xvia.3 D11)', () => {
       },
     };
     const walk = walkOf([bead('a')], 'a');
-    await measureChainCosts({readers, reset: RESET, walk, week: WEEK});
+    await measureChainCosts({
+      day: DAY,
+      readers,
+      reset: RESET,
+      walk,
+      week: WEEK,
+    });
     expect(calls).toBe(1);
-    await measureChainCosts({readers, reset: RESET, walk, week: WEEK});
+    await measureChainCosts({
+      day: DAY,
+      readers,
+      reset: RESET,
+      walk,
+      week: WEEK,
+    });
     expect(calls).toBe(1);
     const later: MidWeekResetRead =
       RESET.kind === 'found'
@@ -812,6 +871,7 @@ describe('since a mid-week reset, in one read (home-base-6xvia.3 D11)', () => {
           }
         : RESET;
     const read = await measureChainCosts({
+      day: DAY,
       readers,
       reset: later,
       walk,
@@ -1045,5 +1105,179 @@ describe('the walk skips the reverse search from a running session (home-base-6x
     });
     expect(reverseCalls).toContain('a');
     expect(counted(read.week).members).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-z2ynt.5 E1, E2: today from local midnight, the per-window cache
+// across a day change, and the chain's start
+// ---------------------------------------------------------------------------
+
+const LA = 'America/Los_Angeles';
+
+describe('today starts at local midnight (home-base-z2ynt.5 E1)', () => {
+  test('Los Angeles: 2026-12-04 starts at 08:00Z, and a minute before it is still Dec 3', () => {
+    expect(localDayOf(Date.parse('2026-12-04T09:03:00Z'), LA)).toEqual({
+      dayKey: '2026-12-04',
+      startMs: Date.parse('2026-12-04T08:00:00Z'),
+    });
+    expect(localDayOf(Date.parse('2026-12-04T07:59:00Z'), LA)).toEqual({
+      dayKey: '2026-12-03',
+      startMs: Date.parse('2026-12-03T08:00:00Z'),
+    });
+    expect(localDayOf(Date.parse('2026-12-04T09:03:00Z'), 'UTC')).toEqual({
+      dayKey: '2026-12-04',
+      startMs: Date.parse('2026-12-04T00:00:00Z'),
+    });
+  });
+
+  test('the daylight-time change: 2026-11-01 starts at 07:00Z (PDT), though the evening is PST', () => {
+    // At 20:00Z it is 12:00 pm PST (-8); the day began at midnight PDT (-7).
+    expect(localDayOf(Date.parse('2026-11-01T20:00:00Z'), LA)).toEqual({
+      dayKey: '2026-11-01',
+      startMs: Date.parse('2026-11-01T07:00:00Z'),
+    });
+    // The next day starts at midnight PST.
+    expect(localDayOf(Date.parse('2026-11-02T20:00:00Z'), LA).startMs).toBe(
+      Date.parse('2026-11-02T08:00:00Z'),
+    );
+  });
+});
+
+describe('the per-window cache across a day change (home-base-z2ynt.5 E1)', () => {
+  /** Day 1 is 2026-12-03 in Los Angeles; day 2 begins at 2026-12-04T08:00Z. */
+  const DAY2_MS = Date.parse('2026-12-04T08:00:00Z');
+  const ABC = [
+    bead('a', {continuedBy: 'b'}),
+    bead('b', {continuedBy: 'c', continues: 'a'}),
+    bead('c', {continues: 'b'}),
+  ];
+
+  test('a new day re-reads only the member with a file changed since midnight, and today counts from midnight', async () => {
+    const w = world();
+    // a: finished before the week. b: finished on day 1. c: live.
+    w.session('a-session', [request('a1', '2026-11-20T12:00:00.000Z', 1)], {
+      mtimeMs: START_MS - DAY_MS,
+    });
+    w.session('b-session', [request('b1', IN_WEEK, 1_000_000)], {
+      mtimeMs: Date.parse('2026-12-03T20:00:00Z'),
+    });
+    const cDay1 = [request('c1', '2026-12-03T21:00:00.000Z', 1_000_000)];
+    w.session('c-session', cDay1, {
+      mtimeMs: Date.parse('2026-12-03T21:00:00Z'),
+    });
+    const read: string[][] = [];
+    const readers: ChainCostReaders = {
+      ...w.readers,
+      price: (mainPath, starts) => {
+        read.at(-1)?.push(mainPath.replace(/^.*\/(\w)-session\.jsonl$/u, '$1'));
+        return w.readers.price(mainPath, starts);
+      },
+    };
+    const run = async (nowMs: number) => {
+      read.push([]);
+      return await readChainCost({
+        beadId: 'c',
+        chainNameOfRoot: () => 'Scorpio',
+        chainReaders: readersOf(ABC),
+        costReaders: readers,
+        cwd: '/',
+        env: {},
+        nowMs,
+        readLog: (sessionId) => ({kind: 'missing', path: `/l/${sessionId}`}),
+        readReset: () => NO_RESET,
+        readWeek: () => WEEK,
+        timeZone: LA,
+      });
+    };
+    // Day 1, 2 pm: every member read once (a for its whole life only).
+    await run(Date.parse('2026-12-03T22:00:00Z'));
+    expect(read.at(-1)?.sort()).toEqual(['a', 'b', 'c']);
+    // Again on day 1: nothing changed, nothing read.
+    await run(Date.parse('2026-12-03T23:00:00Z'));
+    expect(read.at(-1)).toEqual([]);
+    // c writes on both sides of midnight; the next run is day 2, 1 am.
+    w.session(
+      'c-session',
+      [
+        ...cDay1,
+        request('c-late', '2026-12-04T07:59:59.999Z', 1_000_000),
+        request('c-midnight', '2026-12-04T08:00:00.000Z', 2_000_000),
+        request('c-new', '2026-12-04T08:30:00.000Z', 1_000_000),
+      ],
+      {mtimeMs: DAY2_MS + 30 * 60 * 1000},
+    );
+    const day2 = await run(Date.parse('2026-12-04T09:00:00Z'));
+    // Only c: b's week and whole life are cached, and none of its files
+    // changed since midnight, so it has no today to read.
+    expect(read.at(-1)).toEqual(['c']);
+    const today = counted(day2.today);
+    expect(today.window).toEqual({dayKey: '2026-12-04', startMs: DAY2_MS});
+    // c-midnight ($8) and c-new ($4): c-late, a millisecond before, is day 1.
+    expect(today.usd).toBeCloseTo(12, 10);
+    expect(today.sessionsCounted).toBe(1);
+    expect(today.members.map((member) => member.cost.kind)).toEqual([
+      'nothing',
+      'nothing',
+      'counted',
+    ]);
+    // The week holds b and all of c: $4 + $4 + $4 + $8 + $4.
+    expect(counted(day2.week).usd).toBeCloseTo(24, 10);
+  });
+});
+
+describe("the chain's start and index, from the walk (home-base-z2ynt.5 E2)", () => {
+  const log =
+    (byId: Record<string, readonly (null | string)[]>) =>
+    (sessionId: string): MessageLogRead => {
+      const ats = byId[sessionId];
+      if (ats == null) return {kind: 'missing', path: `/logs/${sessionId}`};
+      return {
+        failures: [],
+        kind: 'read',
+        lines: ats.map(
+          (at): MessageLine => ({
+            at,
+            cwd: null,
+            event: 'UserPromptSubmit',
+            role: 'user',
+            text: 'x',
+          }),
+        ),
+        path: `/logs/${sessionId}`,
+      };
+    };
+
+  test('known: the earliest dated line of the first session, not of the start bead', () => {
+    const facts = chainFactsOf(
+      walkOf(THREE, 'b'),
+      log({
+        'a-session': [null, '2026-11-26T01:02:00.000Z', '2026-11-25T09:00:00Z'],
+        'b-session': ['2026-11-20T00:00:00.000Z'],
+      }),
+    );
+    expect(facts).toEqual({
+      index: {first: false, index: 2, kind: 'known'},
+      name: 'Scorpio',
+      start: {at: '2026-11-25T09:00:00Z', kind: 'known'},
+    });
+    expect(chainFactsOf(walkOf(THREE, 'a'), log({})).index).toEqual({
+      first: true,
+      index: 1,
+      kind: 'known',
+    });
+  });
+
+  test('unknown: said with the reason, never a date', () => {
+    expect(chainFactsOf(walkOf(THREE, 'c'), log({})).start).toEqual({
+      kind: 'unknown',
+      reason: '[Scorpio]: no message log at /logs/a-session',
+    });
+    expect(
+      chainFactsOf(walkOf(THREE, 'c'), log({'a-session': [null]})).start,
+    ).toEqual({
+      kind: 'unknown',
+      reason: '[Scorpio]: no line of its message log is dated',
+    });
   });
 });

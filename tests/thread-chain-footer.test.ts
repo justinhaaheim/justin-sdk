@@ -30,16 +30,21 @@ import {PLAIN_STYLE} from '../src/cli-style';
 import {fileAsk} from '../src/thread/ask';
 import {
   CHAIN_COST_SINCE_RESET_LABEL,
+  CHAIN_COST_SINCE_START_LABEL,
+  CHAIN_COST_TODAY_LABEL,
   CHAIN_COST_WEEK_LABEL,
   CHAIN_INDEX_LABEL,
+  CHAIN_LABEL,
+  CHAIN_STARTED_LABEL,
+  chainCostFigureValue,
   chainCostSinceResetValue,
-  chainCostWeekValue,
+  chainStartedText,
   PART_ONE_RULE,
   PART_ONE_SEPARATOR,
   partOneView,
   renderPartOne,
-  resetBracketText,
   sessionChainIndexText,
+  sessionChainNameText,
 } from '../src/thread/part-one';
 import {readReportSnapshots} from '../src/thread/report-snapshots';
 import {fileRequest} from '../src/thread/request';
@@ -182,29 +187,48 @@ const NONE: SinceResetCost = {
   used: ['samples.jsonl'],
 };
 
-function read(week: ChainCost, since: SinceResetCost = NONE): ChainCostRead {
-  return {sinceReset: since, week};
+function read(
+  week: ChainCost,
+  since: SinceResetCost = NONE,
+  extra: Partial<ChainCostRead> = {},
+): ChainCostRead {
+  return {
+    chain: {
+      index: {first: false, index: 3, kind: 'known'},
+      name: 'Moe',
+      start: {at: '2026-11-26T01:02:00.000Z', kind: 'known'},
+    },
+    sinceReset: since,
+    sinceStart:
+      week.kind === 'unknown' ? week : {...week, window: {kind: 'allTime'}},
+    today:
+      week.kind === 'unknown'
+        ? week
+        : {...week, window: {dayKey: '2026-12-02', startMs: 0}},
+    week,
+    ...extra,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// The wording (D5, D6, D11)
+// The wording (D5, home-base-z2ynt.5 E2, E3, E6b)
 // ---------------------------------------------------------------------------
 
-describe('Session chain index (D5): the mark plus 1', () => {
+describe('Index (D5): the mark plus 1; the name is the parent line', () => {
   const marks = (handoff: SessionMarks['handoff'], chain?: string) => ({
     ...(chain == null ? {} : {chain}),
     handoff,
     mayor: false,
   });
 
-  test('a named chain: [Scorpio-28] is 29 of the Scorpio chain', () => {
-    expect(sessionChainIndexText(marks(28, 'Scorpio'), null)).toBe(
-      '29 of the Scorpio chain',
-    );
+  test('a named chain: [Scorpio-28] is 29, and the parent line says Scorpio', () => {
+    expect(sessionChainIndexText(marks(28, 'Scorpio'), null)).toBe('29');
+    expect(sessionChainNameText(marks(28, 'Scorpio'))).toBe('Scorpio');
   });
 
-  test('an unnamed chain: [#4] is 5', () => {
+  test('an unnamed chain: [#4] is 5, and the parent line says unnamed', () => {
     expect(sessionChainIndexText(marks(4), null)).toBe('5');
+    expect(sessionChainNameText(marks(4))).toBe('unnamed');
   });
 
   test('a first session: 1, with no handoff or compaction yet', () => {
@@ -212,7 +236,7 @@ describe('Session chain index (D5): the mark plus 1', () => {
       '1 (no handoff or compaction yet)',
     );
     expect(sessionChainIndexText(marks(null, 'Ultros'), null)).toBe(
-      '1 of the Ultros chain (no handoff or compaction yet)',
+      '1 (no handoff or compaction yet)',
     );
   });
 
@@ -229,8 +253,25 @@ describe('Session chain index (D5): the mark plus 1', () => {
   });
 });
 
+describe('Started (E2)', () => {
+  test('known: the block’s own date style, in local time', () => {
+    expect(
+      chainStartedText({at: '2026-11-27T01:02:00.000Z', kind: 'known'}, LA),
+    ).toBe('Thu 2026-11-26 5:02 pm');
+  });
+
+  test('unknown: said in words, with the reason', () => {
+    expect(
+      chainStartedText(
+        {kind: 'unknown', reason: '[Moe]: no message log at /x.jsonl'},
+        LA,
+      ),
+    ).toBe('unknown ([Moe]: no message log at /x.jsonl)');
+  });
+});
+
 /** A value's pieces as the markdown block prints them. */
-function text(pieces: ReturnType<typeof chainCostWeekValue> | null): string {
+function text(pieces: ReturnType<typeof chainCostFigureValue> | null): string {
   if (pieces == null) return '(left out)';
   return pieces
     .map((piece) =>
@@ -243,102 +284,90 @@ function text(pieces: ReturnType<typeof chainCostWeekValue> | null): string {
     .join('');
 }
 
-describe('Chain cost this week (D6)', () => {
-  test('known: the dollars to the cent, the sessions, the window start in local time', () => {
-    expect(text(chainCostWeekValue(weekCost('known', 274.271), LA))).toBe(
-      '$274.27 at API list price, 2 sessions since Sat 2026-11-28 3:00 pm',
+describe('a cost line (E3)', () => {
+  test('known: the dollars to the cent and the sessions with a request', () => {
+    expect(text(chainCostFigureValue(weekCost('known', 274.271)))).toBe(
+      '$274.27 (2 sessions)',
     );
     expect(
-      text(chainCostWeekValue(weekCost('known', 3, {sessions: 1}), LA)),
-    ).toBe('$3.00 at API list price, 1 session since Sat 2026-11-28 3:00 pm');
+      text(chainCostFigureValue(weekCost('known', 3, {sessions: 1}))),
+    ).toBe('$3.00 (1 session)');
   });
 
   test('at least: the lower bound, the sessions not counted and where to see why', () => {
     expect(
-      text(chainCostWeekValue(weekCost('atLeast', 12.5, {unknown: 1}), LA)),
+      text(chainCostFigureValue(weekCost('atLeast', 12.5, {unknown: 1}))),
     ).toBe(
-      'at least $12.50 at API list price, 2 sessions since Sat 2026-11-28 3:00 pm; 1 session not counted (`bun run justin-sdk thread chain --cost` says why)',
+      'at least $12.50 (2 sessions; 1 not counted: `bun run justin-sdk thread chain --cost` says why)',
     );
     expect(
-      text(chainCostWeekValue(weekCost('atLeast', 12.5, {unknown: 2}), LA)),
-    ).toContain('; 2 sessions not counted (');
-    // A lower bound with every member counted (an unpriced model, an undated
-    // request, a walk problem) names no session, and still says where to look.
-    expect(text(chainCostWeekValue(weekCost('atLeast', 12.5), LA))).toBe(
-      'at least $12.50 at API list price, 2 sessions since Sat 2026-11-28 3:00 pm; part of it could not be priced (`bun run justin-sdk thread chain --cost` says why)',
+      text(chainCostFigureValue(weekCost('atLeast', 12.5, {unknown: 2}))),
+    ).toContain('(2 sessions; 2 not counted: ');
+    // Every member counted, and still a lower bound (an unpriced model, an
+    // undated request, a walk problem): no session named, still where to look.
+    expect(text(chainCostFigureValue(weekCost('atLeast', 12.5)))).toBe(
+      'at least $12.50 (2 sessions; part of it could not be priced: `bun run justin-sdk thread chain --cost` says why)',
     );
+    // Since start points at the command that prints whole lives.
+    expect(
+      text(
+        chainCostFigureValue(
+          weekCost('atLeast', 12.5, {unknown: 1}),
+          'bun run justin-sdk thread chain --all-time',
+        ),
+      ),
+    ).toContain('`bun run justin-sdk thread chain --all-time` says why');
   });
 
   test('unknown: UNKNOWN with the reason, never $0', () => {
     const value = text(
-      chainCostWeekValue(
-        {kind: 'unknown', reason: 'no reading names the current week'},
-        LA,
-      ),
+      chainCostFigureValue({
+        kind: 'unknown',
+        reason: 'no reading names the current week',
+      }),
     );
     expect(value).toBe('UNKNOWN: no reading names the current week');
     expect(value).not.toContain('$');
   });
 });
 
-describe('Chain cost since your usage reset (D11)', () => {
-  test('found: the dollars and the bracket, in local time', () => {
-    expect(
-      text(chainCostSinceResetValue(sinceReset('known', 42.536), LA)),
-    ).toBe(
-      '$42.54 at API list price, since Wed 2026-12-02, between 1:57 and 2:57 am',
+describe('Cost since usage reset (E3, E6b)', () => {
+  test('found: the figure, worded like every cost line', () => {
+    expect(text(chainCostSinceResetValue(sinceReset('known', 42.536)))).toBe(
+      '$42.54 (1 session)',
     );
-  });
-
-  test('found, at least and unknown: worded like the week line', () => {
-    expect(
-      text(chainCostSinceResetValue(sinceReset('atLeast', 4, 1), LA)),
-    ).toBe(
-      'at least $4.00 at API list price, since Wed 2026-12-02, between 1:57 and 2:57 am; 1 session not counted (`bun run justin-sdk thread chain --cost` says why)',
+    expect(text(chainCostSinceResetValue(sinceReset('atLeast', 4, 1)))).toBe(
+      'at least $4.00 (1 session; 1 not counted: `bun run justin-sdk thread chain --cost` says why)',
     );
     expect(
       text(
-        chainCostSinceResetValue(
-          {
-            cost: {kind: 'unknown', reason: 'the walk threw'},
-            kind: 'found',
-            missing: [],
-            reset: RESET,
-            used: ['samples.jsonl'],
-          },
-          LA,
-        ),
+        chainCostSinceResetValue({
+          cost: {kind: 'unknown', reason: 'the walk threw'},
+          kind: 'found',
+          missing: [],
+          reset: RESET,
+          used: ['samples.jsonl'],
+        }),
       ),
     ).toBe('UNKNOWN: the walk threw');
   });
 
-  test('none: the line is left out; could not check: said, never left out', () => {
-    expect(chainCostSinceResetValue(NONE, LA)).toBeNull();
+  test('none: no line; could not check: said, never left out', () => {
+    expect(chainCostSinceResetValue(NONE)).toBeNull();
     expect(
       text(
-        chainCostSinceResetValue(
-          {kind: 'couldNotCheck', reason: 'samples.jsonl: EACCES'},
-          LA,
-        ),
+        chainCostSinceResetValue({
+          kind: 'couldNotCheck',
+          reason: 'samples.jsonl: EACCES',
+        }),
       ),
     ).toBe('could not check for a mid-week reset: samples.jsonl: EACCES');
   });
 
-  test('the bracket across noon, and across midnight', () => {
+  test('the week unknown: no line, since the week line already says UNKNOWN', () => {
     expect(
-      resetBracketText(
-        new Date('2026-12-02T19:30:00Z'),
-        new Date('2026-12-02T20:30:00Z'),
-        LA,
-      ),
-    ).toBe('Wed 2026-12-02, between 11:30 am and 12:30 pm');
-    expect(
-      resetBracketText(
-        new Date('2026-12-03T07:30:00Z'),
-        new Date('2026-12-03T08:30:00Z'),
-        LA,
-      ),
-    ).toBe('between Wed 2026-12-02 11:30 pm and Thu 2026-12-03 12:30 am');
+      chainCostSinceResetValue({kind: 'weekUnknown', reason: 'no week'}),
+    ).toBeNull();
   });
 });
 
@@ -473,10 +502,49 @@ function view(
   });
 }
 
+/** A known week figure, narrowed so its window can be swapped. */
+function knownParts(usd: number, sessions: number) {
+  const cost = weekCost('known', usd, {sessions});
+  if (cost.kind !== 'known') throw new Error('weekCost gave no known figure');
+  return cost;
+}
+
+/** A whole-life figure (E1), its own dollars and sessions. */
+function allTime(usd: number, sessions: number): ChainCostRead['sinceStart'] {
+  return {...knownParts(usd, sessions), window: {kind: 'allTime'}};
+}
+
+/** A today figure (E1), its own dollars and sessions. */
+function todayCost(usd: number, sessions: number): ChainCostRead['today'] {
+  return {
+    ...knownParts(usd, sessions),
+    window: {dayKey: '2026-12-04', startMs: Date.parse('2026-12-04T08:00Z')},
+  };
+}
+
+/** Every window its own figure, so a line in the wrong place shows. */
 const FOOTER: ChainFooterInput = {
-  cost: read(weekCost('known', 274.271), sinceReset('known', 42.536)),
+  cost: read(
+    weekCost('known', 299.054, {sessions: 6}),
+    sinceReset('known', 67.321),
+    {sinceStart: allTime(1063.2, 29), today: todayCost(15.32, 1)},
+  ),
   indexUnknownReason: null,
 };
+
+/** FOOTER's lines in markdown, after Commits this session, for a first session. */
+const FOOTER_MARKDOWN = [
+  '- **Commits this session:** 0',
+  '- **Session chain:** unnamed',
+  '  - **Index:** 1 (no handoff or compaction yet)',
+  '  - **Started:** Wed 2026-11-25 5:02 pm',
+  '  - **Cost since start:** $1063.20 (29 sessions)',
+  '  - **Cost this week:** $299.05 (6 sessions)',
+  '  - **Cost since usage reset:** $67.32 (1 session)',
+  '  - **Cost today:** $15.32 (1 session)',
+  '',
+  '* **Resume:**',
+].join('\n');
 
 /** The label of each field line, in order, in either form. */
 function labels(out: string): string[] {
@@ -493,8 +561,38 @@ function labels(out: string): string[] {
     .filter((label): label is string => label != null);
 }
 
-describe('Part 1 (D6): the lines go after Commits this session, before Resume', () => {
-  test('markdown and ANSI: the three lines, in order, right after Commits this session', async () => {
+/** The label of each nested line (`  - **Label:**`, or ANSI `   - Label:`), in order. */
+function nestedLabels(out: string): string[] {
+  return stripAnsi(out)
+    .split('\n')
+    .map(
+      (line) =>
+        /^ +[-*] \*\*([^*]+):\*\*/u.exec(line)?.[1] ??
+        /^ +- ([A-Z][A-Za-z ]+): /u.exec(line)?.[1] ??
+        null,
+    )
+    .filter((label): label is string => label != null);
+}
+
+/** The text without the Session chain field and its nested lines, in either form. */
+function withoutChain(out: string): string {
+  const kept: string[] = [];
+  let inChain = false;
+  for (const line of out.split('\n')) {
+    const plain = stripAnsi(line);
+    if (/^(?:- \*\*| +)Session chain/u.test(plain)) {
+      inChain = true;
+      continue;
+    }
+    if (inChain && /^ +- /u.test(plain)) continue;
+    inChain = false;
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+describe('Part 1 (E3): the Session chain list goes after Commits this session, before Resume', () => {
+  test('markdown and ANSI: the Session chain field and its six nested lines, in order, right after Commits this session', async () => {
     const w = await world();
     const load = await loaded(w);
     for (const style of [PLAIN_STYLE, {color: true, width: null}]) {
@@ -502,22 +600,26 @@ describe('Part 1 (D6): the lines go after Commits this session, before Resume', 
       const order = labels(out);
       const commits = order.indexOf('Commits this session');
       expect(commits).toBeGreaterThan(-1);
-      expect(order.slice(commits, commits + 6)).toEqual([
+      expect(order.slice(commits, commits + 4)).toEqual([
         'Commits this session',
-        CHAIN_INDEX_LABEL,
-        CHAIN_COST_WEEK_LABEL,
-        CHAIN_COST_SINCE_RESET_LABEL,
+        CHAIN_LABEL,
         'Resume',
         'Pane',
+      ]);
+      expect(nestedLabels(out)).toEqual([
+        CHAIN_INDEX_LABEL,
+        CHAIN_STARTED_LABEL,
+        CHAIN_COST_SINCE_START_LABEL,
+        CHAIN_COST_WEEK_LABEL,
+        CHAIN_COST_SINCE_RESET_LABEL,
+        CHAIN_COST_TODAY_LABEL,
       ]);
     }
     const markdown = renderPartOne(
       view(load, {chainFooter: FOOTER}),
       PLAIN_STYLE,
     );
-    expect(markdown).toContain(
-      '- **Chain cost this week:** $274.27 at API list price, 2 sessions since Sat 2026-11-28 3:00 pm\n- **Chain cost since your usage reset:** $42.54 at API list price, since Wed 2026-12-02, between 1:57 and 2:57 am\n\n* **Resume:**',
-    );
+    expect(markdown).toContain(FOOTER_MARKDOWN);
   });
 
   test('the index equals the Session line’s mark plus 1, from the same marks', async () => {
@@ -531,11 +633,11 @@ describe('Part 1 (D6): the lines go after Commits this session, before Resume', 
       PLAIN_STYLE,
     );
     expect(named).toContain('**Session:** [FOOTER-REPO][Moe-4] ');
-    expect(named).toContain('- **Session chain index:** 5 of the Moe chain\n');
+    expect(named).toContain('- **Session chain:** Moe\n  - **Index:** 5\n');
     const first = renderPartOne(view(load, {chainFooter: FOOTER}), PLAIN_STYLE);
     // This session's bead carries no number and no continues: — a first session.
     expect(first).toContain(
-      '- **Session chain index:** 1 (no handoff or compaction yet)\n',
+      '- **Session chain:** unnamed\n  - **Index:** 1 (no handoff or compaction yet)\n',
     );
     const unknown = renderPartOne(
       view(load, {
@@ -549,25 +651,51 @@ describe('Part 1 (D6): the lines go after Commits this session, before Resume', 
     );
     expect(unknown).toContain('**Session:** [FOOTER-REPO][#?] ');
     expect(unknown).toContain(
-      '- **Session chain index:** unknown (the bead t-9 was not found)\n',
+      '- **Session chain:** unnamed\n  - **Index:** unknown (the bead t-9 was not found)\n',
     );
   });
 
-  test('no reset found: the since-reset line is left out, the other two stay', async () => {
+  test('the reset line: none and the week unknown leave it out; could not check says so', async () => {
     const w = await world();
     const load = await loaded(w);
-    const out = renderPartOne(
+    const render = (since: SinceResetCost) =>
+      nestedLabels(
+        renderPartOne(
+          view(load, {
+            chainFooter: {
+              cost: read(weekCost('known', 1), since),
+              indexUnknownReason: null,
+            },
+          }),
+          PLAIN_STYLE,
+        ),
+      );
+    const withoutReset = [
+      CHAIN_INDEX_LABEL,
+      CHAIN_STARTED_LABEL,
+      CHAIN_COST_SINCE_START_LABEL,
+      CHAIN_COST_WEEK_LABEL,
+      CHAIN_COST_TODAY_LABEL,
+    ];
+    expect(render(NONE)).toEqual(withoutReset);
+    expect(render({kind: 'weekUnknown', reason: 'no week'})).toEqual(
+      withoutReset,
+    );
+    const couldNot = renderPartOne(
       view(load, {
         chainFooter: {
-          cost: read(weekCost('known', 1)),
+          cost: read(weekCost('known', 1), {
+            kind: 'couldNotCheck',
+            reason: 'samples.jsonl: EACCES',
+          }),
           indexUnknownReason: null,
         },
       }),
       PLAIN_STYLE,
     );
-    expect(labels(out)).toContain(CHAIN_COST_WEEK_LABEL);
-    expect(labels(out)).toContain(CHAIN_INDEX_LABEL);
-    expect(labels(out)).not.toContain(CHAIN_COST_SINCE_RESET_LABEL);
+    expect(couldNot).toContain(
+      '  - **Cost this week:** $1.00 (2 sessions)\n  - **Cost since usage reset:** could not check for a mid-week reset: samples.jsonl: EACCES\n  - **Cost today:** $1.00 (2 sessions)\n',
+    );
   });
 
   test('the input absent: none of the lines, and the rest of the block unchanged', async () => {
@@ -580,9 +708,11 @@ describe('Part 1 (D6): the lines go after Commits this session, before Resume', 
     );
     for (const out of [without, absentNull]) {
       for (const label of [
-        CHAIN_INDEX_LABEL,
+        CHAIN_LABEL,
+        CHAIN_COST_SINCE_START_LABEL,
         CHAIN_COST_WEEK_LABEL,
         CHAIN_COST_SINCE_RESET_LABEL,
+        CHAIN_COST_TODAY_LABEL,
       ]) {
         expect(out).not.toContain(label);
       }
@@ -591,34 +721,21 @@ describe('Part 1 (D6): the lines go after Commits this session, before Resume', 
       view(load, {chainFooter: FOOTER}),
       PLAIN_STYLE,
     );
-    expect(
-      withLines
-        .split('\n')
-        .filter(
-          (line) => !/^- \*\*(?:Session chain index|Chain cost)/u.test(line),
-        )
-        .join('\n'),
-    ).toBe(without);
+    expect(withLines).not.toBe(without);
+    expect(withoutChain(withLines)).toBe(without);
   });
 
-  test('ANSI: the long footer labels do not move the label column of any other line', async () => {
+  test('ANSI: the Session chain label does not move the label column of any other line', async () => {
     const w = await world();
     const load = await loaded(w);
     // Unwrapped, so each footer field is one line; the padding is the column.
     const style = {color: true, width: null};
     const without = renderPartOne(view(load, {}), style);
     const withLines = renderPartOne(view(load, {chainFooter: FOOTER}), style);
-    const footerLine = /^ +(?:Session chain index|Chain cost)/u;
-    expect(
-      withLines
-        .split('\n')
-        .filter((line) => !footerLine.test(stripAnsi(line)))
-        .join('\n'),
-    ).toBe(without);
-    // The longest label still has a space before its value.
-    expect(stripAnsi(withLines)).toContain(
-      'Chain cost since your usage reset: $42.54',
-    );
+    expect(withLines).not.toBe(without);
+    expect(withoutChain(withLines)).toBe(without);
+    // The nested lines carry their own labels, each with a space before its value.
+    expect(stripAnsi(withLines)).toContain('- Cost since usage reset: $67.32');
   });
 });
 
@@ -681,18 +798,23 @@ describe('thread status: the footer is read once and shown everywhere', () => {
       startIsRunningSession: true,
     });
     expect(calls[0]?.beadId).toMatch(/^t-/u);
-    const week =
-      '- **Chain cost this week:** $274.27 at API list price, 2 sessions since Sat 2026-11-28 3:00 pm';
-    const since =
-      '- **Chain cost since your usage reset:** $137.14 at API list price, since Wed 2026-12-02, between 1:57 and 2:57 am';
-    const index = '- **Session chain index:** 1 (no handoff or compaction yet)';
+    const lines = [
+      '- **Commits this session:** 0',
+      '- **Session chain:** unnamed',
+      '  - **Index:** 1 (no handoff or compaction yet)',
+      '  - **Started:** Wed 2026-11-25 5:02 pm',
+      '  - **Cost since start:** $274.27 (2 sessions)',
+      '  - **Cost this week:** $274.27 (2 sessions)',
+      '  - **Cost since usage reset:** $137.14 (1 session)',
+      '  - **Cost today:** $274.27 (2 sessions)',
+      '',
+      '* **Resume:**',
+    ].join('\n');
     const saved = readStatusBlocks(SESSION, w.env);
     if (saved.kind !== 'found') throw new Error(saved.kind);
     const savedText = saved.blocks.at(-1)?.text ?? '';
     for (const shown of [out, readFileSync(reportFile, 'utf8'), savedText]) {
-      expect(shown).toContain(index);
-      expect(shown).toContain(week);
-      expect(shown).toContain(since);
+      expect(shown).toContain(lines);
     }
   });
 
@@ -714,11 +836,19 @@ describe('thread status: the footer is read once and shown everywhere', () => {
     const out = await status(w, at(1), () =>
       Promise.reject(new Error('disk on fire')),
     );
+    const why = "measuring the chain's cost threw: disk on fire";
+    // E6b: the week is unknown, so the reset line is left out; its own line
+    // already says UNKNOWN.
     expect(out).toContain(
-      "- **Chain cost this week:** UNKNOWN: measuring the chain's cost threw: disk on fire",
-    );
-    expect(out).toContain(
-      "- **Chain cost since your usage reset:** could not check for a mid-week reset: measuring the chain's cost threw: disk on fire",
+      [
+        '- **Session chain:** unnamed',
+        '  - **Index:** 1 (no handoff or compaction yet)',
+        `  - **Started:** unknown (${why})`,
+        `  - **Cost since start:** UNKNOWN: ${why}`,
+        `  - **Cost this week:** UNKNOWN: ${why}`,
+        `  - **Cost today:** UNKNOWN: ${why}`,
+        '',
+      ].join('\n'),
     );
     expect(out).not.toContain('$0');
     expect(block(out).trimEnd().split('\n').at(-1)).toBe(PART_ONE_SEPARATOR);
@@ -729,16 +859,33 @@ describe('thread status: the footer is read once and shown everywhere', () => {
 // D8: the trim guard holds both cost lines volatile, and only them
 // ---------------------------------------------------------------------------
 
-describe('the trim guard (D8)', () => {
-  test('both cost lines normalize to the volatile value; the index does not', () => {
-    for (const label of [CHAIN_COST_WEEK_LABEL, CHAIN_COST_SINCE_RESET_LABEL]) {
-      expect(
-        normalizeBlockLine(`- **${label}:** $1.00 at API list price`),
-      ).toBe(`- **${label}:** ${VOLATILE_VALUE}`);
+describe('the trim guard (D8, E4)', () => {
+  test('each of the four cost lines normalizes to the volatile value, nested or not', () => {
+    for (const label of [
+      CHAIN_COST_SINCE_START_LABEL,
+      CHAIN_COST_WEEK_LABEL,
+      CHAIN_COST_SINCE_RESET_LABEL,
+      CHAIN_COST_TODAY_LABEL,
+    ]) {
+      expect(normalizeBlockLine(`  - **${label}:** $1.00 (2 sessions)`)).toBe(
+        `- **${label}:** ${VOLATILE_VALUE}`,
+      );
+      expect(normalizeBlockLine(`- **${label}:** UNKNOWN: no week`)).toBe(
+        `- **${label}:** ${VOLATILE_VALUE}`,
+      );
     }
-    expect(normalizeBlockLine('- **Session chain index:** 29')).toBe(
-      '- **Session chain index:** 29',
-    );
+  });
+
+  test('the chain, index and start lines are not volatile; the old labels are gone', () => {
+    for (const line of [
+      '- **Session chain:** Scorpio',
+      '- **Index:** 30',
+      '- **Started:** Thu 2026-11-26 5:02 pm',
+      '- **Chain cost this week:** $1.00 at API list price',
+      '- **Chain cost since your usage reset:** $1.00 at API list price',
+    ]) {
+      expect(normalizeBlockLine(`  ${line}`)).toBe(line);
+    }
   });
 
   test('a pasted block whose cost differs from the saved one passes; a changed index does not', async () => {
@@ -755,20 +902,16 @@ describe('the trim guard (D8)', () => {
         stopHookActive: false,
       }).action;
     expect(decide(block(out))).toBe('pass');
-    // The session spent between the saved run and the paste.
+    // The session spent between the saved run and the paste: every window.
     const spent = block(out)
-      .replace('$10.00 at API list price, 2', '$12.34 at API list price, 2')
-      .replace(
-        '$5.00 at API list price, since',
-        '$6.17 at API list price, since',
-      );
+      .replaceAll('$10.00 (2 sessions)', '$12.34 (3 sessions)')
+      .replace('$5.00 (1 session)', '$6.17 (2 sessions)');
     expect(spent).not.toBe(block(out));
+    expect(spent).not.toContain('$10.00');
+    expect(spent).not.toContain('$5.00');
     expect(decide(spent)).toBe('pass');
     // Control: the index is not volatile, so an edited one is caught.
-    const renumbered = block(out).replace(
-      '**Session chain index:** 1 (',
-      '**Session chain index:** 2 (',
-    );
+    const renumbered = block(out).replace('**Index:** 1 (', '**Index:** 2 (');
     expect(renumbered).not.toBe(block(out));
     expect(decide(renumbered)).toBe('block');
     // Control: deleting a cost line is still caught.
@@ -798,7 +941,7 @@ describe('report deltas (D9)', () => {
     const withoutCost = (out: string) =>
       block(out)
         .split('\n')
-        .filter((line) => !line.includes('**Chain cost'))
+        .filter((line) => !line.startsWith('  - **Cost '))
         .join('\n');
     expect(first).not.toBe(second);
     expect(withoutCost(second)).toBe(withoutCost(first));
@@ -832,10 +975,12 @@ describe('thread inbox --json (D6)', () => {
       'chainFooter',
       'indexUnknownReason',
       'sinceReset',
-      CHAIN_INDEX_LABEL,
+      'sinceStart',
+      CHAIN_LABEL,
+      CHAIN_COST_SINCE_START_LABEL,
       CHAIN_COST_WEEK_LABEL,
       CHAIN_COST_SINCE_RESET_LABEL,
-      'API list price',
+      CHAIN_COST_TODAY_LABEL,
     ]) {
       expect(json).not.toContain(word);
     }

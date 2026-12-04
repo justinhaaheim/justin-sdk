@@ -24,9 +24,10 @@
  * rule 7): its tokens are counted, its dollars are null, and a total that
  * includes it is null with the known part kept as an explicit lower bound.
  */
-import {createReadStream, readdirSync} from 'node:fs';
-import {join} from 'node:path';
+import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
+
+import {subagentTranscriptPaths} from './subagent-transcripts';
 
 // ---------------------------------------------------------------------------
 // Prices
@@ -460,22 +461,10 @@ export async function readTranscriptRequests(
 
 /**
  * The subagent transcripts of a main transcript, sorted. A missing
- * `subagents` folder is normal and gives []; any other failure throws.
+ * `subagents` folder is normal and gives []; any other failure throws. It
+ * lives in subagent-transcripts.ts (home-base-z2ynt.6), re-exported here.
  */
-export function subagentTranscriptPaths(mainPath: string): string[] {
-  const dir = join(mainPath.replace(/\.jsonl$/, ''), 'subagents');
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch (error) {
-    if ((error as {code?: string}).code === 'ENOENT') return [];
-    throw error;
-  }
-  return names
-    .filter((name) => name.startsWith('agent-') && name.endsWith('.jsonl'))
-    .sort()
-    .map((name) => join(dir, name));
-}
+export {subagentTranscriptPaths};
 
 export interface TranscriptCost {
   estimate: CostEstimate;

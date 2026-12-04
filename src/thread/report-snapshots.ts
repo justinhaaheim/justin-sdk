@@ -26,10 +26,12 @@ import type {EnvLike} from './paths';
 import type {
   ReportBaseline,
   ReportSnapshot,
+  ReportTurn,
   SnapshotBlock,
   SnapshotItems,
   SnapshotsRead,
   TurnEndRead,
+  TurnEndsRead,
 } from './report-delta';
 import type {NormalizedText} from './trim-guard';
 
@@ -117,7 +119,33 @@ function messageField(value: unknown): FieldRead<string> {
   return typeof value === 'string' ? {ok: true, value} : {ok: false};
 }
 
-/** One snapshot as a line of the file, every field written. */
+/**
+ * home-base-eoesm.3: a snapshot's `turn`: absent or null is undefined (every
+ * snapshot not made by `thread mod-report`); two readable times are kept;
+ * anything else makes the line malformed.
+ */
+function turnField(value: unknown): FieldRead<ReportTurn> {
+  if (value === undefined || value === null) return {ok: true, value: null};
+  if (typeof value !== 'object' || Array.isArray(value)) return {ok: false};
+  const {endedAt, startedAt} = value as {
+    endedAt?: unknown;
+    startedAt?: unknown;
+  };
+  if (
+    typeof startedAt !== 'string' ||
+    typeof endedAt !== 'string' ||
+    Number.isNaN(Date.parse(startedAt)) ||
+    Number.isNaN(Date.parse(endedAt))
+  ) {
+    return {ok: false};
+  }
+  return {ok: true, value: {endedAt, startedAt}};
+}
+
+/**
+ * One snapshot as a line of the file, every field written; `turn` only when
+ * the snapshot has one, so a line `thread status` saves is what it always was.
+ */
 function snapshotLine(entry: ReportSnapshot): string {
   return `${JSON.stringify({
     at: entry.at,
@@ -125,6 +153,7 @@ function snapshotLine(entry: ReportSnapshot): string {
     items: entry.items,
     message: entry.message,
     shownAt: entry.shownAt,
+    ...(entry.turn == null ? {} : {turn: entry.turn}),
   })}\n`;
 }
 
@@ -164,17 +193,20 @@ function parseSnapshotsText(raw: string): {
       items?: unknown;
       message?: unknown;
       shownAt?: unknown;
+      turn?: unknown;
     };
     const block = blockField(entry.block);
     const message = messageField(entry.message);
     const shownAt = shownAtField(entry.shownAt);
+    const turn = turnField(entry.turn);
     if (
       typeof entry.at !== 'string' ||
       Number.isNaN(Date.parse(entry.at)) ||
       !isItems(entry.items) ||
       !block.ok ||
       !message.ok ||
-      !shownAt.ok
+      !shownAt.ok ||
+      !turn.ok
     ) {
       malformed += 1;
       lastMalformedLine = index + 1;
@@ -186,6 +218,7 @@ function parseSnapshotsText(raw: string): {
       items: entry.items,
       message: message.value,
       shownAt: shownAt.value,
+      ...(turn.value == null ? {} : {turn: turn.value}),
     });
     snapshotLines.push(index + 1);
   }
@@ -369,6 +402,12 @@ export function saveReportSnapshot(args: {
   items: SnapshotItems;
   /** home-base-88y8m D4: the `--message` text; null or absent for none. */
   message?: string | null;
+  /**
+   * home-base-eoesm.3: `thread mod-report`'s run. The snapshot is saved shown
+   * at `shownAt` (the mod shows it, so no paste will mark it) and carries the
+   * turn it was made for. Null or absent: an ordinary `thread status` run.
+   */
+  modReport?: null | {shownAt: Date; turn: ReportTurn};
   sessionId: string;
 }): SnapshotSaveOutcome {
   const env = args.env ?? process.env;
@@ -380,14 +419,16 @@ export function saveReportSnapshot(args: {
     } catch (error) {
       if (errorCode(error) !== 'ENOENT') throw error;
     }
-    const next = [
+    const mod = args.modReport ?? null;
+    const next: ReportSnapshot[] = [
       ...parseSnapshotsText(raw).snapshots,
       {
         at: args.at.toISOString(),
         block: args.block,
         items: args.items,
         message: args.message ?? null,
-        shownAt: null,
+        shownAt: mod == null ? null : mod.shownAt.toISOString(),
+        ...(mod == null ? {} : {turn: mod.turn}),
       },
     ].slice(-REPORT_SNAPSHOTS_KEPT);
     writeSnapshots(path, next);
@@ -453,19 +494,24 @@ export function markReportsShown(args: {
 }
 
 /**
- * The time of the transcript's newest `turn_duration` record: the end of
- * Claude's previous turn (pkg CLAUDE.md, Gotchas: never the message log's
- * `event: "Stop"`, which is rewritten as `backfill`; a Stop a hook blocked
- * writes only `stop_hook_summary`, so it is not a turn end). Read from the
- * end in a window that grows fourfold until a record is found or the whole
- * file was read, so a long current turn cannot hide the previous turn's end.
- * The record's shape is transcriptMarkOf's, so a subagent's record never
- * counts.
+ * The ends of the transcript's newest turns (`turn_duration` records), newest
+ * first: up to `count` of them, and only those dated before `beforeMs` when it
+ * is given (home-base-eoesm.6 F8: `thread mod-report` runs after its own
+ * turn's record is written, so it asks for the ends before its turn began).
+ * Never the message log's `event: "Stop"`, which is rewritten as `backfill`
+ * (pkg CLAUDE.md, Gotchas); a Stop a hook blocked writes only
+ * `stop_hook_summary`, so it is not a turn end. Read from the end in a window
+ * that grows fourfold until enough records are found or the whole file was
+ * read, so a long current turn cannot hide the previous turn's end. The
+ * record's shape is transcriptMarkOf's, so a subagent's record never counts.
+ * A record with no timestamp, or (with `beforeMs`) one whose time cannot be
+ * read, fails the read: whatever it hides is not skipped.
  */
-export function readNewestTurnEnd(
+export function readTurnEnds(
   path: string,
+  want: {beforeMs: null | number; count: number},
   firstWindow: number = TURN_END_FIRST_WINDOW,
-): TurnEndRead {
+): TurnEndsRead {
   let fd: number;
   try {
     fd = openSync(path, 'r');
@@ -503,6 +549,7 @@ export function readNewestTurnEnd(
       // after a final newline, or a line Claude Code is still writing.
       if (window < size) lines.shift();
       lines.pop();
+      const ends: string[] = [];
       for (let index = lines.length - 1; index >= 0; index -= 1) {
         const line = lines[index] ?? '';
         if (!line.includes('turn_duration')) continue;
@@ -517,12 +564,25 @@ export function readNewestTurnEnd(
         if (mark.at == null) {
           return {
             kind: 'failed',
-            reason: `the newest turn_duration record in ${path} has no timestamp`,
+            reason: `the ${ends.length === 0 ? 'newest' : 'second newest'} turn_duration record in ${path} has no timestamp`,
           };
         }
-        return {at: mark.at, kind: 'found'};
+        if (want.beforeMs != null) {
+          const atMs = Date.parse(mark.at);
+          if (Number.isNaN(atMs)) {
+            return {
+              kind: 'failed',
+              reason: `a turn_duration record in ${path} has an unreadable time ${JSON.stringify(mark.at)}`,
+            };
+          }
+          if (atMs >= want.beforeMs) continue;
+        }
+        ends.push(mark.at);
+        if (ends.length >= want.count) return {ends, kind: 'found'};
       }
-      if (window >= size) return {kind: 'none'};
+      if (window >= size) {
+        return ends.length === 0 ? {kind: 'none'} : {ends, kind: 'found'};
+      }
       window = Math.min(size, window * 4);
     }
   } catch (error) {
@@ -533,6 +593,20 @@ export function readNewestTurnEnd(
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The time of the transcript's newest `turn_duration` record: the end of
+ * Claude's previous turn (readTurnEnds, one end, no time limit).
+ */
+export function readNewestTurnEnd(
+  path: string,
+  firstWindow: number = TURN_END_FIRST_WINDOW,
+): TurnEndRead {
+  const read = readTurnEnds(path, {beforeMs: null, count: 1}, firstWindow);
+  if (read.kind !== 'found') return read;
+  const [at] = read.ends;
+  return at == null ? {kind: 'none'} : {at, kind: 'found'};
 }
 
 /**

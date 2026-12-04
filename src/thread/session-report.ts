@@ -49,8 +49,10 @@ import type {RelatedEpics} from './related-epics';
 import type {
   LeftQuestionRead,
   ReportDelta,
+  ReportTurn,
   SnapshotBlock,
 } from './report-delta';
+import type {SnapshotSaveOutcome} from './report-snapshots';
 import type {CodeReviewsLoad} from './review-findings';
 import type {ActionLine, OptionalLine} from './session-card';
 import type {CreatedBeads} from './session-created';
@@ -84,6 +86,7 @@ import {
   type ChainCostRead,
   readChainCost,
   type ReadChainCostInput,
+  unknownChainCostRead,
 } from './chain-cost';
 import {registryChainNamer} from './chain-names';
 import {successorsOf} from './chain-step';
@@ -113,6 +116,11 @@ import {
 } from './handoff-view';
 import {leftQuestionReads, resolveMessageQuestions} from './message-questions';
 import {
+  modModeFallbackLine,
+  reportByModMode,
+  writeModPending,
+} from './mod-report-state';
+import {
   chainRequestList,
   readChainRequests,
   realChainRequestReaders,
@@ -140,6 +148,7 @@ import {questionsLeftSince} from './report-delta';
 import {
   blockShownIn,
   newestShownMessage,
+  readTurnEnds,
   reportBaselineFor,
   saveReportSnapshot,
   snapshotBlockOf,
@@ -311,6 +320,11 @@ export type ReportLoad =
        */
       questionsIncomplete: null | string;
       /**
+       * componentConfig.thread.reportByMod (home-base-eoesm D4): the knob
+       * alone; mod mode also needs the mod's marker (mod-report-state.ts).
+       */
+      reportByMod: boolean;
+      /**
        * home-base-l2ejg.5 (D7): each request's state line, by request id,
        * following the handoff chain when this session has a successor.
        */
@@ -347,6 +361,8 @@ async function knobOn(
       defaultUsedPrompt: boolean;
       handoffSuccessor: boolean;
       ok: true;
+      /** componentConfig.thread.reportByMod (home-base-eoesm D4). */
+      reportByMod: boolean;
       shortLabels: boolean;
       titleSummary: boolean;
       trimGuard: boolean;
@@ -362,6 +378,7 @@ async function knobOn(
         defaultUsedPrompt: config.defaultUsedPrompt,
         handoffSuccessor: config.handoff.successor,
         ok: true,
+        reportByMod: config.reportByMod,
         shortLabels: config.nameWorkspaces && config.workspaceDescription,
         titleSummary: config.titleSummary,
         trimGuard: config.trimGuard,
@@ -660,6 +677,7 @@ async function loadForReport(input: {
     overarching: knob.titleSummary ? overarchingFactsOf(model, input) : null,
     pickup,
     questionsIncomplete: pickupQuestionsWords(pickup),
+    reportByMod: knob.reportByMod,
     requestStates: requestStatesOf({
       lookup,
       session: chainSessionOf(model, status, {
@@ -713,6 +731,15 @@ export interface ThreadStatusOptions extends CommonOptions {
    */
   message?: string | null;
   /**
+   * home-base-eoesm.3: set only by `thread mod-report` (never from the CLI).
+   * The run is the session's own whatever CLAUDE_CODE_SESSION_ID says (the mod
+   * names the session); `message` is the answer, already read (null for an
+   * empty one); the snapshot is saved shown, with the turn; nothing is printed
+   * on stdout (it belongs to mod-report's JSON line) and no trim guard block
+   * is saved (nothing pastes this report).
+   */
+  modReport?: ModReportRun | null;
+  /**
    * home-base-5uu56.2.5: the readers of the moved-question check; absent =
    * the real ones (the sessions index and br). For tests.
    */
@@ -728,6 +755,82 @@ export interface ThreadStatusOptions extends CommonOptions {
    */
   reportFile?: string | null;
   sessionId: string | null;
+}
+
+/** home-base-eoesm.3: what `thread mod-report` asks of the report path. */
+export interface ModReportRun {
+  message: null | string;
+  shownAt: Date;
+  turn: ReportTurn;
+}
+
+/** home-base-eoesm.3: the core's exit code and what its snapshot save did. */
+export interface ThreadStatusResult {
+  code: number;
+  /** Null when no snapshot was saved (not the session's own run, or none). */
+  snapshot: null | SnapshotSaveOutcome;
+}
+
+/** home-base-eoesm D5: the second line of `thread status` in mod mode. */
+export const REPORT_BY_MOD_LINE = 'REPORT BY MOD: ON';
+
+/**
+ * home-base-eoesm D5: the steps `thread status` prints in mod mode, in place
+ * of Part 1. Plain words for Claude; one item each.
+ */
+export const REPORT_BY_MOD_STEPS: readonly (readonly Piece[])[] = [
+  [
+    'The status-report mod shows Justin the status report after your turn ends, and sends him the report file. It puts your final message in the report under From Claude.',
+  ],
+  [
+    'Your final message is your own part only, as markdown: Answers, Things you should know, Deviations, What I learned. Justin sees it in full as your answer.',
+  ],
+  [
+    'Do not paste the status block. Do not run ',
+    {code: 'thread status'},
+    ' with ',
+    {code: '--message'},
+    ' or ',
+    {code: '--report-file'},
+    '. Do not send the report file.',
+  ],
+  [
+    'Act on What to mark below, as always. When Justin asks for the full report in chat, ',
+    {code: sdkRun('thread status --full')},
+    ' prints it to paste, as before.',
+  ],
+];
+
+/**
+ * readMessageFile's rules on text already read: line endings normalised and
+ * trailing blank lines trimmed, and a line the block's bounds read refused.
+ * An empty text is `''` here (home-base-eoesm.3: an empty answer still gets
+ * its report); readMessageFile refuses it.
+ */
+export function messageTextOf(
+  raw: string,
+): {ok: false; why: string} | {ok: true; text: string} {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length > 0 && (lines.at(-1) ?? '').trim() === '') lines.pop();
+  if (lines.length === 0) return {ok: true, text: ''};
+  const text = lines.join('\n');
+  const bound = lines.findIndex(
+    (line) => isRuleLine(line) || isSeparatorLine(line),
+  );
+  if (bound !== -1) {
+    return {
+      ok: false,
+      why: `line ${bound + 1} is a line of 🛑 or ♒ (or ─), which would end the report block early`,
+    };
+  }
+  const om = lines.findIndex(isOmRuleLine);
+  if (om !== -1) {
+    return {
+      ok: false,
+      why: `line ${om + 1} is a line of 🕉, which would end the report block early`,
+    };
+  }
+  return {ok: true, text};
 }
 
 /**
@@ -751,27 +854,9 @@ export function readMessageFile(
       why: `it could not be read: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
-  while (lines.length > 0 && (lines.at(-1) ?? '').trim() === '') lines.pop();
-  if (lines.length === 0) return {ok: false, why: 'it is empty'};
-  const text = lines.join('\n');
-  const bound = lines.findIndex(
-    (line) => isRuleLine(line) || isSeparatorLine(line),
-  );
-  if (bound !== -1) {
-    return {
-      ok: false,
-      why: `line ${bound + 1} is a line of 🛑 or ♒ (or ─), which would end the report block early`,
-    };
-  }
-  const om = lines.findIndex(isOmRuleLine);
-  if (om !== -1) {
-    return {
-      ok: false,
-      why: `line ${om + 1} is a line of 🕉, which would end the report block early`,
-    };
-  }
-  return {ok: true, text};
+  const text = messageTextOf(raw);
+  if (text.ok && text.text === '') return {ok: false, why: 'it is empty'};
+  return text;
 }
 
 /** D4: the stderr line for a refused `--message` file. */
@@ -1326,6 +1411,26 @@ function statusPartOneView(
   });
 }
 
+/** The steps block, in the style `thread status` prints. */
+export function reportByModStepsBlock(style: OutputStyle): string {
+  if (style.color) {
+    return [
+      sectionHeader('Report by mod: your steps', {color: true, emoji: '📮'}),
+      ...REPORT_BY_MOD_STEPS.map((step) =>
+        wrapHanging(`${paint('-', ['dim'], true)} ${pieces(step, true)}`, {
+          hang: BODY_COLUMN + 2,
+          indent: BODY_COLUMN,
+          width: style.width,
+        }),
+      ),
+    ].join('\n\n');
+  }
+  return [
+    '**Report by mod: your steps:**',
+    ...REPORT_BY_MOD_STEPS.map((step) => `- ${pieces(step, false)}`),
+  ].join('\n\n');
+}
+
 export function renderThreadStatus(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
@@ -1348,6 +1453,12 @@ export function renderThreadStatus(
     message?: null | string;
     /** home-base-88y8m D5: the ids the message names, resolved. */
     messageQuestions?: MessageQuestions | null;
+    /**
+     * home-base-eoesm.6 F8: the loud line (modModeFallbackLine) printed under
+     * the first line, above Part 1, when the mod loaded in this session but is
+     * not shown running. Absent or null: no line.
+     */
+    modFallbackLine?: null | string;
     now: Date;
     /** home-base-1rxt0.4 D4: why some questions got no id in this run. */
     questionIdProblems?: readonly string[];
@@ -1356,13 +1467,22 @@ export function renderThreadStatus(
      * they were filed (checkQuestionMoves). Absent or null: not checked.
      */
     questionMoves?: null | QuestionMoves;
+    /**
+     * home-base-eoesm D5: this session is in mod mode and the run is plain
+     * `thread status`. The mode line and the steps replace Part 1. Absent or
+     * false: the output is what it always was.
+     */
+    reportByMod?: boolean;
     style: OutputStyle;
     timeZone?: string;
   },
 ): string {
   const {style} = options;
+  const reportByMod = options.reportByMod === true;
   const view = statusPartOneView(load, options);
-  const partOne = renderPartOne(view, style);
+  const partOne = reportByMod
+    ? reportByModStepsBlock(style)
+    : renderPartOne(view, style);
   const marks = [
     ...whatToMark(load.model, load.status, load.created, {
       ...(load.overarching != null ? {overarching: load.overarching} : {}),
@@ -1425,8 +1545,13 @@ export function renderThreadStatus(
     pickupLine == null
       ? []
       : [style.color ? `${pad(2)}${pickupLine}` : pickupLine];
+  const fallback = options.modFallbackLine ?? null;
   return spacedList([
-    SESSION_BEADS_ENABLED_LINE,
+    reportByMod
+      ? `${SESSION_BEADS_ENABLED_LINE}\n${REPORT_BY_MOD_LINE}`
+      : fallback == null
+        ? SESSION_BEADS_ENABLED_LINE
+        : `${SESSION_BEADS_ENABLED_LINE}\n${style.color ? paint(fallback, ['bold', 'yellow'], true) : fallback}`,
     partOne,
     markBlock,
     ...pickupLines,
@@ -1512,16 +1637,13 @@ async function chainFooterOf(
     now: Date;
     own: boolean;
     read: (input: ReadChainCostInput) => Promise<ChainCostRead>;
+    timeZone: string | undefined;
   },
 ): Promise<ChainFooterInput> {
   const bead = load.model.beads.session;
   let cost: ChainCostRead;
   if (bead == null) {
-    const reason = 'the session bead was not found';
-    cost = {
-      sinceReset: {kind: 'couldNotCheck', reason},
-      week: {kind: 'unknown', reason},
-    };
+    cost = unknownChainCostRead('the session bead was not found');
   } else {
     try {
       cost = await input.read({
@@ -1530,45 +1652,54 @@ async function chainFooterOf(
         env: input.env,
         nowMs: input.now.getTime(),
         startIsRunningSession: input.own,
+        ...(input.timeZone == null ? {} : {timeZone: input.timeZone}),
       });
     } catch (error) {
       // readChainCost never throws; a reader passed in by a caller might.
-      const reason = `measuring the chain's cost threw: ${errorText(error)}`;
-      cost = {
-        sinceReset: {kind: 'couldNotCheck', reason},
-        week: {kind: 'unknown', reason},
-      };
+      cost = unknownChainCostRead(
+        `measuring the chain's cost threw: ${errorText(error)}`,
+      );
     }
   }
   return {cost, indexUnknownReason: indexUnknownReasonOf(load, input.env)};
 }
 
-/** `thread status`: print, return the exit code. */
-export async function runThreadStatus(
+/**
+ * runThreadStatus's body, and (home-base-eoesm.3 item 3) the one report path
+ * `thread mod-report` reuses, with `modReport` set: the report file it writes
+ * is what `thread status --changes --message <file> --report-file <path>`
+ * writes, from the same code.
+ */
+export async function threadStatusCore(
   options: ThreadStatusOptions,
-): Promise<number> {
+): Promise<ThreadStatusResult> {
+  const done = (code: number): ThreadStatusResult => ({code, snapshot: null});
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const now = options.now ?? new Date();
   const style = options.style ?? outputStyle(process.stdout);
+  const modReport = options.modReport ?? null;
   // home-base-zoaly D1: once per run, for the Pane line and every Its tab line.
   const focusRoot = options.focusRoot ?? resolveFocusRoot(cwd);
   // home-base-88y8m D1: one prints only what changed, the other every
   // question in full; refused before anything is read or written.
   if (options.changes === true && options.full === true) {
     console.error(CHANGES_WITH_FULL_REFUSAL);
-    return 2;
+    return done(2);
   }
   // home-base-88y8m D4: read before anything is loaded, printed or saved, so a
   // message that cannot be shown stops the run instead of being dropped.
-  let message: null | string = null;
+  // home-base-eoesm.3: mod-report hands its answer in, already read.
+  let message: null | string = modReport?.message ?? null;
   const messagePath =
-    options.message == null ? null : resolve(cwd, options.message);
+    modReport != null || options.message == null
+      ? null
+      : resolve(cwd, options.message);
   if (messagePath != null) {
     const read = readMessageFile(messagePath);
     if (!read.ok) {
       console.error(messageFileRefusedLine(messagePath, read.why));
-      return 2;
+      return done(2);
     }
     message = read.text;
   }
@@ -1607,7 +1738,10 @@ export async function runThreadStatus(
   }
   if (load.kind === 'disabled') {
     // Exit 0: "off" is an answer the rule branches on, not a failure (D6).
-    console.log(refusalLines('thread status', load).join('\n'));
+    // home-base-eoesm.3: mod-report's stdout is its JSON line alone.
+    (modReport == null ? console.log : console.error)(
+      refusalLines('thread status', load).join('\n'),
+    );
     // home-base-88y8m D2: a report file was asked for and none was written,
     // so this is a failure for that caller, said on stderr. home-base-88y8m.8
     // R5: so is a message that went into no report.
@@ -1624,7 +1758,7 @@ export async function runThreadStatus(
       );
       failed = true;
     }
-    return failed ? 1 : 0;
+    return done(failed ? 1 : 0);
   }
   if (load.kind !== 'loaded') {
     console.error(refusalLines('thread status', load).join('\n'));
@@ -1638,7 +1772,7 @@ export async function runThreadStatus(
         reportFileFailedLine(reportPath, 'there is no report to write'),
       );
     }
-    return 1;
+    return done(1);
   }
   // home-base-7761p.23 D2: BEFORE anything is printed, because sessions pipe
   // this through `| head` and a closed pipe must not lose the save. Always the
@@ -1646,7 +1780,56 @@ export async function runThreadStatus(
   // prints ANSI. Only the session running the command: a run of `--session
   // <other>` saves nothing, because a session on an old SDK saves nothing itself
   // and would be held to a block its own paste can never match.
-  const own = env.CLAUDE_CODE_SESSION_ID === load.model.sessionId;
+  // home-base-eoesm.3: mod-report runs for the session it names, which is the
+  // session whose turn just ended, so its run is that session's own.
+  const own =
+    modReport != null || env.CLAUDE_CODE_SESSION_ID === load.model.sessionId;
+  // home-base-eoesm.3 (conductor addition): mod mode for this session, read
+  // once, before anything is written, because F5 below changes what is.
+  // home-base-eoesm.6 F8: it needs evidence that the mod ran at the end of the
+  // previous turn; this run is inside a turn, which has written no turn_duration
+  // yet, so the transcript's two newest are the previous turn's end and the one
+  // before it. Not read in mod-report's own run: that runs after its turn's
+  // record, and nothing it does depends on the mode (it prints no stdout and
+  // writes no pending.json).
+  const {transcript} = load.model;
+  const modMode =
+    load.reportByMod && modReport == null
+      ? reportByModMode({
+          env,
+          knob: true,
+          sessionId: load.model.sessionId,
+          turnEnds: () =>
+            transcript.path == null
+              ? {
+                  kind: 'failed',
+                  reason: transcript.lastRecordAt.ok
+                    ? 'the transcript path is not known'
+                    : transcript.lastRecordAt.reason,
+                }
+              : readTurnEnds(transcript.path, {beforeMs: null, count: 2}),
+        })
+      : null;
+  const inModMode = modMode?.on === true;
+  // F8: the mod loaded here but is not shown running: one loud line above
+  // Part 1, and the paste path.
+  const fallbackLine = modMode == null ? null : modModeFallbackLine(modMode);
+  // home-base-eoesm.6 F5: in mod mode the mod makes the report, so the
+  // session's own run with --message or --report-file is a plain run: the
+  // steps printed, no report file, pending.json still written, exit 0.
+  // Otherwise a session acting on habit pastes the block and sends the file,
+  // and the mod reports the same turn again. A `--session <other>` run and
+  // mod-report's own run keep every flag, as does any run outside mod mode.
+  // The message file was still read and checked above, before the load: an
+  // unreadable one is exit 2 in every mode.
+  const asPlain =
+    inModMode &&
+    own &&
+    modReport == null &&
+    (messagePath != null || reportPath != null);
+  if (asPlain) message = null;
+  const reportTo = asPlain ? null : reportPath;
+  const fullAsked = options.full === true && !asPlain;
   // home-base-1rxt0.4 D4, home-base-4wfoz D2: an open question with no id
   // from the machine-wide counter (filed before it existed, even one holding
   // an old per-chain id, or when no number could be handed out) gets one now,
@@ -1711,9 +1894,9 @@ export async function runThreadStatus(
                 : load.model.transcript.lastRecordAt.reason,
             },
     }),
-    compact: load.compactQuestions && options.full !== true,
+    compact: load.compactQuestions && !fullAsked,
   };
-  const changesOnly = options.changes === true;
+  const changesOnly = options.changes === true && !asPlain;
   // home-base-6xvia D6: the footer's chain index and chain cost, read ONCE
   // and shown in the report file, the saved block and the printed block alike.
   const chainFooter = await chainFooterOf(load, {
@@ -1722,6 +1905,7 @@ export async function runThreadStatus(
     now,
     own,
     read: options.readChainCost ?? readChainCost,
+    timeZone: options.timeZone,
   });
   // home-base-88y8m D5: the question ids the message names, looked up ONCE
   // (the lookup reads every export the sessions index knows) and shown in the
@@ -1766,7 +1950,7 @@ export async function runThreadStatus(
   // before the chat block is built, because that block folds questions only
   // when this file holds them in full.
   let reportFileError: string | null = null;
-  if (reportPath != null) {
+  if (reportTo != null) {
     const fileView = statusPartOneView(load, {
       chainFooter,
       delta: {...delta, compact: false},
@@ -1778,11 +1962,11 @@ export async function runThreadStatus(
       timeZone: options.timeZone,
     });
     reportFileError = writeReportFile(
-      reportPath,
+      reportTo,
       renderPartOne(fileView, PLAIN_STYLE),
     );
   }
-  const foldUnknown = reportPath != null && reportFileError == null;
+  const foldUnknown = reportTo != null && reportFileError == null;
   const view = statusPartOneView(load, {
     chainFooter,
     changesOnly,
@@ -1804,13 +1988,19 @@ export async function runThreadStatus(
   const blockText = renderPartOne(view, PLAIN_STYLE);
   // Only the session's own run saves, like the block below: a `--session
   // <other>` run must not become another session's last report.
+  let snapshot: null | SnapshotSaveOutcome = null;
   if (own) {
-    const snapshot = saveReportSnapshot({
+    snapshot = saveReportSnapshot({
       at: now,
       block: snapshotBlockOf(blockText),
       env,
       items: view.snapshot,
       message,
+      // home-base-eoesm.3: shown when saved, and counted by its turn.
+      modReport:
+        modReport == null
+          ? null
+          : {shownAt: modReport.shownAt, turn: modReport.turn},
       sessionId: load.model.sessionId,
     });
     if (snapshot.kind === 'failed') {
@@ -1818,6 +2008,31 @@ export async function runThreadStatus(
         `thread status: could not save what this report shows at ${snapshot.path}, so this report can never count as one Justin saw: the next turn's report compares with an earlier report he saw, or, with none, prints every question in full: ${snapshot.error}`,
       );
     }
+  }
+  // home-base-eoesm.3 (conductor addition): the session's own run in mod
+  // mode, any flags, writes pending.json, which the runner mod gates its
+  // `thread mod-report` process on. Before stdout, like the saves above; a
+  // failure is a stderr line.
+  if (inModMode && own && modReport == null) {
+    const pendingError = writeModPending({
+      at: now,
+      env,
+      sessionId: load.model.sessionId,
+    });
+    if (pendingError != null) {
+      console.error(
+        `thread status: could not write pending.json for the status-report mod, so it may show no report this turn: ${pendingError}`,
+      );
+    }
+  }
+  // home-base-eoesm.3: the file is mod-report's whole product. Nothing pastes
+  // this report, so no trim guard block, and stdout is its JSON line.
+  if (modReport != null) {
+    if (reportTo != null && reportFileError != null) {
+      console.error(reportFileFailedLine(reportTo, reportFileError));
+      return {code: 1, snapshot};
+    }
+    return {code: 0, snapshot};
   }
   if (load.trimGuard && own) {
     const saved = saveStatusBlock({
@@ -1840,14 +2055,32 @@ export async function runThreadStatus(
     readers: options.questionMoveReaders ?? realQuestionMoveReaders(env),
     sessionBeadId: load.model.sessionBeadId,
   });
+  // home-base-eoesm D5: plain `thread status` in a session in mod mode prints
+  // the steps for that mode in place of Part 1. --changes or --full alone
+  // prints what it always did; the session's own run with --message or
+  // --report-file is a plain run (home-base-eoesm.6 F5, asPlain above).
+  const reportByMod =
+    asPlain ||
+    (inModMode &&
+      options.changes !== true &&
+      options.full !== true &&
+      messagePath == null &&
+      reportPath == null);
   await writeStdout(
-    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
+    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, modFallbackLine: fallbackLine, now, questionIdProblems, questionMoves, reportByMod, style, timeZone: options.timeZone})}\n`,
   );
-  if (reportPath != null && reportFileError != null) {
-    console.error(reportFileFailedLine(reportPath, reportFileError));
-    return 1;
+  if (reportTo != null && reportFileError != null) {
+    console.error(reportFileFailedLine(reportTo, reportFileError));
+    return {code: 1, snapshot};
   }
-  return 0;
+  return {code: 0, snapshot};
+}
+
+/** `thread status`: print, return the exit code. */
+export async function runThreadStatus(
+  options: ThreadStatusOptions,
+): Promise<number> {
+  return (await threadStatusCore(options)).code;
 }
 
 // ---------------------------------------------------------------------------

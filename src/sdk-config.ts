@@ -70,6 +70,7 @@ import {
   THREAD_DEFAULT_OPEN_SINCE,
   THREAD_DEFAULT_PINNED_PROJECTS,
   THREAD_DEFAULT_RECORDS,
+  THREAD_DEFAULT_REPORT_BY_MOD,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
   THREAD_DEFAULT_STAGES,
@@ -704,6 +705,12 @@ const componentConfigSchema = z
           .describe(
             'The bd workspace holding `thread` and `ask` beads (home-base-p1uj.11). DEFAULT ~/Dev/threads. Overridden by the JUSTIN_THREADS_REPO_DIR env var, which outranks both config files.',
           ),
+        reportByMod: z
+          .boolean()
+          .optional()
+          .describe(
+            'STATUS REPORT BY MOD (home-base-eoesm, built 2026-12-04). DEFAULT FALSE. Takes effect only in a session where the status-report mod wrote its marker <threads state dir>/mod-reports/<session id>/loaded.json, and only while the mod is shown running: it rewrites the marker at the end of every turn, and a marker older than the end of the previous turn, or a pending.json from that turn left untaken, puts the session back on the paste path with one loud line above Part 1. Without the marker nothing changes. On, with the mod running: plain `thread status` prints `REPORT BY MOD: ON` under `SESSION BEADS: ENABLED` and, in place of Part 1, the steps for this mode (your final message is your own part; do not paste the block; do not send the report file), then What to mark and the verdict. At the end of a work turn the mod runs `thread mod-report`, which writes the full report to <threads state dir>/mod-reports/<session id>/report-<time>.md and names it in latest.json, and the mod shows it to Justin and sends him the file. `--full`, `--changes`, `--message` and `--report-file` work as before. The Stop hook never sends such a session back for a missing block. Off: everything as before.',
+          ),
         requestMessage: z
           .boolean()
           .optional()
@@ -1136,6 +1143,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     records: THREAD_DEFAULT_RECORDS,
     render: {emojiHeader: THREAD_DEFAULT_EMOJI_HEADER},
     repoDir: '~/Dev/threads',
+    reportByMod: THREAD_DEFAULT_REPORT_BY_MOD,
     requestMessage: THREAD_DEFAULT_REQUEST_MESSAGE,
     sessionBeads: THREAD_DEFAULT_SESSION_BEADS,
     spawn: SPAWN_DEFAULTS,

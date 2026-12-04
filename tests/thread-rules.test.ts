@@ -39,6 +39,7 @@ import {runInstall} from '../src/install';
 import {buildComponentListing, renderComponentListing} from '../src/list';
 import {removeComponent, runRemove} from '../src/remove';
 import {SDK_HANDOFF_CALL} from '../src/sdk-invocation';
+import {REPORT_BY_MOD_LINE} from '../src/thread/session-report';
 import {
   FULL_REPORT_COMMAND_FILE,
   SDK_COMMAND_MARKER,
@@ -211,6 +212,19 @@ describe('the templates', () => {
     expect(text).toContain('disable-model-invocation: true');
     expect(text).toContain('bun run justin-sdk thread status --full');
     expect(text).toContain(SDK_COMMAND_MARKER);
+  });
+
+  test('the status report rule branches on the exact mode line thread status prints in mod mode (home-base-eoesm.5)', () => {
+    const text = template('status-report-format.md');
+    expect(text).toContain(
+      `**Where \`thread status\` prints \`${REPORT_BY_MOD_LINE}\` as its second line, the status-report mod sends the report after your turn ends.**`,
+    );
+    expect(text).toContain(
+      `## Send the report\n\nWhere \`thread status\` printed \`${REPORT_BY_MOD_LINE}\`, skip this section`,
+    );
+    expect(text).toContain(
+      'A `/status-report` command line from the status-report plugin in the conversation is the mod showing Justin the report; it needs no reply.',
+    );
   });
 
   test('the status report rule sends the full report as a file and pastes only what changed, as the mayor skill does (home-base-13h2s.8, home-base-5igc3.4 D6)', () => {

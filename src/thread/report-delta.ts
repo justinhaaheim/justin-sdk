@@ -78,6 +78,15 @@ export interface SnapshotBlock {
   lines: number;
 }
 
+/**
+ * home-base-eoesm.3 item 4: the turn a `thread mod-report` snapshot was made
+ * for, as the mod passed it (`--turn-started`, `--turn-ended`).
+ */
+export interface ReportTurn {
+  endedAt: string;
+  startedAt: string;
+}
+
 /** What one `thread status` run showed, saved in local state (D6). */
 export interface ReportSnapshot {
   at: string;
@@ -92,6 +101,13 @@ export interface ReportSnapshot {
   message: string | null;
   /** When a final assistant message first held its block; null until then. */
   shownAt: string | null;
+  /**
+   * home-base-eoesm.3: present only on a snapshot `thread mod-report` made,
+   * after the turn it reports on had ended. It is shown when it is saved (the
+   * mod shows it), and it counts as the report at the end of that turn
+   * (chooseBaseline). Absent on every other snapshot.
+   */
+  turn?: ReportTurn;
 }
 
 /**
@@ -371,16 +387,50 @@ export type TurnEndRead =
   | {kind: 'failed'; reason: string}
   | {kind: 'none'};
 
+/**
+ * home-base-eoesm.6 F8: the ends of the newest turns, newest first (at most as
+ * many as asked for, at least one when found).
+ */
+export type TurnEndsRead =
+  | {ends: readonly string[]; kind: 'found'}
+  | {kind: 'failed'; reason: string}
+  | {kind: 'none'};
+
 /** This session's saved snapshots, oldest first. */
 export type SnapshotsRead =
   | {kind: 'found'; snapshots: readonly ReportSnapshot[]}
   | {kind: 'none'}
   | {kind: 'unknown'; reason: string};
 
+function atOrBefore(iso: string, endMs: number): boolean {
+  const ms = Date.parse(iso);
+  return !Number.isNaN(ms) && ms <= endMs;
+}
+
+/**
+ * home-base-eoesm.3 item 4: a `thread mod-report` snapshot is saved about 2 s
+ * AFTER its turn ended, so its `at` never passes atOrBefore against that
+ * turn's end. It counts as the report at the end of the turn it was made for:
+ * that turn ended by `endMs` when the turn STARTED before it, or ENDED at or
+ * before it. Either is enough, because the mod's clock and the transcript's
+ * `turn_duration` stamp may differ by milliseconds, and a turn starts well
+ * before it ends; a snapshot for a later turn fails both. An unreadable time
+ * fails its own test.
+ */
+function modTurnEndedBy(turn: ReportTurn, endMs: number): boolean {
+  const startedMs = Date.parse(turn.startedAt);
+  return (
+    (!Number.isNaN(startedMs) && startedMs < endMs) ||
+    atOrBefore(turn.endedAt, endMs)
+  );
+}
+
 /**
  * D6: the newest SHOWN snapshot saved at or before the end of the previous
  * turn (F1). None shown is the first report: nothing marked, every question in
  * full. The transcript is read only when there are snapshots to choose from.
+ * home-base-eoesm.3: a snapshot `thread mod-report` made counts by its turn
+ * (modTurnEndedBy), not by when it was saved.
  */
 export function chooseBaseline(
   snapshots: SnapshotsRead,
@@ -413,8 +463,11 @@ export function chooseBaseline(
     const snapshot = snapshots.snapshots[index];
     // F1: a report nobody pasted is not a report Justin saw.
     if (snapshot?.shownAt == null) continue;
-    const atMs = Date.parse(snapshot.at);
-    if (!Number.isNaN(atMs) && atMs <= endMs) {
+    if (
+      snapshot.turn == null
+        ? atOrBefore(snapshot.at, endMs)
+        : modTurnEndedBy(snapshot.turn, endMs)
+    ) {
       return {kind: 'found', snapshot, source: {kind: 'own'}};
     }
   }

@@ -1066,6 +1066,11 @@ function statusWorld(knobs: Record<string, unknown>): StatusWorld {
     CHORES_STATE_DIR: join(sb.path, 'chores-state'),
     CLAUDE_CODE_ENTRYPOINT: 'cli',
     CLAUDE_CODE_SESSION_ID: SESSION,
+    // home-base-z2ynt.5: the footer's week and reset read these. Unset, the
+    // in-process run read this Mac's real usage files while the piped run
+    // read the runner's, and the two blocks differed by the reset line.
+    CLAUDE_USAGE_DATA_DIR: join(sb.path, 'usage-data'),
+    CLAUDE_USAGE_STATE_DIR: join(sb.path, 'usage-state'),
     CMUX_SURFACE_ID: undefined,
     CMUX_WORKSPACE_ID: undefined,
     JUSTIN_SDK_HEALTH_NOTICES: 'off',

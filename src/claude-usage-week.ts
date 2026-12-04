@@ -220,9 +220,11 @@ function historyReadings(
  * under 10 % is not found.
  *
  * CRITICAL RULE 7. A source that exists and cannot be read makes the answer
- * unknown, with its reason. A missing source is skipped and named, when the
- * other was read. Neither read, or no reading of either inside the week, is
- * unknown: "none" always means readings were checked and held no drop.
+ * unknown, with its reason. A missing source is skipped and named in
+ * `missing`. home-base-z2ynt.5 E6b (the conductor, 2026-12-04): no source, or
+ * no reading inside the week yet, is "none", because no drop was seen; Justin
+ * wants the reset figure only "if there HAS been a reset". "none" never hides
+ * an unreadable file.
  */
 export function findMidWeekReset(input: {
   history: StatuslineHistoryRead;
@@ -247,12 +249,9 @@ export function findMidWeekReset(input: {
     used.push('statusline.jsonl');
     readings.push(...historyReadings(history));
   }
-  if (used.length === 0) {
-    return {
-      kind: 'unknown',
-      reason: `neither ${missing.join(' nor ')} exists, so a mid-week reset cannot be looked for`,
-    };
-  }
+  // home-base-z2ynt.5 E6b: no file and no reading this week both mean no drop
+  // was seen, so no reset: "none", with the missing files named. Only a file
+  // that exists and cannot be read (above) is "could not check".
   const inWeek = readings
     .filter(
       (reading) =>
@@ -263,12 +262,6 @@ export function findMidWeekReset(input: {
     .sort((a, b) =>
       a.atMs === b.atMs ? a.source.localeCompare(b.source) : a.atMs - b.atMs,
     );
-  if (inWeek.length === 0) {
-    return {
-      kind: 'unknown',
-      reason: `${used.join(' and ')} ${used.length === 1 ? 'holds' : 'hold'} no weekly reading since the week began, ${iso(week.startMs)}, so a mid-week reset cannot be looked for`,
-    };
-  }
   let found: MidWeekReset | null = null;
   for (let index = 1; index < inWeek.length; index += 1) {
     const before = inWeek[index - 1];

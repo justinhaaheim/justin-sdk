@@ -207,25 +207,31 @@ describe('a mid-week usage reset (home-base-6xvia D11)', () => {
     });
   });
 
-  test('neither source existing gives unknown, never none', () => {
+  // home-base-z2ynt.5 E6b: with no reading, no drop was seen, so no reset.
+  test('neither source existing gives none, naming both as missing', () => {
     const read = findMidWeekReset({
       history: NO_HISTORY,
       samples: NO_SAMPLES,
       week: WEEK,
     });
-    expect(read.kind).toBe('unknown');
-    expect(read.kind === 'unknown' && read.reason).toContain(
-      `neither ${SAMPLES_PATH} nor ${HISTORY_PATH} exists`,
-    );
+    expect(read).toEqual({
+      kind: 'none',
+      missing: [SAMPLES_PATH, HISTORY_PATH],
+      used: [],
+    });
   });
 
-  test('no reading inside the week gives unknown, never none', () => {
+  test('no reading inside the week gives none', () => {
     const read = findMidWeekReset({
       history: NO_HISTORY,
       samples: samples(sample('2026-11-28T21:00:00.000Z', 90)),
       week: WEEK,
     });
-    expect(read.kind).toBe('unknown');
+    expect(read).toEqual({
+      kind: 'none',
+      missing: [HISTORY_PATH],
+      used: ['samples.jsonl'],
+    });
   });
 
   test('one source missing while the other reads gives found or none, from the other', () => {

@@ -91,9 +91,10 @@ import {
   writeStopMark,
 } from './archive';
 import {resolveThreadConfig} from './config';
-import {markReportsShown} from './report-snapshots';
+import {markReportsShown, readTurnEnds} from './report-snapshots';
 import {THREAD_DEFAULT_ENFORCE_MIN_TURN_MINUTES} from './defaults';
 import {findTranscript} from './facts';
+import {readModPending, reportByModMode} from './mod-report-state';
 import {sessionBraked} from './quota-brake-state';
 import {
   forEachTranscriptLine,
@@ -164,6 +165,8 @@ export type StopCheckWhy =
   | 'lightTurn'
   | 'workTurnCommitted'
   | 'workTurnLong'
+  // home-base-eoesm.3: a session in mod mode, whose report the mod shows.
+  | 'reportByMod'
   | 'unreadablePayload'
   | 'markerWriteFailed'
   | 'internalFailure'
@@ -225,6 +228,20 @@ export interface StopCheckInputs {
   mode?: ThreadEnforceMode;
   /** Null when there is no session id to key anything by. */
   sessionId: string | null;
+  /**
+   * home-base-eoesm.3: this session is in mod mode (componentConfig.thread.
+   * reportByMod and the mod's marker), so its final message is Claude's own
+   * part and carries no block by design. Absent means false: today's behaviour.
+   */
+  reportByMod?: boolean;
+  /**
+   * home-base-eoesm.6 F2: epoch ms of the `at` in this session's
+   * `mod-reports/<session id>/pending.json`, which its own `thread status`
+   * writes in mod mode, and which the runner mod and `thread mod-report` take
+   * as the evidence that this turn gets a report. Null or absent: no
+   * pending.json, or one that could not be read.
+   */
+  modPendingAt?: number | null;
   /** Claude Code's own loop guard: a Stop hook already blocked this turn. */
   stopHookActive: boolean;
   /** `workTurns` only. Null or absent means "not measured", which passes. */
@@ -254,6 +271,19 @@ export function workTurnBlockReason(
       ? 'committed work'
       : `ran ${Math.floor(turn.minutes)} minutes`;
   return `This turn ${did} and no report was recorded; run ${SDK_RUN} thread prepare then thread report --file and paste its output.`;
+}
+
+/**
+ * home-base-eoesm.6 F2, pure: pending.json was written at or after this
+ * turn's start (Justin's last typed message), so the mod makes this turn's
+ * report. Missing or not a number: false.
+ */
+export function modPendingThisTurn(
+  pendingAt: null | number | undefined,
+  turnStartedMs: number,
+): boolean {
+  if (pendingAt == null || !Number.isFinite(pendingAt)) return false;
+  return pendingAt >= turnStartedMs;
 }
 
 /**
@@ -288,6 +318,18 @@ export function decideStopCheck(inputs: StopCheckInputs): StopCheckDecision {
   const lastUserMessageAt = inputs.lastUserMessageAt;
   if (lastUserMessageAt == null || !Number.isFinite(lastUserMessageAt))
     return pass('lastUserMessageUnknown');
+
+  // home-base-eoesm.3, .6 F2: in mod mode the mod shows the report after the
+  // turn, so a final message with no block is what the session was told to
+  // write. But only a turn whose own `thread status` run wrote pending.json
+  // gets that report; without it, today's checks below decide.
+  if (
+    !reportShaped &&
+    inputs.reportByMod === true &&
+    modPendingThisTurn(inputs.modPendingAt, lastUserMessageAt)
+  ) {
+    return pass('reportByMod');
+  }
 
   if (inputs.archive.kind === 'unknown') return pass('archiveUnknown');
   if (
@@ -361,6 +403,8 @@ export function describeStopCheck(decision: StopCheckDecision): string {
       return 'BLOCK: this turn committed work and no report was recorded (workTurns)';
     case 'workTurnLong':
       return 'BLOCK: this turn ran long and no report was recorded (workTurns)';
+    case 'reportByMod':
+      return "pass: the session is in mod mode and this turn's thread status wrote pending.json, so the status-report mod shows the report (workTurns)";
     case 'unreadablePayload':
       return 'pass: the hook payload was missing or was not JSON';
     case 'markerWriteFailed':
@@ -814,6 +858,39 @@ export function runThreadStopCheck(args?: {
       (enforce || trimGuard) && sessionId != null && sessionId !== ''
         ? sessionBraked(sessionId, env)
         : false;
+    // home-base-eoesm.3: mod mode, read only where `workTurns` could block a
+    // final message with no block (the knob, then the marker). F8: the same
+    // rule thread status uses; a Stop hook runs before its turn's
+    // turn_duration is written, so the transcript's two newest are the
+    // previous turn's end and the one before it, as in thread status.
+    const reportByMod =
+      enforce &&
+      mode === 'workTurns' &&
+      config.reportByMod &&
+      sessionId != null &&
+      sessionId !== '' &&
+      reportByModMode({
+        env,
+        knob: true,
+        sessionId,
+        turnEnds: () => {
+          let path = input.transcript_path ?? null;
+          if (path == null || path === '') {
+            const lookup = findTranscript(sessionId, env);
+            if (lookup.status !== 'found') {
+              return {
+                kind: 'failed',
+                reason:
+                  lookup.status === 'failed'
+                    ? lookup.error
+                    : `no transcript for ${sessionId} under ${lookup.searched}`,
+              };
+            }
+            path = lookup.path;
+          }
+          return readTurnEnds(path, {beforeMs: null, count: 2});
+        },
+      }).on;
 
     /**
      * The old check decided and did not block (home-base-7761p.23 D7). With the
@@ -902,6 +979,7 @@ export function runThreadStopCheck(args?: {
       markerExists: false,
       minTurnMinutes,
       mode,
+      reportByMod,
       sessionId,
       stopHookActive,
     });
@@ -935,6 +1013,12 @@ export function runThreadStopCheck(args?: {
         ? null
         : Math.round(measured.turn.minutes * 10) / 10;
     const archive = newestArchivedReportAt(id, env);
+    // home-base-eoesm.6 F2: this turn's evidence of a mod report, read only in
+    // mod mode. Unreadable is no evidence: today's checks decide, and
+    // `--explain` says why.
+    const modPending = reportByMod ? readModPending(id, env) : null;
+    const modPendingAt =
+      modPending?.kind === 'found' ? epochMs(modPending.at) : null;
 
     // The turn's identity: `prompt_id` when Claude Code supplies it (it is the
     // turn's own id), else the last user message timestamp, which changes for
@@ -953,6 +1037,8 @@ export function runThreadStopCheck(args?: {
       markerExists,
       minTurnMinutes,
       mode,
+      modPendingAt,
+      reportByMod,
       sessionId,
       stopHookActive,
       turn: measured.turn,
@@ -961,6 +1047,11 @@ export function runThreadStopCheck(args?: {
     if (explain) {
       if (measured.error != null) {
         console.error(`[thread stop-check] transcript: ${measured.error}`);
+      }
+      if (modPending?.kind === 'failed') {
+        console.error(
+          `[thread stop-check] mod mode: pending.json: ${modPending.reason}`,
+        );
       }
       if (archive.kind === 'unknown') {
         console.error(`[thread stop-check] archive: ${archive.error}`);

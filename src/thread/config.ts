@@ -58,6 +58,7 @@ import {
   THREAD_DEFAULT_OPEN_SINCE,
   THREAD_DEFAULT_PINNED_PROJECTS,
   THREAD_DEFAULT_RECORDS,
+  THREAD_DEFAULT_REPORT_BY_MOD,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
   THREAD_DEFAULT_STAGES,
@@ -272,6 +273,14 @@ export interface ResolvedThreadConfig {
   /** Which layer decided `repoDir`. */
   repoDirSource: ThreadConfigSource;
   /**
+   * home-base-eoesm D4: the status-report mod shows Justin the report and
+   * saves it, in a session where the mod wrote its marker (mod-report.ts
+   * reportByModMode). Off by default.
+   */
+  reportByMod: boolean;
+  /** Which layer decided `reportByMod`. */
+  reportByModSource: ThreadConfigSource;
+  /**
    * home-base-6ujwi D9: `thread request` writes the message of Justin's that
    * led to the request into its bead. Off by default.
    */
@@ -467,6 +476,7 @@ export function resolveThreadConfig(
     THREAD_DEFAULT_DRAFTS_SCAN_HOOK,
   );
   const tabRecord = resolveFlag('tabRecord', THREAD_DEFAULT_TAB_RECORD);
+  const reportByMod = resolveFlag('reportByMod', THREAD_DEFAULT_REPORT_BY_MOD);
 
   // `render` is the one NESTED block in the thread section, so it needs its own
   // walk rather than `resolveFlag`'s. Same layering: default, then user, then
@@ -746,6 +756,8 @@ export function resolveThreadConfig(
     recordsSource: records.source,
     repoDir,
     repoDirSource,
+    reportByMod: reportByMod.value,
+    reportByModSource: reportByMod.source,
     requestMessage: requestMessage.value,
     requestMessageSource: requestMessage.source,
     runApproved,

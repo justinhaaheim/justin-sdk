@@ -47,12 +47,15 @@ import {
   type ChainCost,
   type ChainCostReaders,
   chainCostUsdText,
+  localDayOf,
   measureChainCostAllTime,
   measureChainCosts,
+  memberLogDates,
   type MemberWeekCost,
   realChainCostReaders,
   realUsageReaders,
   type SinceResetCost,
+  type TodayChainCost,
 } from './chain-cost';
 import {chainNameText} from './chain-name';
 import {chainEntryNamed, readChainNames} from './chain-names';
@@ -111,41 +114,15 @@ export function chainListing(
   walk: Exclude<ChainWalk, {kind: 'failed'}>,
   readLog: (sessionId: string) => MessageLogRead,
 ): ChainListingEntry[] {
+  // home-base-z2ynt.5 E2: the same reading gives the status block the chain's start.
   return walk.members.map((member, index) => {
-    const ending = chainEnding(member, index === walk.members.length - 1);
-    if (member.sessionId == null) {
-      return {
-        ending,
-        lastActiveAt: null,
-        logProblem: member.sessionIdProblem ?? 'it has no session id',
-        member,
-        startedAt: null,
-      };
-    }
-    const log = readLog(member.sessionId);
-    if (log.kind !== 'read') {
-      return {
-        ending,
-        lastActiveAt: null,
-        logProblem:
-          log.kind === 'missing'
-            ? `no message log at ${log.path}`
-            : `its message log could not be read: ${log.error}`,
-        member,
-        startedAt: null,
-      };
-    }
-    const dated = log.lines
-      .map((line) => line.at)
-      .filter((at): at is string => at != null)
-      .sort();
+    const dates = memberLogDates(member, readLog);
     return {
-      ending,
-      lastActiveAt: dated.at(-1) ?? null,
-      logProblem:
-        dated.length === 0 ? 'no line of its message log is dated' : null,
+      ending: chainEnding(member, index === walk.members.length - 1),
+      lastActiveAt: dates.lastActiveAt,
+      logProblem: dates.problem,
       member,
-      startedAt: dated[0] ?? null,
+      startedAt: dates.startedAt,
     };
   });
 }
@@ -212,11 +189,11 @@ function isAllTime(
 
 /** `--cost`'s line for one session: its own figure, or why there is none. */
 function costField(
-  cost: ListedChainCost,
+  cost: ListedChainCost | TodayChainCost,
   beadId: string,
-  allTime: boolean,
+  words: {label: string; nothing: string},
 ): Field {
-  const label = allTime ? 'All time' : 'This week';
+  const {label, nothing} = words;
   if (cost.kind === 'unknown') {
     return {
       label,
@@ -230,10 +207,18 @@ function costField(
     value:
       member == null
         ? 'UNKNOWN: this session was not measured'
-        : memberCostText(
-            member.cost,
-            allTime ? 'no requests' : 'nothing this week',
-          ),
+        : memberCostText(member.cost, nothing),
+  };
+}
+
+/** home-base-z2ynt.5 E5: the chain's dollars today, from local midnight, as the summary prints them. */
+function todayField(today: TodayChainCost): Field {
+  if (today.kind === 'unknown') {
+    return {label: 'Today', value: `UNKNOWN: ${today.reason}`};
+  }
+  return {
+    label: 'Today',
+    value: `${today.kind === 'known' ? '' : 'at least '}${chainCostUsdText(today.usd)}, ${today.sessionsCounted} of ${today.sessionsInChain} sessions counted, since ${whenText(new Date(today.window.startMs).toISOString()) ?? today.window.dayKey}, local time${today.kind === 'atLeast' ? ` (${today.reasons.join('; ')})` : ''}`,
   };
 }
 
@@ -244,6 +229,13 @@ function readingText(reading: WeeklyUsageReading): string {
 /** The figure since a mid-week reset, as the summary prints it (D11). */
 function sinceResetFields(sinceReset: SinceResetCost): Field[] {
   switch (sinceReset.kind) {
+    case 'weekUnknown':
+      return [
+        {
+          label: 'Since reset',
+          value: `not looked for: the week is unknown (${sinceReset.reason})`,
+        },
+      ];
     case 'couldNotCheck':
       return [
         {
@@ -289,11 +281,16 @@ function sinceResetFields(sinceReset: SinceResetCost): Field[] {
 export function renderChainCostSummary(
   cost: ListedChainCost,
   style: {color: boolean; width: null | number},
-  options: {allTime?: boolean; sinceReset?: null | SinceResetCost} = {},
+  options: {
+    allTime?: boolean;
+    sinceReset?: null | SinceResetCost;
+    today?: null | TodayChainCost;
+  } = {},
 ): string {
   const {color, width} = style;
   const allTime = options.allTime === true;
   const sinceReset = allTime ? null : (options.sinceReset ?? null);
+  const today = allTime ? null : (options.today ?? null);
   const header = wrapHanging(
     paint(
       allTime
@@ -308,6 +305,7 @@ export function renderChainCostSummary(
     const fields: Field[] = [
       {label: 'Total', value: `UNKNOWN: ${cost.reason}`},
       ...(sinceReset == null ? [] : sinceResetFields(sinceReset)),
+      ...(today == null ? [] : [todayField(today)]),
     ];
     return `\n${header}\n${fieldLines(fields, {color, indent: BODY_COLUMN, width})}\n`;
   }
@@ -350,6 +348,7 @@ export function renderChainCostSummary(
     fields.push({label: 'Why at least', value: cost.reasons.join('\n')});
   }
   if (sinceReset != null) fields.push(...sinceResetFields(sinceReset));
+  if (today != null) fields.push(todayField(today));
   return `\n${header}\n${fieldLines(fields, {color, indent: BODY_COLUMN, width})}\n`;
 }
 
@@ -363,7 +362,7 @@ export function renderChainListing(
   entries: readonly ChainListingEntry[],
   style: {color: boolean; width: null | number},
   cost: ListedChainCost | null = null,
-  options: {allTime?: boolean} = {},
+  options: {allTime?: boolean; today?: null | TodayChainCost} = {},
 ): string {
   const {color, width} = style;
   const allTime = options.allTime === true;
@@ -417,7 +416,26 @@ export function renderChainListing(
       {label: 'Status', value: member.status ?? missing('unknown')},
       {label: 'Ended', value: endingText(entry.ending)},
     ];
-    if (cost != null) fields.push(costField(cost, member.beadId, allTime));
+    if (cost != null) {
+      fields.push(
+        costField(
+          cost,
+          member.beadId,
+          allTime
+            ? {label: 'All time', nothing: 'no requests'}
+            : {label: 'This week', nothing: 'nothing this week'},
+        ),
+      );
+    }
+    // home-base-z2ynt.5 E5: each session's dollars today, under --cost.
+    if (options.today != null && !allTime) {
+      fields.push(
+        costField(options.today, member.beadId, {
+          label: 'Today',
+          nothing: 'nothing today',
+        }),
+      );
+    }
     lines.push(
       '',
       wrapHanging(
@@ -460,6 +478,8 @@ export interface ThreadChainOptions {
   /** Tests: the week `--cost` reads; live.json and samples.jsonl when absent. */
   readWeek?: (nowMs: number) => WeekRead;
   readers?: ChainWalkReaders;
+  /** Tests: the zone whose midnight starts Today; the Mac's own when absent. */
+  timeZone?: string;
   width?: null | number;
 }
 
@@ -467,6 +487,8 @@ interface ListedCost {
   cost: ListedChainCost;
   /** Null under `--all-time`. */
   sinceReset: null | SinceResetCost;
+  /** Null under `--all-time` (home-base-z2ynt.5 E5). */
+  today: null | TodayChainCost;
 }
 
 /** `--cost`'s measurement of the chain already walked; never throws. */
@@ -479,17 +501,18 @@ async function chainCostOf(
     if (options.allTime === true) {
       return {
         cost: await measureChainCostAllTime({
-          readers:
-            options.costReaders ?? realChainCostReaders(env, {allTime: true}),
+          readers: options.costReaders ?? realChainCostReaders(env),
           walk,
         }),
         sinceReset: null,
+        today: null,
       };
     }
     const nowMs = options.nowMs ?? Date.now();
     const usage = realUsageReaders(env, nowMs);
     const week = options.readWeek?.(nowMs) ?? usage.readWeek();
     const read = await measureChainCosts({
+      day: localDayOf(nowMs, options.timeZone),
       readers: options.costReaders ?? realChainCostReaders(env),
       reset:
         week.kind === 'failed'
@@ -498,13 +521,14 @@ async function chainCostOf(
       walk,
       week,
     });
-    return {cost: read.week, sinceReset: read.sinceReset};
+    return {cost: read.week, sinceReset: read.sinceReset, today: read.today};
   } catch (error) {
     const reason = `measuring the chain's cost threw: ${error instanceof Error ? error.message : String(error)}`;
     return {
       cost: {kind: 'unknown', reason},
       sinceReset:
         options.allTime === true ? null : {kind: 'couldNotCheck', reason},
+      today: options.allTime === true ? null : {kind: 'unknown', reason},
     };
   }
 }
@@ -594,6 +618,7 @@ export async function runThreadChain(
           ...(listed?.sinceReset == null
             ? {}
             : {sinceReset: listed.sinceReset}),
+          ...(listed?.today == null ? {} : {today: listed.today}),
         },
         null,
         2,
@@ -603,7 +628,7 @@ export async function runThreadChain(
     await writeStdout(renderChainListing(walk, entries, {color, width}));
   } else {
     await writeStdout(
-      `${renderChainListing(walk, entries, {color, width}, cost, {allTime})}${renderChainCostSummary(listed.cost, {color, width}, {allTime, sinceReset: listed.sinceReset})}`,
+      `${renderChainListing(walk, entries, {color, width}, cost, {allTime, today: listed.today})}${renderChainCostSummary(listed.cost, {color, width}, {allTime, sinceReset: listed.sinceReset, today: listed.today})}`,
     );
   }
   return walk.kind === 'complete' ? 0 : 2;

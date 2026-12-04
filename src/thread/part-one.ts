@@ -74,7 +74,12 @@ import type {OutputStyle, StyleName} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
 import type {AboutSessionRender} from './ask-render';
-import type {ChainCost, ChainCostRead, SinceResetCost} from './chain-cost';
+import type {
+  ChainCostRead,
+  ChainStartRead,
+  SinceResetCost,
+  WindowChainCost,
+} from './chain-cost';
 import type {FocusRoot, ItsTab} from './focus-command';
 import type {
   MessageQuestionItem,
@@ -844,20 +849,32 @@ export interface ChainFooterInput {
   indexUnknownReason: null | string;
 }
 
-/** D6: the footer's labels, which trim-guard.ts VOLATILE_FIELD also names. */
-export const CHAIN_INDEX_LABEL = 'Session chain index';
-export const CHAIN_COST_WEEK_LABEL = 'Chain cost this week';
-export const CHAIN_COST_SINCE_RESET_LABEL = 'Chain cost since your usage reset';
+/**
+ * home-base-z2ynt.5 E3: the footer is one field and its nested lines. The
+ * field's label, which does not set the ANSI form's label column (renderAnsi:
+ * dispatch 2's rule), and the nested labels; trim-guard.ts VOLATILE_FIELD
+ * names the four cost labels.
+ */
+export const CHAIN_LABEL = 'Session chain';
+export const CHAIN_INDEX_LABEL = 'Index';
+export const CHAIN_STARTED_LABEL = 'Started';
+export const CHAIN_COST_SINCE_START_LABEL = 'Cost since start';
+export const CHAIN_COST_WEEK_LABEL = 'Cost this week';
+export const CHAIN_COST_SINCE_RESET_LABEL = 'Cost since usage reset';
+export const CHAIN_COST_TODAY_LABEL = 'Cost today';
 
-/** The three, which do not set the ANSI form's label column (renderAnsi). */
-const CHAIN_FOOTER_LABELS: ReadonlySet<string> = new Set([
-  CHAIN_INDEX_LABEL,
-  CHAIN_COST_WEEK_LABEL,
-  CHAIN_COST_SINCE_RESET_LABEL,
-]);
+/** The field labels that do not set the ANSI form's label column (renderAnsi). */
+const CHAIN_FOOTER_LABELS: ReadonlySet<string> = new Set([CHAIN_LABEL]);
 
-/** The command that says why a chain cost is a lower bound (D6). */
+/** The command that says why a chain cost is a lower bound (D6): week, reset, today. */
 export const CHAIN_COST_WHY_COMMAND = 'bun run justin-sdk thread chain --cost';
+
+/** The command that says why the cost since the chain's start is a lower bound. */
+export const CHAIN_COST_ALL_TIME_WHY_COMMAND =
+  'bun run justin-sdk thread chain --all-time';
+
+/** E3: a chain with no name. */
+export const CHAIN_UNNAMED = 'unnamed';
 
 /** What `[#?]` means (session-name.ts), when the readers gave no reason. */
 const INDEX_UNKNOWN_DEFAULT =
@@ -866,50 +883,36 @@ const INDEX_UNKNOWN_DEFAULT =
 /**
  * D5: the session's place in its chain, counting from 1: the Session line's
  * mark plus 1, from the same SessionMarks, so the two never disagree. `[Moe]`
- * is 1 and `[Moe-28]` is 29.
+ * is 1 and `[Moe-28]` is 29. The chain's name is the parent line's (E3).
  */
 export function sessionChainIndexText(
   marks: SessionMarks,
   unknownReason: null | string,
 ): string {
-  const {chain, handoff} = marks;
-  const of = chain == null || chain === '' ? '' : ` of the ${chain} chain`;
+  const {handoff} = marks;
   if (handoff === 'unknown') {
     return `unknown (${unknownReason ?? INDEX_UNKNOWN_DEFAULT})`;
   }
-  if (handoff == null) return `1${of} (no handoff or compaction yet)`;
-  return `${handoff + 1}${of}`;
+  if (handoff == null) return '1 (no handoff or compaction yet)';
+  return `${handoff + 1}`;
 }
 
-/** "Wed 2026-12-02" and "1:57 am" from absoluteWhen's one spelling. */
-function datePartAndTime(
-  at: Date,
-  timeZone: string | undefined,
-): {date: string; period: string; time: string} {
-  const [weekday = '', day = '', time = '', period = ''] = absoluteWhen(
-    at,
-    timeZone,
-  ).split(' ');
-  return {date: `${weekday} ${day}`, period, time};
+/** E3: the parent line's value, the chain's name from the Session line's marks. */
+export function sessionChainNameText(marks: SessionMarks): string {
+  const {chain} = marks;
+  return chain == null || chain === '' ? CHAIN_UNNAMED : chain;
 }
 
-/**
- * D11: when the mid-week reset happened, as its bracket: "Wed 2026-12-02,
- * between 1:57 and 2:57 am", the times in the block's own spelling.
- */
-export function resetBracketText(
-  before: Date,
-  after: Date,
+/** E2: when the chain began, in the block's own date style, or why it is unknown. */
+export function chainStartedText(
+  start: ChainStartRead,
   timeZone: string | undefined,
 ): string {
-  const from = datePartAndTime(before, timeZone);
-  const to = datePartAndTime(after, timeZone);
-  if (from.date !== to.date) {
-    return `between ${absoluteWhen(before, timeZone)} and ${absoluteWhen(after, timeZone)}`;
-  }
-  const start =
-    from.period === to.period ? from.time : `${from.time} ${from.period}`;
-  return `${from.date}, between ${start} and ${to.time} ${to.period}`;
+  if (start.kind === 'unknown') return `unknown (${start.reason})`;
+  const ms = parseInstant(start.at);
+  return ms == null
+    ? `unknown (its first line's time, ${start.at}, cannot be read)`
+    : absoluteWhen(new Date(ms), timeZone);
 }
 
 /** The members a lower bound left out: those whose cost is unknown. */
@@ -919,74 +922,85 @@ function membersNotCounted(cost: {
   return cost.members.filter((member) => member.cost.kind === 'unknown').length;
 }
 
-/** "; 1 session not counted (`…` says why)", for a lower bound. */
-function lowerBoundTail(notCounted: number): Piece[] {
+/**
+ * E3: one window's figure. "$357.29 (9 sessions)", the sessions being those
+ * with a request in the window. A lower bound: "at least $X (N sessions; M
+ * not counted: `…` says why)", or "part of it could not be priced" when every
+ * member was counted. Unknown: "UNKNOWN: <reason>", never $0 (rule 7).
+ */
+export function chainCostFigureValue(
+  cost: WindowChainCost<unknown>,
+  whyCommand: string = CHAIN_COST_WHY_COMMAND,
+): Piece[] {
+  if (cost.kind === 'unknown') return [`UNKNOWN: ${cost.reason}`];
+  const sessions = plural(cost.sessionsCounted, 'session', 'sessions');
+  if (cost.kind === 'known') {
+    return [`${chainCostUsdText(cost.usd)} (${sessions})`];
+  }
+  const notCounted = membersNotCounted(cost);
   return [
-    notCounted > 0
-      ? `; ${plural(notCounted, 'session', 'sessions')} not counted (`
-      : '; part of it could not be priced (',
-    {code: CHAIN_COST_WHY_COMMAND},
+    `at least ${chainCostUsdText(cost.usd)} (${sessions}; ${notCounted > 0 ? `${notCounted} not counted` : 'part of it could not be priced'}: `,
+    {code: whyCommand},
     ' says why)',
   ];
 }
 
 /**
- * D6: the week line's value. Unknown is said as UNKNOWN with the reason, never
- * $0 (critical rule 7); a lower bound says "at least" and how to see why.
- */
-export function chainCostWeekValue(
-  cost: ChainCost,
-  timeZone: string | undefined,
-): Piece[] {
-  if (cost.kind === 'unknown') return [`UNKNOWN: ${cost.reason}`];
-  const since = absoluteWhen(new Date(cost.window.startMs), timeZone);
-  const head = `${chainCostUsdText(cost.usd)} at API list price, ${plural(cost.sessionsCounted, 'session', 'sessions')} since ${since}`;
-  if (cost.kind === 'known') return [head];
-  return [`at least ${head}`, ...lowerBoundTail(membersNotCounted(cost))];
-}
-
-/**
- * D11: the since-reset line's value, or null when the readings were checked
- * and hold no mid-week reset (the line is left out). A reset that could not
- * be looked for is said, never left out as if there were none.
+ * E3, E6b: the since-reset line's value, or null for no line. Only a reset
+ * found this week has a figure; a usage file that could not be read is said;
+ * no reset, and a week that is unknown (its own line says so), give no line.
  */
 export function chainCostSinceResetValue(
   since: SinceResetCost,
-  timeZone: string | undefined,
 ): null | Piece[] {
-  if (since.kind === 'none') return null;
-  if (since.kind === 'couldNotCheck') {
-    return [`could not check for a mid-week reset: ${since.reason}`];
+  switch (since.kind) {
+    case 'none':
+    case 'weekUnknown':
+      return null;
+    case 'couldNotCheck':
+      return [`could not check for a mid-week reset: ${since.reason}`];
+    case 'found':
+      return chainCostFigureValue(since.cost);
   }
-  const {cost, reset} = since;
-  if (cost.kind === 'unknown') return [`UNKNOWN: ${cost.reason}`];
-  const head = `${chainCostUsdText(cost.usd)} at API list price, since ${resetBracketText(new Date(reset.before.atMs), new Date(reset.after.atMs), timeZone)}`;
-  if (cost.kind === 'known') return [head];
-  return [`at least ${head}`, ...lowerBoundTail(membersNotCounted(cost))];
+}
+
+/** A nested line: its bold label, then the value. */
+function chainLine(label: string, value: readonly Piece[]): PartSubItem {
+  return {sub: [], text: [{strong: `${label}:`}, ' ', ...value]};
 }
 
 /**
- * D6: the footer's lines, after Commits this session: the index, the week's
- * cost, and the since-reset cost when D11 found a reset or could not look.
+ * E3: the footer, after Commits this session: "Session chain: <name>" and,
+ * nested under it, the index, the start and the four costs (the reset's only
+ * when it applies).
  */
 function chainFooterFields(
   footer: ChainFooterInput,
   marks: SessionMarks,
   timeZone: string | undefined,
 ): PartField[] {
-  const fields = [
-    field(
-      CHAIN_INDEX_LABEL,
+  const {cost} = footer;
+  const lines = [
+    chainLine(CHAIN_INDEX_LABEL, [
       sessionChainIndexText(marks, footer.indexUnknownReason),
+    ]),
+    chainLine(CHAIN_STARTED_LABEL, [
+      chainStartedText(cost.chain.start, timeZone),
+    ]),
+    chainLine(
+      CHAIN_COST_SINCE_START_LABEL,
+      chainCostFigureValue(cost.sinceStart, CHAIN_COST_ALL_TIME_WHY_COMMAND),
     ),
-    field(
-      CHAIN_COST_WEEK_LABEL,
-      ...chainCostWeekValue(footer.cost.week, timeZone),
-    ),
+    chainLine(CHAIN_COST_WEEK_LABEL, chainCostFigureValue(cost.week)),
   ];
-  const since = chainCostSinceResetValue(footer.cost.sinceReset, timeZone);
-  if (since != null) fields.push(field(CHAIN_COST_SINCE_RESET_LABEL, ...since));
-  return fields;
+  const since = chainCostSinceResetValue(cost.sinceReset);
+  if (since != null) lines.push(chainLine(CHAIN_COST_SINCE_RESET_LABEL, since));
+  lines.push(
+    chainLine(CHAIN_COST_TODAY_LABEL, chainCostFigureValue(cost.today)),
+  );
+  return [
+    {label: CHAIN_LABEL, sub: lines, value: [sessionChainNameText(marks)]},
+  ];
 }
 
 /**

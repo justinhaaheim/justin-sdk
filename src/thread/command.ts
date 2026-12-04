@@ -840,10 +840,74 @@ KNOWN LIMITS (home-base-vy95a.17.1 D4; the review's findings F1 to F13 are in ho
 
   - The program doing the verifying is a file in the repo, which a session can change, and question numbers can repeat (findings F3 and F2). That is why no allow rule exists for it.`;
 
+/** home-base-eoesm.3: `thread mod-report --help`'s epilogue, the contract. */
+const MOD_REPORT_NARRATIVE = `
+The status-report mod (home-base mods/status-report) runs this at each turn's
+end; a session never runs it. Mod mode for a session is
+componentConfig.thread.reportByMod on, the mod's marker
+<threads state dir>/mod-reports/<session id>/loaded.json present, AND the mod
+shown running at the end of the previous turn: the marker's seenAt at or after
+that turn's end (the transcript's newest turn_duration before --turn-started),
+and no pending.json from that turn left untaken. thread status and the Stop
+hook use the same rule.
+
+The decision, in this order:
+  1. not mod mode (the knob off, no marker, or the mod
+     not shown running then)                              none
+     could not tell (the marker, the transcript or
+     pending.json unreadable)                             failed
+  2. no session bead                                      none
+  3. a handoff was recorded for this session since
+     --turn-started (its handoff block file's time, or a
+     "handed off" note on the session bead in or after
+     that minute): the handoff summary replaces it        none
+  4. no thread status run of this session since
+     --turn-started: a question-only turn                 none
+     The evidence is pending.json first: thread status
+     writes <threads state dir>/mod-reports/<session id>/
+     pending.json on each of the session's own runs in
+     mod mode, and one with "at" at or after
+     --turn-started counts. With none, a report snapshot
+     of Claude's at or after --turn-started counts. An
+     unreadable pending.json with no such snapshot is
+     failed. After a report or a none, pending.json is
+     renamed to pending.done.json, so a later turn
+     cannot reuse it.
+  5. otherwise                                            report
+Anything a step cannot read is failed, never none.
+
+A report is exactly the file thread status --changes --message <answer file>
+--report-file <path> writes outside mod mode, from the same code, at
+<threads state dir>/mod-reports/<session id>/report-<YYYY-MM-DD-HHMMSS>.md
+(this Mac's local time). Then latest.json beside it, written by rename after
+the report, names it: {chars, file, sessionId, turnEnded, turnStarted,
+writtenAt}. The report's snapshot is saved shown, with the turn, so the next
+report compares with it.
+
+stdout holds exactly one JSON line:
+  {"kind":"report","file":"<absolute path>","chars":<n>}    exit 0
+  {"kind":"none","why":"<reason>"}                           exit 0
+  {"kind":"failed","why":"<reason>"}                         exit 1
+A status block pasted into the answer is left out of the report, the rest of
+the answer goes under From Claude, stderr says so, and the report line adds
+"stripped":true.
+A usage error (a missing or unreadable flag value) prints nothing on stdout,
+says why on stderr and exits 2.
+`;
+
 const STATUS_NARRATIVE = `
 Run it BEFORE YIELDING on a work turn (status report v4). It prints, in order:
 
   SESSION BEADS: ENABLED | DISABLED   ← DISABLED: write the legacy text report
+  REPORT BY MOD: ON   ← only in mod mode (home-base-eoesm:
+      componentConfig.thread.reportByMod, the status-report mod's marker,
+      and the mod shown running at the end of the previous turn), on plain
+      thread status and on your own run with --message or --report-file: the
+      steps for that mode replace Part 1; follow them, paste nothing
+  ⚠️ The status-report mod did not report …, or ⚠️ Could not tell whether
+      the status-report mod is running …   ← in place of that line when the
+      mod loaded in this session but is not shown running: the report is
+      pasted as usual, and Part 1 follows
   Part 1, ready to paste at the top of your final message: the session, its
       status, progress, repo, branch, context, your first message, the
       requests with their stages and children, the open questions, and how
@@ -2575,12 +2639,12 @@ export const threadCommand: CommandModule = {
             })
             .option('message', {
               describe:
-                'Your reply to Justin, as a markdown file: shown verbatim inside the block as "## From Claude", after the questions and before the footer, in every form of the report (plain, --full, --changes, --report-file), and stored with the report so thread show and the dashboard show it. Every question id it names (Q131 or BD131) is shown whole: an open one of this session\'s in Questions for you, any other under "## Other questions the message names". A file that cannot be read, is empty, or holds a line made only of 🛑, of ♒ or of 🕉: exit 2, nothing printed or saved',
+                'Your reply to Justin, as a markdown file: shown verbatim inside the block as "## From Claude", after the questions and before the footer, in every form of the report (plain, --full, --changes, --report-file), and stored with the report so thread show and the dashboard show it. Every question id it names (Q131 or BD131) is shown whole: an open one of this session\'s in Questions for you, any other under "## Other questions the message names". A file that cannot be read, is empty, or holds a line made only of 🛑, of ♒ or of 🕉: exit 2, nothing printed or saved. In mod mode (REPORT BY MOD: ON) your own run with it is a plain run: it prints the steps for that mode, not the block, and the message goes nowhere, because the mod puts your final message in the report',
               type: 'string' as const,
             })
             .option('report-file', {
               describe:
-                'Also write the full report for Justin to this file, as markdown: every request and question in full, with the new and changed markers, from the 🛑 line through the ♒ line and nothing after it. A file that cannot be written: said on stderr, exit 1',
+                'Also write the full report for Justin to this file, as markdown: every request and question in full, with the new and changed markers, from the 🛑 line through the ♒ line and nothing after it. A file that cannot be written: said on stderr, exit 1. In mod mode (REPORT BY MOD: ON) your own run with it is a plain run: it prints the steps for that mode, writes no file and exits 0, because the mod writes the report and sends it',
               type: 'string' as const,
             })
             .option('session', {
@@ -2596,6 +2660,41 @@ export const threadCommand: CommandModule = {
               message: argv.message ?? null,
               reportFile: argv['report-file'] ?? null,
               sessionId: argv.session ?? null,
+            }),
+          );
+        },
+      )
+      .command(
+        'mod-report',
+        'Run by the status-report mod at the end of a turn, never by Claude: decide whether the turn gets a status report, write it, and print ONE JSON line on stdout and nothing else there. {"kind":"report","file":"<absolute path>","chars":<n>} (exit 0): the full report, as thread status --changes --message <answer file> --report-file writes it, is at <threads state dir>/mod-reports/<session id>/report-<YYYY-MM-DD-HHMMSS>.md, latest.json beside it names it, and it is marked shown. {"kind":"none","why":"<reason>"} (exit 0): no report by design. {"kind":"failed","why":"<reason>"} (exit 1): something could not be read or written. Exit 2: a usage error, said on stderr, nothing on stdout.',
+        (yy) =>
+          yy
+            .epilogue(MOD_REPORT_NARRATIVE)
+            .option('session', {
+              describe: 'The Claude session id whose turn ended (required)',
+              type: 'string' as const,
+            })
+            .option('turn-started', {
+              describe: 'When the turn began, ISO 8601 (required)',
+              type: 'string' as const,
+            })
+            .option('turn-ended', {
+              describe: 'When the turn ended, ISO 8601 (required)',
+              type: 'string' as const,
+            })
+            .option('answer-file', {
+              describe:
+                'Claude\'s final text for the turn, as a file (required). It goes into the report under From Claude; an empty file is allowed (the report is Part 1 alone). A pasted status block (the 🛑 line through the ♒ line) is left out, the rest goes in, and the report line carries "stripped":true. Any other line made only of 🛑, of ♒ or of 🕉 is refused: failed, exit 1',
+              type: 'string' as const,
+            }),
+        async (argv) => {
+          const {runThreadModReport} = await import('./mod-report');
+          process.exit(
+            await runThreadModReport({
+              answerFile: argv['answer-file'] ?? null,
+              sessionId: argv.session ?? null,
+              turnEnded: argv['turn-ended'] ?? null,
+              turnStarted: argv['turn-started'] ?? null,
             }),
           );
         },

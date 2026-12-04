@@ -154,8 +154,8 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        find: 'if (starts.every(skip)) return starts.map(nothingUnread);',
-        replace: '',
+        find: 'skip(window.startMs) ? nothingUnread() : (cached[index] ?? null),',
+        replace: '(cached[index] ?? null),',
       },
     ],
     file: CHAIN_COST,
@@ -166,9 +166,8 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        all: true,
-        find: "if (week.kind === 'failed') return unknownWeek(week.reason);",
-        replace: `if (week.kind === 'failed') return {sinceReset: {kind: 'none', missing: [], used: []}, week: ${ZERO_WEEK}};`,
+        find: "      ? {\n          kind: 'unknown',\n          reason: week.kind === 'failed' ? week.reason : 'not measured',\n        }",
+        replace: `      ? ${ZERO_WEEK}`,
       },
     ],
     file: CHAIN_COST,
@@ -179,9 +178,21 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        find: "    const reason = `measuring the chain's cost threw: ${message(error)}`;",
+        find: "    sinceReset = {kind: 'weekUnknown', reason: week.reason};",
+        replace: "    sinceReset = {kind: 'none', missing: [], used: []};",
+      },
+    ],
+    file: CHAIN_COST,
+    name: 'chain (E6b): an unknown week reads as no reset',
+    test: CHAIN_TEST,
+    testName: 'an unreadable week gives unknown',
+  },
+  {
+    edits: [
+      {
+        find: '  } catch (error) {\n    return unknownChainCostRead(',
         replace:
-          "    if (error instanceof Error) throw error;\n    const reason = `measuring the chain's cost threw: ${message(error)}`;",
+          '  } catch (error) {\n    if (error instanceof Error) throw error;\n    return unknownChainCostRead(',
       },
     ],
     file: CHAIN_COST,
@@ -192,8 +203,8 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        find: 'const cached = readers.cache?.read(sessionId, key) ?? null;',
-        replace: 'const cached = null as MemberWeekCost | null;',
+        find: '  const cached =\n    readers.cache?.read(',
+        replace: '  const cached = [] ??\n    readers.cache?.read(',
       },
     ],
     file: CHAIN_COST,
@@ -211,20 +222,21 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        find: '        // Missing, unreadable or not JSON: a miss, and the member is read.\n        return null;',
-        replace: "        return [{kind: 'nothing', read: true}];",
+        find: '          : null,\n      );\n    },\n    write:',
+        replace:
+          "          : file == null\n            ? {kind: 'nothing' as const, read: true}\n            : null,\n      );\n    },\n    write:",
       },
     ],
     file: 'src/thread/chain-cost-cache.ts',
-    name: 'cache: an unreadable entry gives a value instead of a miss',
+    name: 'cache: an unreadable (or missing) file reads as a hit of nothing',
     test: CHAIN_TEST,
     testName: 'an unreadable cache entry is read again',
   },
   {
     edits: [
       {
-        find: 'if (cost != null) fields.push(costField(cost, member.beadId, allTime));',
-        replace: '',
+        find: '    if (cost != null) {\n      fields.push(\n        costField(',
+        replace: '    if (false) {\n      fields.push(\n        costField(',
       },
     ],
     file: CHAIN_COMMAND,
@@ -235,15 +247,40 @@ const CONTROLS: Control[] = [
   {
     edits: [
       {
-        find: 'if (cost != null) fields.push(costField(cost, member.beadId, allTime));',
+        find: '    if (cost != null) {\n      fields.push(\n        costField(\n          cost,',
         replace:
-          "fields.push(cost == null ? {label: 'This week', value: 'n/a'} : costField(cost, member.beadId, allTime));",
+          "    if (true) {\n      fields.push(\n        cost == null ? {label: 'This week', value: 'n/a'} : costField(\n          cost,",
       },
     ],
     file: CHAIN_COMMAND,
     name: 'without --cost: the listing gains a line',
     test: CHAIN_TEST,
     testName: 'without --cost the listing is exactly',
+  },
+  // ---- home-base-z2ynt.5 E5: --cost's Today ----
+  {
+    edits: [
+      {
+        find: '    if (options.today != null && !allTime) {',
+        replace: '    if (false) {',
+      },
+    ],
+    file: CHAIN_COMMAND,
+    name: '--cost (E5): no Today line under each session',
+    test: CHAIN_TEST,
+    testName: '--cost adds Today',
+  },
+  {
+    edits: [
+      {
+        find: '  if (today != null) fields.push(todayField(today));',
+        replace: '',
+      },
+    ],
+    file: CHAIN_COMMAND,
+    name: '--cost (E5): no Today line in the summary',
+    test: CHAIN_TEST,
+    testName: '--cost adds Today',
   },
   {
     edits: [
@@ -308,6 +345,19 @@ const CONTROLS: Control[] = [
         'reset: one missing source makes it unknown',
         'one source missing while the other reads',
       ],
+      // home-base-z2ynt.5 E6b: no file, or no reading this week, is none.
+      [
+        '  // home-base-z2ynt.5 E6b: no file and no reading this week both mean no drop',
+        "  if (used.length === 0) return {kind: 'unknown', reason: 'neither exists'};\n  // home-base-z2ynt.5 E6b: no file and no reading this week both mean no drop",
+        'reset (E6b): no source at all reads as could not check',
+        'neither source existing gives none',
+      ],
+      [
+        '  let found: MidWeekReset | null = null;',
+        "  if (inWeek.length === 0) return {kind: 'unknown', reason: 'no reading'};\n  let found: MidWeekReset | null = null;",
+        'reset (E6b): no reading this week reads as could not check',
+        'no reading inside the week gives none',
+      ],
     ] as const
   ).map(
     ([find, replace, name, testName]): Control => ({
@@ -323,24 +373,75 @@ const CONTROLS: Control[] = [
     [
       [
         CHAIN_COST,
-        'priced = await readers.price(mainPath, starts);',
-        'priced = [...(await readers.price(mainPath, starts.slice(0, 1))), ...(await readers.price(mainPath, starts.slice(1)))];',
+        '      priced = await readers.price(\n        mainPath,\n        missed.map(({window}) => window.startMs),\n      );',
+        '      priced = [\n        ...(await readers.price(mainPath, missed.slice(0, 1).map(({window}) => window.startMs))),\n        ...(await readers.price(mainPath, missed.slice(1).map(({window}) => window.startMs))),\n      ];',
         'one read: each window read apart',
         'read once for the week and the time since',
       ],
       [
         CHAIN_COST,
-        "      sinceReset: {kind: 'couldNotCheck', reason: reset.reason},",
-        "      sinceReset: {kind: 'none', missing: [], used: []},",
+        "    sinceReset = {kind: 'couldNotCheck', reason: reset.reason};",
+        "    sinceReset = {kind: 'none', missing: [], used: []};",
         'since reset: an unreadable reset reads as none',
         'could not be looked for gives couldNotCheck',
       ],
       [
         'src/thread/chain-cost-cache.ts',
-        '    starts,\n',
-        '    starts: starts.slice(0, 1),\n',
-        'cache: the key leaves out the reset start',
+        'file.windows.find((window) => window.startMs === startMs)',
+        'file.windows.find(() => true)',
+        'cache: an entry for another start is a hit',
         'another reset start is a miss',
+      ],
+      // ---- home-base-z2ynt.5 E1: one entry per (member, window start) ----
+      [
+        'src/thread/chain-cost-cache.ts',
+        '      return starts.map((startMs) =>\n        file?.filesKey === filesKey',
+        '      const all = starts.every((one) => file?.windows.some((window) => window.startMs === one) === true);\n      return starts.map((startMs) =>\n        all && file?.filesKey === filesKey',
+        'cache (E1): one entry for the whole set of starts, so a new day misses every window',
+        'a new day re-reads only the member',
+      ],
+      [
+        CHAIN_COST,
+        '    {startMs: day.startMs, words: TODAY_WORDS},',
+        '    {startMs: day.startMs - 1, words: TODAY_WORDS},',
+        'today (E1): the window starts a millisecond before midnight',
+        'a new day re-reads only the member',
+      ],
+      [
+        CHAIN_COST,
+        '  const startMs = wallMidnight - offsetAt(guess);',
+        '  const startMs = wallMidnight - offsetAt(nowMs);',
+        "localDayOf (E1): midnight from now's offset, wrong on a daylight-time day",
+        'the daylight-time change',
+      ],
+      [
+        CHAIN_COST,
+        '  const startMs = wallMidnight - offsetAt(guess);',
+        '  const startMs = wallMidnight;',
+        'localDayOf (E1): midnight in UTC, not the local zone',
+        'Los Angeles: 2026-12-04 starts at 08:00Z',
+      ],
+      // ---- home-base-z2ynt.5 E2: the chain's start ----
+      [
+        CHAIN_COST,
+        '    .filter((at): at is string => at != null)\n    .sort();',
+        '    .filter((at): at is string => at != null);',
+        'chain start (E2): the first line, not the earliest',
+        'known: the earliest dated line of the first session',
+      ],
+      [
+        CHAIN_COST,
+        '  const first = walk.members[0];',
+        '  const first = walk.members[walk.startIndex];',
+        "chain start (E2): the start bead's log, not the first session's",
+        'known: the earliest dated line of the first session',
+      ],
+      [
+        CHAIN_COST,
+        "    problem: dated.length === 0 ? 'no line of its message log is dated' : null,",
+        '    problem: null,',
+        'chain start (E2): an undated log loses its reason',
+        'unknown: said with the reason',
       ],
       [
         CHAIN_COMMAND,
@@ -423,24 +524,14 @@ function footerControls(): Control[] {
   return [
     control(
       PART_ONE,
-      [
-        {
-          find: 'return `${handoff + 1}${of}`;',
-          replace: 'return `${handoff}${of}`;',
-        },
-      ],
+      [{find: 'return `${handoff + 1}`;', replace: 'return `${handoff}`;'}],
       'footer: the index drops the +1',
       // `-t` is a pattern: no brackets.
       'a named chain:',
     ),
     control(
       PART_ONE,
-      [
-        {
-          find: 'return `${handoff + 1}${of}`;',
-          replace: 'return `${handoff}${of}`;',
-        },
-      ],
+      [{find: 'return `${handoff + 1}`;', replace: 'return `${handoff}`;'}],
       'footer: the index drops the +1 (the Session line check)',
       'the index equals the Session line',
     ),
@@ -448,12 +539,34 @@ function footerControls(): Control[] {
       PART_ONE,
       [
         {
-          find: 'return `1${of} (no handoff or compaction yet)`;',
-          replace: 'return `1${of}`;',
+          find: "if (handoff == null) return '1 (no handoff or compaction yet)';",
+          replace: "if (handoff == null) return '1';",
         },
       ],
       'footer: the first-session wording dropped',
       'a first session: 1, with no handoff or compaction yet',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: "  return chain == null || chain === '' ? CHAIN_UNNAMED : chain;",
+          replace: "  return chain ?? '';",
+        },
+      ],
+      'footer (E3): an unnamed chain shows nothing, not "unnamed"',
+      'an unnamed chain:',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: "  if (start.kind === 'unknown') return `unknown (${start.reason})`;",
+          replace: "  if (start.kind === 'unknown') return 'unknown';",
+        },
+      ],
+      'footer (E2): an unknown start loses its reason',
+      'unknown: said in words, with the reason',
     ),
     control(
       PART_ONE,
@@ -470,12 +583,23 @@ function footerControls(): Control[] {
       PART_ONE,
       [
         {
-          find: 'return [`at least ${head}`, ...lowerBoundTail(membersNotCounted(cost))];',
-          replace: 'return [head];',
+          find: '    `at least ${chainCostUsdText(cost.usd)} (',
+          replace: '    `${chainCostUsdText(cost.usd)} (',
         },
       ],
       'footer: a lower bound printed as an exact figure',
       'at least: the lower bound, the sessions not counted',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: '  const sessions = plural(cost.sessionsCounted, ',
+          replace: '  const sessions = plural(cost.sessionsInChain, ',
+        },
+      ],
+      'footer (E3): the sessions counted are the whole chain, not those with a request',
+      'known: the dollars to the cent and the sessions with a request',
     ),
     control(
       PART_ONE,
@@ -493,12 +617,37 @@ function footerControls(): Control[] {
       PART_ONE,
       [
         {
-          find: "if (since.kind === 'none') return null;",
-          replace: "if (since.kind === 'none') return ['no reset'];",
+          find: "    case 'none':\n    case 'weekUnknown':\n      return null;",
+          replace:
+            "    case 'none':\n      return ['no reset'];\n    case 'weekUnknown':\n      return null;",
         },
       ],
       'footer: the since-reset line shown when no reset was found',
-      'none: the line is left out',
+      'none: no line; could not check',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: "    case 'none':\n    case 'weekUnknown':\n      return null;",
+          replace:
+            "    case 'none':\n      return ['no reset'];\n    case 'weekUnknown':\n      return null;",
+        },
+      ],
+      'footer: the since-reset line shown when no reset was found (Part 1)',
+      'the reset line: none and the week unknown leave it out',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: "    case 'none':\n    case 'weekUnknown':\n      return null;",
+          replace:
+            "    case 'none':\n      return null;\n    case 'weekUnknown':\n      return ['the week is unknown'];",
+        },
+      ],
+      'footer (E6b): the since-reset line shown when the week is unknown',
+      'the week unknown: no line',
     ),
     control(
       PART_ONE,
@@ -509,18 +658,7 @@ function footerControls(): Control[] {
         },
       ],
       'footer: a reset that could not be looked for is left out',
-      'none: the line is left out',
-    ),
-    control(
-      PART_ONE,
-      [
-        {
-          find: 'from.period === to.period ? from.time : `${from.time} ${from.period}`;',
-          replace: 'from.time;',
-        },
-      ],
-      'footer: the bracket drops the first period across noon',
-      'the bracket across noon, and across midnight',
+      'could not check: said, never left out',
     ),
     control(
       PART_ONE,
@@ -528,7 +666,7 @@ function footerControls(): Control[] {
         {
           find: '  if (input.chainFooter != null) {\n    gitFields.push(\n      ...chainFooterFields(input.chainFooter, sessionMarks, timeZone),',
           replace:
-            "  if (true) {\n    gitFields.push(\n      ...chainFooterFields(input.chainFooter ?? {cost: {sinceReset: {kind: 'none', missing: [], used: []}, week: {kind: 'unknown', reason: 'absent'}}, indexUnknownReason: null}, sessionMarks, timeZone),",
+            "  if (true) {\n    gitFields.push(\n      ...chainFooterFields(input.chainFooter ?? {cost: {chain: {index: {kind: 'unknown', reason: 'absent'}, name: null, start: {kind: 'unknown', reason: 'absent'}}, sinceReset: {kind: 'none', missing: [], used: []}, sinceStart: {kind: 'unknown', reason: 'absent'}, today: {kind: 'unknown', reason: 'absent'}, week: {kind: 'unknown', reason: 'absent'}}, indexUnknownReason: null}, sessionMarks, timeZone),",
         },
       ],
       'footer: the lines rendered when the input is absent',
@@ -543,18 +681,49 @@ function footerControls(): Control[] {
         },
       ],
       'footer: the lines placed at the top of the group, not after Commits',
-      'the three lines, in order, right after Commits this session',
+      'its six nested lines, in order, right after Commits this session',
     ),
     control(
       PART_ONE,
       [
         {
+          find: '  lines.push(\n    chainLine(CHAIN_COST_TODAY_LABEL, chainCostFigureValue(cost.today)),\n  );',
+          replace: '',
+        },
+      ],
+      'footer (E3): the today line left out',
+      'its six nested lines, in order, right after Commits this session',
+    ),
+    control(
+      PART_ONE,
+      [
+        {
+          find: '      chainCostFigureValue(cost.sinceStart, CHAIN_COST_ALL_TIME_WHY_COMMAND),',
+          replace:
+            '      chainCostFigureValue(cost.week, CHAIN_COST_ALL_TIME_WHY_COMMAND),',
+        },
+      ],
+      "footer (E3): since start shows the week's figure",
+      'its six nested lines, in order, right after Commits this session',
+    ),
+    // home-base-z2ynt.5 E3: "Session chain:" is shorter than "Commits this
+    // session:", so dropping the filter alone moves nothing. The control
+    // lengthens the label too: the filter must hold it out of the column.
+    control(
+      PART_ONE,
+      [
+        {
+          find: "export const CHAIN_LABEL = 'Session chain';",
+          replace:
+            "export const CHAIN_LABEL = 'Session chain, a label longer than the column';",
+        },
+        {
           find: '    .filter((entry) => !CHAIN_FOOTER_LABELS.has(entry.label))\n',
           replace: '',
         },
       ],
-      'footer: the long labels widen the ANSI label column of every line',
-      'the long footer labels do not move the label column',
+      'footer: a long Session chain label widens the ANSI label column of every line',
+      'does not move the label column',
     ),
     control(
       SESSION_REPORT,
@@ -601,28 +770,39 @@ function footerControls(): Control[] {
       'footer: the cost leaks into the report snapshot items (D9)',
       'two runs differing only in the cost',
     ),
-    control(
-      TRIM_GUARD,
-      [{find: '|Chain cost this week|', replace: '|'}],
-      'trim guard: Chain cost this week not volatile (D8)',
-      'a pasted block whose cost differs from the saved one passes',
-    ),
-    control(
-      TRIM_GUARD,
-      [{find: '|Chain cost since your usage reset)', replace: ')'}],
-      'trim guard: Chain cost since your usage reset not volatile (D8)',
-      'a pasted block whose cost differs from the saved one passes',
-    ),
-    control(
-      TRIM_GUARD,
+    // home-base-z2ynt.5 E4: the four cost labels are volatile, and only they.
+    ...(
       [
-        {
-          find: '|Chain cost this week|',
-          replace: '|Chain cost this week|Session chain index|',
-        },
-      ],
+        ['|Cost since start|', '|', 'Cost since start'],
+        ['|Cost this week|', '|', 'Cost this week'],
+        ['|Cost since usage reset|', '|', 'Cost since usage reset'],
+        ['|Cost today)', ')', 'Cost today'],
+      ] as const
+    ).flatMap(([find, replace, label]) => [
+      control(
+        TRIM_GUARD,
+        [{find, replace}],
+        `trim guard (E4): ${label} not volatile`,
+        'each of the four cost lines normalizes',
+      ),
+      control(
+        TRIM_GUARD,
+        [{find, replace}],
+        `trim guard (E4): ${label} not volatile (a pasted block)`,
+        'a pasted block whose cost differs from the saved one passes',
+      ),
+    ]),
+    control(
+      TRIM_GUARD,
+      [{find: '|Cost today)', replace: '|Cost today|Index)'}],
       'trim guard: the index made volatile',
       'a changed index does not',
+    ),
+    control(
+      TRIM_GUARD,
+      [{find: '|Cost today)', replace: '|Cost today|Chain cost this week)'}],
+      'trim guard: an old label kept volatile',
+      'the old labels are gone',
     ),
     control(
       SESSION_INBOX,
@@ -639,8 +819,123 @@ function footerControls(): Control[] {
   ];
 }
 
+/**
+ * home-base-z2ynt.5 E6's controls: the summary file's atomic write, its
+ * reader, its lock, a throw inside a refresh, and the untracked kind
+ * (tests/thread-chain-cost-summary.test.ts).
+ */
+function summaryControls(): Control[] {
+  const SUMMARY = 'src/thread/chain-cost-summary.ts';
+  const SUMMARY_READ = 'src/thread/chain-cost-summary-read.ts';
+  const SUMMARY_TEST = 'tests/thread-chain-cost-summary.test.ts';
+  return (
+    [
+      [
+        '    writeFileSync(temp, `${JSON.stringify(summary)}\\n`);\n    renameSync(temp, path);',
+        '    writeFileSync(path, `${JSON.stringify(summary)}\\n`);',
+        'summary: written in place, not through a temporary file and a rename',
+        'a hard link to the old file keeps the old bytes',
+      ],
+      [
+        "    if (isRecord(error) && error.code === 'ENOENT') {",
+        '    if (false) {',
+        'reader: no file reads as unreadable, not missing',
+        'no file is missing',
+      ],
+      [
+        "  if (!isRecord(value) || value.schema !== CHAIN_COST_SUMMARY_SCHEMA) {\n    return {kind: 'missing', path};",
+        "  if (!isRecord(value) || value.schema !== CHAIN_COST_SUMMARY_SCHEMA) {\n    return {kind: 'unreadable', path, reason: 'another schema'};",
+        'reader: another schema reads as unreadable, not missing',
+        'a file of another schema is missing',
+      ],
+      [
+        '  if (!isRecord(value) || value.schema !== CHAIN_COST_SUMMARY_SCHEMA) {',
+        '  if (!isRecord(value)) {',
+        'reader: another schema is read as this one',
+        'a file of another schema is missing',
+      ],
+      [
+        '  return problem == null\n',
+        '  return problem == null || true\n',
+        'reader: a broken figure reads as ok',
+        'a file that is not JSON, or of this schema with a broken figure',
+      ],
+      [
+        "  if (ageMs <= SUMMARY_LOCK_STALE_MS) return {kind: 'held'};\n",
+        '',
+        'lock: a held lock is taken over',
+        'a held lock: the refresh returns at once',
+      ],
+      [
+        "  if (ageMs <= SUMMARY_LOCK_STALE_MS) return {kind: 'held'};",
+        "  if (ageMs >= 0) return {kind: 'held'};",
+        'lock: an abandoned lock is never taken',
+        'a lock older than 2 minutes is abandoned',
+      ],
+      [
+        'export const SUMMARY_LOCK_STALE_MS = 2 * 60 * 1000;',
+        'export const SUMMARY_LOCK_STALE_MS = 10 * 60 * 1000;',
+        'lock: abandoned after 10 minutes, not 2',
+        'a lock older than 2 minutes is abandoned',
+      ],
+      [
+        "  } catch (error) {\n    return {kind: 'failed', reason: errorText(error)};",
+        "  } catch (error) {\n    if (error instanceof Error) throw error;\n    return {kind: 'failed', reason: errorText(error)};",
+        'refresh: a throw escapes',
+        'writes nothing, does not escape, and releases the lock',
+      ],
+      [
+        '    } finally {\n      lock.release();',
+        "    } finally {\n      writeFileSync(path, '{}');\n      lock.release();",
+        'refresh: a throw leaves a file behind',
+        'writes nothing, does not escape, and releases the lock',
+      ],
+      [
+        "        summary = {...base, kind: 'untracked', reason: bead.reason};",
+        "        summary = {...base, kind: 'unknown', reason: bead.reason};",
+        'refresh: a session with no bead is unknown, not untracked',
+        'a session with no session bead gets an untracked summary',
+      ],
+      [
+        "            read.week.kind === 'unknown'\n              ? null",
+        "            read.week.kind === 'unknown'\n              ? {resetMs: 0, startMs: 0}",
+        'refresh: an unknown week is written as a week',
+        'an unknown read gives UNKNOWN figures',
+      ],
+    ] as const
+  ).map(
+    ([find, replace, name, testName]): Control => ({
+      edits: [{find, replace}],
+      // The reader and the lock's age limit moved to the light module
+      // (home-base-z2ynt.6); the refresher stayed.
+      file:
+        name.startsWith('reader:') || name.includes('10 minutes')
+          ? SUMMARY_READ
+          : SUMMARY,
+      name,
+      test: SUMMARY_TEST,
+      testName,
+    }),
+  );
+}
+
 // home-base-6xvia.2: the status block's footer (tests/thread-chain-footer.test.ts).
 CONTROLS.push(...footerControls());
+// home-base-z2ynt.5 E6: the statusline's summary file.
+CONTROLS.push(...summaryControls());
+// home-base-z2ynt.8: each cache version has its own file.
+CONTROLS.push({
+  edits: [
+    {
+      find: '      ? join(dir, memberCacheFileName(sessionId, version))',
+      replace: '      ? join(dir, `${sessionId}.json`)',
+    },
+  ],
+  file: 'src/thread/chain-cost-cache.ts',
+  name: 'cache (z2ynt.8): every version shares one file',
+  test: 'tests/thread-chain-cost-cache-version.test.ts',
+  testName: 'each keeps its own hit',
+});
 
 interface Run {
   failed: number;
@@ -680,6 +975,9 @@ and runs the test again (it must pass). It refuses a dirty tree, so a restore
 can never overwrite work, and it restores every file it touched in a finally.
 Exit 0 every control caught and restored · 1 a control was not caught, did
 not apply, or its restored run failed · 2 refused (a dirty tree).
+--check applies every control's edits in memory only and names those that
+no longer apply: no file is written and no test runs.
+--only <text> runs only the controls whose name contains <text>.
 --help prints this and does nothing else.`;
 
 /** The tree's uncommitted changes under this package, or null when clean. */
@@ -711,6 +1009,18 @@ function main(): number {
     console.log(HELP);
     return 0;
   }
+  if (process.argv.includes('--check')) {
+    // Applies each control's edits in memory only: no file written, no test run.
+    const stale = CONTROLS.filter(
+      (control) =>
+        applyEdits(readFileSync(control.file, 'utf8'), control.edits) == null,
+    );
+    for (const control of stale) console.log(`NOT APPLIED ${control.name}`);
+    console.log(
+      `${CONTROLS.length - stale.length} of ${CONTROLS.length} controls apply.`,
+    );
+    return stale.length === 0 ? 0 : 1;
+  }
   const dirty = dirtyTree();
   if (dirty != null) {
     console.error(
@@ -718,10 +1028,16 @@ function main(): number {
     );
     return 2;
   }
+  const onlyAt = process.argv.indexOf('--only');
+  const only = onlyAt === -1 ? null : (process.argv[onlyAt + 1] ?? '');
+  const chosen =
+    only == null
+      ? CONTROLS
+      : CONTROLS.filter((control) => control.name.includes(only));
   const originals = new Map<string, string>();
   let bad = 0;
   try {
-    for (const control of CONTROLS) {
+    for (const control of chosen) {
       const original =
         originals.get(control.file) ?? readFileSync(control.file, 'utf8');
       originals.set(control.file, original);
@@ -751,8 +1067,8 @@ function main(): number {
   }
   console.log(
     bad === 0
-      ? `All ${CONTROLS.length} controls caught and restored.`
-      : `${bad} of ${CONTROLS.length} controls failed.`,
+      ? `All ${chosen.length} controls caught and restored.`
+      : `${bad} of ${chosen.length} controls failed.`,
   );
   return bad === 0 ? 0 : 1;
 }

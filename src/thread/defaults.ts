@@ -198,6 +198,16 @@ export const THREAD_DEFAULT_RECORDS = false;
 export const THREAD_DEFAULT_FULL_REPORT_COMMAND = false;
 
 /**
+ * home-base-eoesm D4 (2026-12-04): the status report is shown to Justin and
+ * saved by the status-report mod, so Claude writes only its own part. It
+ * takes effect only in a session where the mod wrote its marker
+ * (`<threads state dir>/mod-reports/<session id>/loaded.json`); without it
+ * the old paste path stays. Off by default (feature-knobs rule): not yet seen
+ * working in a real session.
+ */
+export const THREAD_DEFAULT_REPORT_BY_MOD = false;
+
+/**
  * home-base-l2ejg.11 (2026-11-14): every chain of handed-off sessions gets a
  * name from a pool, shown in its titles as `[TAG][Moe-7]`: Simpsons characters
  * until 2026-11-30, then names from Final Fantasy IV, VI and VII
