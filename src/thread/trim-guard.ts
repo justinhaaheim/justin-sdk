@@ -47,13 +47,16 @@ export const VOLATILE_VALUE = '<changes between runs>';
 
 /**
  * The fields that differ between two runs seconds apart (D3). The line stays,
- * so deleting it is still caught; only its value goes. This list stays at
- * three: Status, You need to, the question count and the Session title also
- * change when work happens between two runs, and a reply stitched from two such
- * runs is the defect this guard exists for.
+ * so deleting it is still caught; only its value goes. The list is five: the
+ * three that move with time and the transcript (Last activity, Context,
+ * Commits this session), and home-base-6xvia D8's two chain cost lines, whose
+ * dollars grow as the running session spends between two runs. Nothing else
+ * joins it: Status, You need to, the question count, the Session title and the
+ * Session chain index change only when work happens between two runs, and a
+ * reply stitched from two such runs is the defect this guard exists for.
  */
 const VOLATILE_FIELD =
-  /^((?:- )?\*\*(?:Last activity|Context|Commits this session):\*\*)(?:\s.*)?$/u;
+  /^((?:- )?\*\*(?:Last activity|Context|Commits this session|Chain cost this week|Chain cost since your usage reset):\*\*)(?:\s.*)?$/u;
 
 /** One line in its compared form, or null for a line the comparison ignores. */
 export function normalizeBlockLine(line: string): string | null {

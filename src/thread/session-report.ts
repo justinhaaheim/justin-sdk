@@ -37,7 +37,12 @@ import type {PickupState} from './handoff-auto-pickup';
 import type {ChainReaders} from './handoff-chain';
 import type {MessageLine} from './message-log';
 import type {MessageQuestions} from './message-questions';
-import type {ClaudeMessageInput, PartOneView, Piece} from './part-one';
+import type {
+  ChainFooterInput,
+  ClaudeMessageInput,
+  PartOneView,
+  Piece,
+} from './part-one';
 import type {EnvLike} from './paths';
 import type {QuestionMoveReaders, QuestionMoves} from './question-moved';
 import type {RelatedEpics} from './related-epics';
@@ -75,6 +80,11 @@ import {SDK_HANDOFF_CALL, sdkRun} from '../sdk-invocation';
 import {readVitals, vitalsNotice} from '../vitals';
 import {writeStdout} from '../write-stdout';
 import {parseInstant} from './answer-store';
+import {
+  type ChainCostRead,
+  readChainCost,
+  type ReadChainCostInput,
+} from './chain-cost';
 import {registryChainNamer} from './chain-names';
 import {successorsOf} from './chain-step';
 import {realChainWalkReaders} from './chain-walk';
@@ -92,6 +102,7 @@ import {
   walkUnattendedChain,
 } from './handoff-chain';
 import {walkedSessionMarks} from './handoff-marks';
+import {handoffNumberOf} from './handoff-number';
 import {
   chainLines,
   type ChainViewReaders,
@@ -161,7 +172,12 @@ import {
   resolveSessionId,
   userLines,
 } from './session-model';
-import {NO_MARKS, SESSION_NAME_LIMIT, type SessionMarks} from './session-name';
+import {
+  NO_MARKS,
+  SESSION_NAME_LIMIT,
+  type SessionMarks,
+  stampedHandoffNumber,
+} from './session-name';
 import {sessionPickupState} from './session-pickup';
 import {repairMissingSessionBead, repairRefusalNote} from './session-repair';
 import {sessionIdFrom} from './session-select';
@@ -701,6 +717,11 @@ export interface ThreadStatusOptions extends CommonOptions {
    * the real ones (the sessions index and br). For tests.
    */
   questionMoveReaders?: QuestionMoveReaders;
+  /**
+   * home-base-6xvia D6: how the footer's chain cost is read; absent = the real
+   * readChainCost (chain-cost.ts). For tests.
+   */
+  readChainCost?: (input: ReadChainCostInput) => Promise<ChainCostRead>;
   /**
    * `--report-file <path>` (home-base-88y8m D2): also write the full report,
    * the block alone, to this path (relative to `cwd`). Null or absent: none.
@@ -1260,6 +1281,8 @@ export function verdictLines(
 function statusPartOneView(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
+    /** home-base-6xvia D6 (partOneView's chainFooter), computed once per run. */
+    chainFooter?: ChainFooterInput | null;
     changesOnly?: boolean;
     delta?: ReportDelta | null;
     /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
@@ -1279,6 +1302,7 @@ function statusPartOneView(
 ): PartOneView {
   return partOneView({
     action: load.action,
+    chainFooter: options.chainFooter ?? null,
     changesOnly: options.changesOnly === true,
     codeReviews: load.codeReviews,
     counts: load.counts,
@@ -1305,6 +1329,8 @@ function statusPartOneView(
 export function renderThreadStatus(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
+    /** home-base-6xvia D6 (partOneView's chainFooter), computed once per run. */
+    chainFooter?: ChainFooterInput | null;
     /** home-base-88y8m D1: `--changes`, only what changed (needs `delta`). */
     changesOnly?: boolean;
     /**
@@ -1437,6 +1463,84 @@ export function writeReportFile(path: string, text: string): string | null {
     }
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * home-base-6xvia D5: why the Session line's number is `[#?]`, from the same
+ * readers walkedSessionMarks used: an unreadable `handoff-number:` label's
+ * reason, else the chain walk's. Read only when the number is unknown, so a
+ * known number costs nothing. Null when no reader gives a reason. Never throws.
+ */
+function indexUnknownReasonOf(
+  load: Extract<ReportLoad, {kind: 'loaded'}>,
+  env: EnvLike,
+): null | string {
+  const bead = load.model.beads.session;
+  if (load.marks.handoff !== 'unknown' || bead == null) return null;
+  const stamped = stampedHandoffNumber(bead.labels);
+  if (stamped.kind === 'unreadable') return stamped.reason;
+  try {
+    const number = handoffNumberOf(
+      bead,
+      realHandoffNumberReaders({
+        env,
+        fallbackDbs: [join(bead.beadsDir, 'beads.db')],
+      }),
+    );
+    return number.kind === 'unknown' ? number.reason : null;
+  } catch (error) {
+    return `reading the chain threw: ${errorText(error)}`;
+  }
+}
+
+/**
+ * home-base-6xvia D6: the footer's input, computed ONCE per `thread status`
+ * run for the session it reports on, and passed to the printed block, the
+ * saved block and the report file alike. `own` (this run's session is the one
+ * running the command) turns on D7's walk shortcut, which is correct only
+ * for the running session. Never throws: a failure is an UNKNOWN line.
+ */
+async function chainFooterOf(
+  load: Extract<ReportLoad, {kind: 'loaded'}>,
+  input: {
+    cwd: string;
+    env: EnvLike;
+    now: Date;
+    own: boolean;
+    read: (input: ReadChainCostInput) => Promise<ChainCostRead>;
+  },
+): Promise<ChainFooterInput> {
+  const bead = load.model.beads.session;
+  let cost: ChainCostRead;
+  if (bead == null) {
+    const reason = 'the session bead was not found';
+    cost = {
+      sinceReset: {kind: 'couldNotCheck', reason},
+      week: {kind: 'unknown', reason},
+    };
+  } else {
+    try {
+      cost = await input.read({
+        beadId: bead.id,
+        cwd: input.cwd,
+        env: input.env,
+        nowMs: input.now.getTime(),
+        startIsRunningSession: input.own,
+      });
+    } catch (error) {
+      // readChainCost never throws; a reader passed in by a caller might.
+      const reason = `measuring the chain's cost threw: ${errorText(error)}`;
+      cost = {
+        sinceReset: {kind: 'couldNotCheck', reason},
+        week: {kind: 'unknown', reason},
+      };
+    }
+  }
+  return {cost, indexUnknownReason: indexUnknownReasonOf(load, input.env)};
 }
 
 /** `thread status`: print, return the exit code. */
@@ -1610,6 +1714,15 @@ export async function runThreadStatus(
     compact: load.compactQuestions && options.full !== true,
   };
   const changesOnly = options.changes === true;
+  // home-base-6xvia D6: the footer's chain index and chain cost, read ONCE
+  // and shown in the report file, the saved block and the printed block alike.
+  const chainFooter = await chainFooterOf(load, {
+    cwd,
+    env,
+    now,
+    own,
+    read: options.readChainCost ?? readChainCost,
+  });
   // home-base-88y8m D5: the question ids the message names, looked up ONCE
   // (the lookup reads every export the sessions index knows) and shown in the
   // printed block, the saved block and the report file alike.
@@ -1655,6 +1768,7 @@ export async function runThreadStatus(
   let reportFileError: string | null = null;
   if (reportPath != null) {
     const fileView = statusPartOneView(load, {
+      chainFooter,
       delta: {...delta, compact: false},
       focusRoot,
       message,
@@ -1670,6 +1784,7 @@ export async function runThreadStatus(
   }
   const foldUnknown = reportPath != null && reportFileError == null;
   const view = statusPartOneView(load, {
+    chainFooter,
     changesOnly,
     delta,
     focusRoot,
@@ -1726,7 +1841,7 @@ export async function runThreadStatus(
     sessionBeadId: load.model.sessionBeadId,
   });
   await writeStdout(
-    `${renderThreadStatus(load, {changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
+    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, now, questionIdProblems, questionMoves, style, timeZone: options.timeZone})}\n`,
   );
   if (reportPath != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportPath, reportFileError));

@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.84.1",
+  "version": "0.85.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -17,6 +17,8 @@
     "test:transcript-cache:golden": "bun scripts/transcript-cache-golden.ts",
     "test:quiet-hook:controls": "bun scripts/quiet-hook-controls.ts",
     "test:ej8ag5:controls": "bun scripts/negative-controls-ej8ag5.ts",
+    "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
+    "time:chain-cost": "bun scripts/time-chain-cost.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",
     "e2e:thread-answer-web": "bun scripts/e2e-thread-answer-web.ts",
     "live:handoff": "bun scripts/live-handoff.ts",
@@ -53,6 +55,7 @@
     "./claude-usage-cost": "./src/claude-usage-cost.ts",
     "./claude-usage-live": "./src/claude-usage-live.ts",
     "./claude-usage-samples": "./src/claude-usage-samples.ts",
+    "./claude-usage-week": "./src/claude-usage-week.ts",
     "./cli-style": "./src/cli-style.ts",
     "./cmux": "./src/thread/cmux.ts",
     "./date": "./src/date.ts",

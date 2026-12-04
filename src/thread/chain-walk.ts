@@ -205,6 +205,16 @@ export interface ChainWalkOptions {
   /** The chain names, root to name; read from the registry when absent. */
   chainNameOfRoot?: (root: string) => null | string;
   limit?: number;
+  /**
+   * Skip the reverse search (chain-step's findContinuing) from the start bead
+   * when it has no `continued-by:` label (home-base-6xvia D7, decided
+   * 2026-12-03). Default off. Only for a start bead that is the session
+   * running the walk and carries no handoff mark: such a session has no
+   * successor yet, and the reverse search, which reads every beads export the
+   * sessions index names, exists for a half-written link, which only a
+   * handoff leaves. Every other step of the walk is unchanged.
+   */
+  skipReverseSearchFromStart?: boolean;
 }
 
 /** The registry's name for the root; with no root, the start bead's `chain:` label. */
@@ -308,12 +318,16 @@ function walk(
   const after: ChainBead[] = [];
   const forwardLinks: ChainLinkState[] = [];
   for (let current = start.bead; ; ) {
+    const skipReverse =
+      options.skipReverseSearchFromStart === true &&
+      current.id === start.bead.id;
     const step = stepForward(
       current,
       {limit, seen, taken: after.length},
       {
-        findContinuing: (bead) =>
-          readers.findContinuing(bead.id, bead.beadsDir),
+        findContinuing: skipReverse
+          ? null
+          : (bead) => readers.findContinuing(bead.id, bead.beadsDir),
         readBead: readers.readBead,
       },
     );

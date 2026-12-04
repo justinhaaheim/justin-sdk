@@ -3830,10 +3830,18 @@ DATES  Started and Last active are the first and newest dated lines of the sessi
 
 ENDED  handed off (every session but the last, and the last when its handoff ran), done (its session bead is closed), archived (closed and labelled archived), or open.
 
+COST  With --cost, each session also shows what it cost this usage week: its dollars, "nothing this week", or UNKNOWN and why. A summary follows the list: the window (its start and reset in local time, and which file named the reset), the total, one row per model, and how many sessions were counted. The figure is API list price per model (input, output, cache reads and cache writes apart), subagents included, from the start of the current weekly window: the reset read from the statusline's live.json or the hourly samples.jsonl, minus 7 days, never a fixed day. A model with no list price, a request with no timestamp, a session that could not be measured, or an incomplete chain makes the total "at least", with each reason named. A week that cannot be read is UNKNOWN, never $0. It is not the /usage panel's percent.
+
+SINCE A RESET  When this week had a mid-week usage reset, the --cost summary also shows the chain's dollars since it, and when it happened: two readings in a row, in samples.jsonl and the statusline history merged by time, where the weekly percent fell by 10 points or more while the reset ahead stayed the same. The figure counts from the earlier of the two readings. A reset made while the week read under 10 % is not found. When the readings cannot be read, it says so, never "no reset".
+
+ALL TIME  With --all-time (it implies --cost), each session shows its whole-life dollars instead, then the chain's total and one row per model: every request, whatever its date, subagents included, at the same API list price. It reads no week, so it works when the week cannot be read.
+
 EXAMPLES
   thread chain                 this session's chain
   thread chain Scorpio         the mayor chain
-  thread chain f7a1dceb        the chain of that session`,
+  thread chain f7a1dceb        the chain of that session
+  thread chain Scorpio --cost  the mayor chain's dollars this week
+  thread chain Scorpio --all-time  the mayor chain's dollars across all time`,
             )
             .positional('member', {
               describe:
@@ -3844,11 +3852,26 @@ EXAMPLES
               default: false,
               describe: 'Print the chain, its sessions and any problem as JSON',
               type: 'boolean' as const,
+            })
+            .option('cost', {
+              default: false,
+              describe:
+                "Also show each session's dollars this usage week and a summary: API list price, subagents included, from the current weekly window's start (see COST)",
+              type: 'boolean' as const,
+            })
+            .option('all-time', {
+              default: false,
+              describe:
+                "Show each session's whole-life dollars and the chain's total across all time instead of this week; implies --cost (see ALL TIME)",
+              type: 'boolean' as const,
             }),
         async (argv) => {
           const {runThreadChain} = await import('./chain-command');
+          const allTime = argv['all-time'] === true;
           process.exit(
             await runThreadChain({
+              allTime,
+              cost: argv.cost === true || allTime,
               json: argv.json === true,
               member: argv.member ?? null,
             }),

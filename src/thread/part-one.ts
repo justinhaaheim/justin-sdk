@@ -74,6 +74,7 @@ import type {OutputStyle, StyleName} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
 import type {AboutSessionRender} from './ask-render';
+import type {ChainCost, ChainCostRead, SinceResetCost} from './chain-cost';
 import type {FocusRoot, ItsTab} from './focus-command';
 import type {
   MessageQuestionItem,
@@ -115,6 +116,7 @@ import {VITALS_DETAILS_COMMAND, vitalsReportText} from '../vitals';
 import {parseInstant} from './answer-store';
 import {ARCHIVED_PREFIX, DONE_PREFIX} from './ask-format';
 import {renderAsks, sortAsks} from './ask-render';
+import {chainCostUsdText} from './chain-cost';
 import {exportBehindWords} from './export-behind';
 import {
   FOCUS_ROOT_NOT_RESOLVED,
@@ -620,6 +622,14 @@ export interface PartOneInput {
    */
   action: ActionLine;
   /**
+   * home-base-6xvia D6: the footer's Session chain index and chain cost lines,
+   * computed once per `thread status` run for the session it reports on and
+   * passed to every render of that run. Not a SessionModel field, so `thread
+   * inbox --json`, the dashboard and `thread show` never compute or show it.
+   * Null or absent: the lines are left out.
+   */
+  chainFooter?: ChainFooterInput | null;
+  /**
    * home-base-88y8m D1, `thread status --changes`: Progress and Questions for
    * you keep only what is new or changed since the last report (`delta`), and
    * one line says how many others there are. Needs `delta`; without one it
@@ -816,6 +826,167 @@ function commitsField(
   }
   head.sub.push({sub: examples, text: [`⚠️ ${said.join('; ')}`]});
   return head;
+}
+
+// ---------------------------------------------------------------------------
+// home-base-6xvia D5, D6, D11: the session's place in its chain and the
+// chain's dollars, the last lines of the Repo / Branch / … group
+// ---------------------------------------------------------------------------
+
+/** What `thread status` computes once per run for the footer (D6). */
+export interface ChainFooterInput {
+  /** readChainCost's result for the session's bead (chain-cost.ts). */
+  cost: ChainCostRead;
+  /**
+   * Why the Session line's number is unknown (`[#?]`), from the handoff-number
+   * readers; null when they gave none, or when the number is known.
+   */
+  indexUnknownReason: null | string;
+}
+
+/** D6: the footer's labels, which trim-guard.ts VOLATILE_FIELD also names. */
+export const CHAIN_INDEX_LABEL = 'Session chain index';
+export const CHAIN_COST_WEEK_LABEL = 'Chain cost this week';
+export const CHAIN_COST_SINCE_RESET_LABEL = 'Chain cost since your usage reset';
+
+/** The three, which do not set the ANSI form's label column (renderAnsi). */
+const CHAIN_FOOTER_LABELS: ReadonlySet<string> = new Set([
+  CHAIN_INDEX_LABEL,
+  CHAIN_COST_WEEK_LABEL,
+  CHAIN_COST_SINCE_RESET_LABEL,
+]);
+
+/** The command that says why a chain cost is a lower bound (D6). */
+export const CHAIN_COST_WHY_COMMAND = 'bun run justin-sdk thread chain --cost';
+
+/** What `[#?]` means (session-name.ts), when the readers gave no reason. */
+const INDEX_UNKNOWN_DEFAULT =
+  'the session continues another, and its number cannot be established';
+
+/**
+ * D5: the session's place in its chain, counting from 1: the Session line's
+ * mark plus 1, from the same SessionMarks, so the two never disagree. `[Moe]`
+ * is 1 and `[Moe-28]` is 29.
+ */
+export function sessionChainIndexText(
+  marks: SessionMarks,
+  unknownReason: null | string,
+): string {
+  const {chain, handoff} = marks;
+  const of = chain == null || chain === '' ? '' : ` of the ${chain} chain`;
+  if (handoff === 'unknown') {
+    return `unknown (${unknownReason ?? INDEX_UNKNOWN_DEFAULT})`;
+  }
+  if (handoff == null) return `1${of} (no handoff or compaction yet)`;
+  return `${handoff + 1}${of}`;
+}
+
+/** "Wed 2026-12-02" and "1:57 am" from absoluteWhen's one spelling. */
+function datePartAndTime(
+  at: Date,
+  timeZone: string | undefined,
+): {date: string; period: string; time: string} {
+  const [weekday = '', day = '', time = '', period = ''] = absoluteWhen(
+    at,
+    timeZone,
+  ).split(' ');
+  return {date: `${weekday} ${day}`, period, time};
+}
+
+/**
+ * D11: when the mid-week reset happened, as its bracket: "Wed 2026-12-02,
+ * between 1:57 and 2:57 am", the times in the block's own spelling.
+ */
+export function resetBracketText(
+  before: Date,
+  after: Date,
+  timeZone: string | undefined,
+): string {
+  const from = datePartAndTime(before, timeZone);
+  const to = datePartAndTime(after, timeZone);
+  if (from.date !== to.date) {
+    return `between ${absoluteWhen(before, timeZone)} and ${absoluteWhen(after, timeZone)}`;
+  }
+  const start =
+    from.period === to.period ? from.time : `${from.time} ${from.period}`;
+  return `${from.date}, between ${start} and ${to.time} ${to.period}`;
+}
+
+/** The members a lower bound left out: those whose cost is unknown. */
+function membersNotCounted(cost: {
+  members: readonly {cost: {kind: string}}[];
+}): number {
+  return cost.members.filter((member) => member.cost.kind === 'unknown').length;
+}
+
+/** "; 1 session not counted (`…` says why)", for a lower bound. */
+function lowerBoundTail(notCounted: number): Piece[] {
+  return [
+    notCounted > 0
+      ? `; ${plural(notCounted, 'session', 'sessions')} not counted (`
+      : '; part of it could not be priced (',
+    {code: CHAIN_COST_WHY_COMMAND},
+    ' says why)',
+  ];
+}
+
+/**
+ * D6: the week line's value. Unknown is said as UNKNOWN with the reason, never
+ * $0 (critical rule 7); a lower bound says "at least" and how to see why.
+ */
+export function chainCostWeekValue(
+  cost: ChainCost,
+  timeZone: string | undefined,
+): Piece[] {
+  if (cost.kind === 'unknown') return [`UNKNOWN: ${cost.reason}`];
+  const since = absoluteWhen(new Date(cost.window.startMs), timeZone);
+  const head = `${chainCostUsdText(cost.usd)} at API list price, ${plural(cost.sessionsCounted, 'session', 'sessions')} since ${since}`;
+  if (cost.kind === 'known') return [head];
+  return [`at least ${head}`, ...lowerBoundTail(membersNotCounted(cost))];
+}
+
+/**
+ * D11: the since-reset line's value, or null when the readings were checked
+ * and hold no mid-week reset (the line is left out). A reset that could not
+ * be looked for is said, never left out as if there were none.
+ */
+export function chainCostSinceResetValue(
+  since: SinceResetCost,
+  timeZone: string | undefined,
+): null | Piece[] {
+  if (since.kind === 'none') return null;
+  if (since.kind === 'couldNotCheck') {
+    return [`could not check for a mid-week reset: ${since.reason}`];
+  }
+  const {cost, reset} = since;
+  if (cost.kind === 'unknown') return [`UNKNOWN: ${cost.reason}`];
+  const head = `${chainCostUsdText(cost.usd)} at API list price, since ${resetBracketText(new Date(reset.before.atMs), new Date(reset.after.atMs), timeZone)}`;
+  if (cost.kind === 'known') return [head];
+  return [`at least ${head}`, ...lowerBoundTail(membersNotCounted(cost))];
+}
+
+/**
+ * D6: the footer's lines, after Commits this session: the index, the week's
+ * cost, and the since-reset cost when D11 found a reset or could not look.
+ */
+function chainFooterFields(
+  footer: ChainFooterInput,
+  marks: SessionMarks,
+  timeZone: string | undefined,
+): PartField[] {
+  const fields = [
+    field(
+      CHAIN_INDEX_LABEL,
+      sessionChainIndexText(marks, footer.indexUnknownReason),
+    ),
+    field(
+      CHAIN_COST_WEEK_LABEL,
+      ...chainCostWeekValue(footer.cost.week, timeZone),
+    ),
+  ];
+  const since = chainCostSinceResetValue(footer.cost.sinceReset, timeZone);
+  if (since != null) fields.push(field(CHAIN_COST_SINCE_RESET_LABEL, ...since));
+  return fields;
 }
 
 /**
@@ -1440,6 +1611,16 @@ export function partOneView(input: PartOneInput): PartOneView {
       : field('Commits this session', gitValue(git.commits.reason)),
   );
 
+  // home-base-6xvia D6: the footer's last lines, from the Session line's own
+  // marks (D5). Only `thread status` passes the input; absent, nothing moves.
+  const sessionMarks =
+    input.marks ?? sessionMarksOf(model.beads.session?.labels ?? []);
+  if (input.chainFooter != null) {
+    gitFields.push(
+      ...chainFooterFields(input.chainFooter, sessionMarks, timeZone),
+    );
+  }
+
   // ---- Resume / Pane ----
   const resume = [
     field('Resume', {code: `claude --resume ${model.sessionId}`}),
@@ -1544,13 +1725,7 @@ export function partOneView(input: PartOneInput): PartOneView {
     resume: tilded(resume),
     session: field(
       'Session',
-      tildeText(
-        sessionDisplayName(
-          model.repoTag,
-          title,
-          input.marks ?? sessionMarksOf(model.beads.session?.labels ?? []),
-        ),
-      ),
+      tildeText(sessionDisplayName(model.repoTag, title, sessionMarks)),
     ),
     snapshot,
     state: tilded(state),
@@ -1912,7 +2087,7 @@ function ansiFields(
   return fields
     .flatMap((entry) => [
       wrapHanging(
-        `${paint(`${entry.label}:`, ['bold'], style.color)}${pad(labelWidth - displayWidth(`${entry.label}:`))}${ansiValue(entry.value, style.color)}`,
+        `${paint(`${entry.label}:`, ['bold'], style.color)}${pad(Math.max(1, labelWidth - displayWidth(`${entry.label}:`)))}${ansiValue(entry.value, style.color)}`,
         {
           hang: BODY_COLUMN + labelWidth,
           indent: BODY_COLUMN,
@@ -2115,10 +2290,14 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
     ...view.git,
     ...view.resume,
   ];
-  const labelWidth = all.reduce(
-    (widest, entry) => Math.max(widest, displayWidth(`${entry.label}:`) + 2),
-    0,
-  );
+  // home-base-6xvia D6: the footer's labels do not set the column, so adding
+  // the lines moves nothing else; a longer one gets one space (ansiFields).
+  const labelWidth = all
+    .filter((entry) => !CHAIN_FOOTER_LABELS.has(entry.label))
+    .reduce(
+      (widest, entry) => Math.max(widest, displayWidth(`${entry.label}:`) + 2),
+      0,
+    );
   const changes = view.changes ?? null;
   const questions = !questionsSectionShows(view)
     ? ''

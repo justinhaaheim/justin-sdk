@@ -16,6 +16,12 @@
  * chain still prints what was read, under a line that says what is missing).
  */
 
+import type {
+  MidWeekResetRead,
+  WeekBounds,
+  WeeklyUsageReading,
+  WeekRead,
+} from '../claude-usage-week';
 import type {Field} from '../cli-style';
 import type {ChainMember, ChainWalk, ChainWalkReaders} from './chain-walk';
 import type {MessageLogRead} from './message-log';
@@ -23,9 +29,11 @@ import type {EnvLike} from './paths';
 
 import {
   BODY_COLUMN,
+  displayWidth,
   fieldLabelWidth,
   fieldLines,
   HEADER_COLUMN,
+  padEndWidth,
   paint,
   shouldStyle,
   terminalWidth,
@@ -33,6 +41,19 @@ import {
 } from '../cli-style';
 import {formatLocalDate, formatLocalTime} from '../date';
 import {writeStdout} from '../write-stdout';
+import {
+  type AllTimeChainCost,
+  type AllTimeWindow,
+  type ChainCost,
+  type ChainCostReaders,
+  chainCostUsdText,
+  measureChainCostAllTime,
+  measureChainCosts,
+  type MemberWeekCost,
+  realChainCostReaders,
+  realUsageReaders,
+  type SinceResetCost,
+} from './chain-cost';
 import {chainNameText} from './chain-name';
 import {chainEntryNamed, readChainNames} from './chain-names';
 import {
@@ -163,13 +184,189 @@ const LABEL_WIDTH = fieldLabelWidth(
   LABELS.map((label) => ({label, value: ''})),
 );
 
-/** The listing as the terminal shows it (man-page style, one record per session). */
+/** One session's line under `--cost` (home-base-6xvia.1); under `--all-time`, "no requests" for nothing. */
+export function memberCostText(
+  cost: MemberWeekCost,
+  nothing = 'nothing this week',
+): string {
+  switch (cost.kind) {
+    case 'counted':
+      return cost.lowerBoundReasons.length === 0
+        ? chainCostUsdText(cost.usd)
+        : `at least ${chainCostUsdText(cost.usd)} (${cost.lowerBoundReasons.join('; ')})`;
+    case 'nothing':
+      return nothing;
+    case 'unknown':
+      return `UNKNOWN: ${cost.reason}`;
+  }
+}
+
+/** A chain cost of this week or of all time (home-base-6xvia.3 D10). */
+type ListedChainCost = AllTimeChainCost | ChainCost;
+
+function isAllTime(
+  window: AllTimeWindow | WeekBounds,
+): window is AllTimeWindow {
+  return 'kind' in window;
+}
+
+/** `--cost`'s line for one session: its own figure, or why there is none. */
+function costField(
+  cost: ListedChainCost,
+  beadId: string,
+  allTime: boolean,
+): Field {
+  const label = allTime ? 'All time' : 'This week';
+  if (cost.kind === 'unknown') {
+    return {
+      label,
+      value:
+        'UNKNOWN: the cost could not be measured (the reason is at the end)',
+    };
+  }
+  const member = cost.members.find((entry) => entry.beadId === beadId);
+  return {
+    label,
+    value:
+      member == null
+        ? 'UNKNOWN: this session was not measured'
+        : memberCostText(
+            member.cost,
+            allTime ? 'no requests' : 'nothing this week',
+          ),
+  };
+}
+
+function readingText(reading: WeeklyUsageReading): string {
+  return `${reading.pct} % at ${whenText(reading.at) ?? reading.at} (${reading.source})`;
+}
+
+/** The figure since a mid-week reset, as the summary prints it (D11). */
+function sinceResetFields(sinceReset: SinceResetCost): Field[] {
+  switch (sinceReset.kind) {
+    case 'couldNotCheck':
+      return [
+        {
+          label: 'Since reset',
+          value: `UNKNOWN whether this week had a mid-week reset: ${sinceReset.reason}`,
+        },
+      ];
+    case 'none':
+      return [
+        {
+          label: 'Since reset',
+          value: `no mid-week reset this week (read ${sinceReset.used.join(' and ')}${sinceReset.missing.length === 0 ? '' : `; ${sinceReset.missing.join(' and ')} does not exist`})`,
+        },
+      ];
+    case 'found': {
+      const {cost, reset} = sinceReset;
+      const total =
+        cost.kind === 'unknown'
+          ? `UNKNOWN: ${cost.reason}`
+          : `${cost.kind === 'known' ? '' : 'at least '}${chainCostUsdText(cost.usd)}, ${cost.sessionsCounted} of ${cost.sessionsInChain} sessions counted`;
+      const fields: Field[] = [
+        {
+          label: 'Since reset',
+          value: `${total}, since ${whenText(reset.before.at) ?? reset.before.at}, local time. The weekly percent fell from ${readingText(reset.before)} to ${readingText(reset.after)}, with the same reset ahead; the window starts at the earlier reading${sinceReset.missing.length === 0 ? '' : ` (${sinceReset.missing.join(' and ')} does not exist)`}`,
+        },
+      ];
+      if (cost.kind === 'atLeast') {
+        fields.push({
+          label: 'Why at least',
+          value: cost.reasons.join('\n'),
+        });
+      }
+      return fields;
+    }
+  }
+}
+
+/**
+ * The summary `--cost` prints after the listing: window, total, models,
+ * sessions, reasons, and the time since a mid-week reset when `sinceReset`
+ * is given (this week only; null under `--all-time`).
+ */
+export function renderChainCostSummary(
+  cost: ListedChainCost,
+  style: {color: boolean; width: null | number},
+  options: {allTime?: boolean; sinceReset?: null | SinceResetCost} = {},
+): string {
+  const {color, width} = style;
+  const allTime = options.allTime === true;
+  const sinceReset = allTime ? null : (options.sinceReset ?? null);
+  const header = wrapHanging(
+    paint(
+      allTime
+        ? '💵 Cost across all time, at API list price, subagents included'
+        : '💵 Cost this week, at API list price, subagents included',
+      ['bold'],
+      color,
+    ),
+    {hang: BODY_COLUMN, indent: HEADER_COLUMN, width},
+  );
+  if (cost.kind === 'unknown') {
+    const fields: Field[] = [
+      {label: 'Total', value: `UNKNOWN: ${cost.reason}`},
+      ...(sinceReset == null ? [] : sinceResetFields(sinceReset)),
+    ];
+    return `\n${header}\n${fieldLines(fields, {color, indent: BODY_COLUMN, width})}\n`;
+  }
+  const {window} = cost;
+  const modelWidth = Math.max(
+    0,
+    ...cost.byModel.map((row) => displayWidth(row.model)),
+  );
+  const money = cost.byModel.map((row) =>
+    row.usd == null
+      ? `at least ${chainCostUsdText(row.pricedUsd)}`
+      : chainCostUsdText(row.usd),
+  );
+  const moneyWidth = Math.max(0, ...money.map((text) => displayWidth(text)));
+  const models = cost.byModel.map(
+    (row, index) =>
+      `${padEndWidth(row.model, modelWidth)}  ${padEndWidth(money[index] ?? '', moneyWidth)}  ${row.requests} request${row.requests === 1 ? '' : 's'}${row.unknownReason == null ? '' : ` (${row.unknownReason})`}`,
+  );
+  const fields: Field[] = [
+    {
+      label: 'Window',
+      value: isAllTime(window)
+        ? 'all time: every request of every session, whatever its date; no week is read'
+        : `${whenText(new Date(window.startMs).toISOString())} to ${whenText(new Date(window.resetMs).toISOString())}, local time (the reset named by ${window.source}, read ${whenText(window.readingAt) ?? window.readingAt})`,
+    },
+    {
+      label: 'Total',
+      value:
+        cost.kind === 'known'
+          ? chainCostUsdText(cost.usd)
+          : `at least ${chainCostUsdText(cost.usd)}`,
+    },
+    {
+      label: 'Sessions',
+      value: `${cost.sessionsCounted} of ${cost.sessionsInChain} counted (${isAllTime(window) ? 'a request at any time' : 'a request since the window began'})`,
+    },
+    {label: 'By model', value: models.length > 0 ? models.join('\n') : 'none'},
+  ];
+  if (cost.kind === 'atLeast') {
+    fields.push({label: 'Why at least', value: cost.reasons.join('\n')});
+  }
+  if (sinceReset != null) fields.push(...sinceResetFields(sinceReset));
+  return `\n${header}\n${fieldLines(fields, {color, indent: BODY_COLUMN, width})}\n`;
+}
+
+/**
+ * The listing as the terminal shows it (man-page style, one record per
+ * session). With `cost` (`--cost`), each session gains a "This week" line;
+ * without it the text is exactly what it was before --cost existed.
+ */
 export function renderChainListing(
   walk: Exclude<ChainWalk, {kind: 'failed'}>,
   entries: readonly ChainListingEntry[],
   style: {color: boolean; width: null | number},
+  cost: ListedChainCost | null = null,
+  options: {allTime?: boolean} = {},
 ): string {
   const {color, width} = style;
+  const allTime = options.allTime === true;
   const missing = (text: string): string => paint(text, ['dim'], color);
   const name =
     walk.chainName == null
@@ -220,6 +417,7 @@ export function renderChainListing(
       {label: 'Status', value: member.status ?? missing('unknown')},
       {label: 'Ended', value: endingText(entry.ending)},
     ];
+    if (cost != null) fields.push(costField(cost, member.beadId, allTime));
     lines.push(
       '',
       wrapHanging(
@@ -242,15 +440,73 @@ export function renderChainListing(
 }
 
 export interface ThreadChainOptions {
+  /** `--all-time`: each session's whole-life dollars instead of this week's; implies `cost` (home-base-6xvia.3 D10). */
+  allTime?: boolean;
   color?: boolean;
+  /** `--cost`: each session's list-price dollars this usage week, and a summary (home-base-6xvia.1). */
+  cost?: boolean;
+  /** Tests: the transcript readers for `--cost`. */
+  costReaders?: ChainCostReaders;
   cwd?: string;
   env?: EnvLike;
   json?: boolean;
   /** A chain name, a session bead, or a Claude session id; null: the current session. */
   member: null | string;
+  /** Tests: now, for the week `--cost` reads. */
+  nowMs?: number;
   readLog?: (sessionId: string) => MessageLogRead;
+  /** Tests: the mid-week reset `--cost` looks for; samples.jsonl and the statusline history when absent. */
+  readReset?: (week: WeekBounds) => MidWeekResetRead;
+  /** Tests: the week `--cost` reads; live.json and samples.jsonl when absent. */
+  readWeek?: (nowMs: number) => WeekRead;
   readers?: ChainWalkReaders;
   width?: null | number;
+}
+
+interface ListedCost {
+  cost: ListedChainCost;
+  /** Null under `--all-time`. */
+  sinceReset: null | SinceResetCost;
+}
+
+/** `--cost`'s measurement of the chain already walked; never throws. */
+async function chainCostOf(
+  walk: Exclude<ChainWalk, {kind: 'failed'}>,
+  options: ThreadChainOptions,
+): Promise<ListedCost> {
+  const env = options.env ?? process.env;
+  try {
+    if (options.allTime === true) {
+      return {
+        cost: await measureChainCostAllTime({
+          readers:
+            options.costReaders ?? realChainCostReaders(env, {allTime: true}),
+          walk,
+        }),
+        sinceReset: null,
+      };
+    }
+    const nowMs = options.nowMs ?? Date.now();
+    const usage = realUsageReaders(env, nowMs);
+    const week = options.readWeek?.(nowMs) ?? usage.readWeek();
+    const read = await measureChainCosts({
+      readers: options.costReaders ?? realChainCostReaders(env),
+      reset:
+        week.kind === 'failed'
+          ? {kind: 'unknown', reason: week.reason}
+          : (options.readReset ?? usage.readReset)(week),
+      walk,
+      week,
+    });
+    return {cost: read.week, sinceReset: read.sinceReset};
+  } catch (error) {
+    const reason = `measuring the chain's cost threw: ${error instanceof Error ? error.message : String(error)}`;
+    return {
+      cost: {kind: 'unknown', reason},
+      sinceReset:
+        options.allTime === true ? null : {kind: 'couldNotCheck', reason},
+    };
+  }
 }
 
 /** `thread chain [member]`. */
@@ -308,6 +564,10 @@ export async function runThreadChain(
     walk,
     options.readLog ?? ((sessionId) => readMessageLog(sessionId, env)),
   );
+  const allTime = options.allTime === true;
+  const listed =
+    options.cost === true || allTime ? await chainCostOf(walk, options) : null;
+  const cost = listed?.cost ?? null;
   if (json) {
     await writeStdout(
       `${JSON.stringify(
@@ -330,13 +590,21 @@ export async function runThreadChain(
             title: entry.member.title,
           })),
           startIndex: walk.startIndex,
+          ...(listed == null ? {} : {cost: listed.cost}),
+          ...(listed?.sinceReset == null
+            ? {}
+            : {sinceReset: listed.sinceReset}),
         },
         null,
         2,
       )}\n`,
     );
-  } else {
+  } else if (listed == null) {
     await writeStdout(renderChainListing(walk, entries, {color, width}));
+  } else {
+    await writeStdout(
+      `${renderChainListing(walk, entries, {color, width}, cost, {allTime})}${renderChainCostSummary(listed.cost, {color, width}, {allTime, sinceReset: listed.sinceReset})}`,
+    );
   }
   return walk.kind === 'complete' ? 0 : 2;
 }

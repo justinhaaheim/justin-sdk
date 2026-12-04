@@ -483,17 +483,46 @@ export interface TranscriptCost {
   unparseableLines: number;
 }
 
+/** `estimateTranscriptCost` with `sinceMs`: only the requests at or after it are priced. */
+export interface WindowedTranscriptCost extends TranscriptCost {
+  /**
+   * How many of the priced requests have a part on each model. An advisor
+   * call is one request with parts on two models, so these can add up to
+   * more than `estimate.requests` (as `claude-usage window` counts them).
+   */
+  requestsByModel: Record<string, number>;
+  /** Null: the session's whole life, every request priced, dated or not (home-base-6xvia D10). */
+  sinceMs: null | number;
+  /**
+   * Requests with no timestamp. They cannot be placed before or after
+   * `sinceMs`, so none of them is priced: a caller must treat the estimate as
+   * a lower bound when this is above 0 (critical rule 7). Always 0 when
+   * `sinceMs` is null, since every request is then inside.
+   */
+  undatedRequests: number;
+}
+
+/** One session's requests, each once across its main and subagent transcripts. */
+export interface SessionRequests {
+  files: string[];
+  requests: Map<string, CostRequest>;
+  unparseableLines: number;
+}
+
 /**
- * The list-price cost of one session: its main transcript and every subagent
- * transcript beside it, each request counted once across all of them.
+ * Read one session's transcripts once: the main one and, by default, every
+ * subagent transcript beside it, each request kept once across all of them.
+ * Throws when a file cannot be read.
  */
-export async function estimateTranscriptCost(
+export async function readSessionRequests(
   mainPath: string,
-  options: {includeSubagents: boolean} = {includeSubagents: true},
-): Promise<TranscriptCost> {
+  options: {includeSubagents?: boolean} = {},
+): Promise<SessionRequests> {
   const files = [
     mainPath,
-    ...(options.includeSubagents ? subagentTranscriptPaths(mainPath) : []),
+    ...((options.includeSubagents ?? true)
+      ? subagentTranscriptPaths(mainPath)
+      : []),
   ];
   const requests = new Map<string, CostRequest>();
   let unparseableLines = 0;
@@ -501,5 +530,97 @@ export async function estimateTranscriptCost(
     const stats = await readTranscriptRequests(file, requests);
     unparseableLines += stats.unparseableLines;
   }
-  return {estimate: estimateCost(requests.values()), files, unparseableLines};
+  return {files, requests, unparseableLines};
+}
+
+/**
+ * The cost of the requests already read from `sinceMs` on (`>=`), or of all
+ * of them when `sinceMs` is null. Requests were de-duplicated across files
+ * first, so a request whose copies straddle the start is judged by the copy
+ * kept, as `claude-usage window` does.
+ */
+export function windowedCost(
+  read: SessionRequests,
+  sinceMs: null | number,
+): WindowedTranscriptCost {
+  const inside: CostRequest[] = [];
+  const requestsByModel: Record<string, number> = {};
+  let undatedRequests = 0;
+  for (const request of read.requests.values()) {
+    if (sinceMs != null) {
+      if (request.atMs == null) {
+        undatedRequests += 1;
+        continue;
+      }
+      if (request.atMs < sinceMs) continue;
+    }
+    inside.push(request);
+    for (const model of new Set(request.parts.map((part) => part.model))) {
+      requestsByModel[model] = (requestsByModel[model] ?? 0) + 1;
+    }
+  }
+  return {
+    estimate: estimateCost(inside),
+    files: read.files,
+    requestsByModel,
+    sinceMs,
+    undatedRequests,
+    unparseableLines: read.unparseableLines,
+  };
+}
+
+/**
+ * One read of a session's transcripts, priced for each start in `starts`, in
+ * order (home-base-6xvia D11: the week and the time since a mid-week reset
+ * from one read). A null start is the session's whole life.
+ */
+export async function estimateTranscriptCostWindows(
+  mainPath: string,
+  starts: readonly (null | number)[],
+  options: {includeSubagents?: boolean} = {},
+): Promise<WindowedTranscriptCost[]> {
+  const read = await readSessionRequests(mainPath, options);
+  return starts.map((start) => windowedCost(read, start));
+}
+
+export interface TranscriptCostOptions {
+  /** Default true: add the subagent transcripts beside the main one. */
+  includeSubagents?: boolean;
+  /**
+   * Price only requests with `atMs >= sinceMs` (home-base-6xvia D4: `>=`, as
+   * `claude-usage projects` and `window` count). Requests are de-duplicated
+   * across files first and filtered after, so a request whose copies straddle
+   * the start is judged by the copy kept, as `claude-usage window` does.
+   */
+  sinceMs?: number;
+}
+
+/**
+ * The list-price cost of one session: its main transcript and every subagent
+ * transcript beside it, each request counted once across all of them. With
+ * `sinceMs`, only the requests from that moment on, and how many carried no
+ * date; without it, the whole session, exactly as before.
+ */
+export async function estimateTranscriptCost(
+  mainPath: string,
+  options: TranscriptCostOptions & {sinceMs: number},
+): Promise<WindowedTranscriptCost>;
+export async function estimateTranscriptCost(
+  mainPath: string,
+  options?: TranscriptCostOptions,
+): Promise<TranscriptCost>;
+export async function estimateTranscriptCost(
+  mainPath: string,
+  options: TranscriptCostOptions = {},
+): Promise<TranscriptCost | WindowedTranscriptCost> {
+  const read = await readSessionRequests(mainPath, options);
+  const {sinceMs} = options;
+  if (sinceMs == null) {
+    return {
+      estimate: estimateCost(read.requests.values()),
+      files: read.files,
+      unparseableLines: read.unparseableLines,
+    };
+  }
+  return windowedCost(read, sinceMs);
 }

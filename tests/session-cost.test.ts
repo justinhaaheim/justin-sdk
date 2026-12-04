@@ -433,3 +433,64 @@ describe('subagent inclusion', () => {
     expect(mainOnly.estimate.requests).toBe(1);
   });
 });
+
+// home-base-6xvia.1 (D4): the pricing loop prices only a window's requests.
+describe('estimateTranscriptCost with sinceMs', () => {
+  const START = '2026-11-28T23:00:00.000Z';
+  const startMs = Date.parse(START);
+
+  function dated(
+    requestId: string,
+    timestamp: null | string,
+    inputTokens: number,
+    model = 'claude-opus-5-5',
+  ): string {
+    const record: Record<string, unknown> = {
+      ...assistant({input_tokens: inputTokens}, {model, requestId}),
+    };
+    if (timestamp == null) delete record.timestamp;
+    else record.timestamp = timestamp;
+    return JSON.stringify(record);
+  }
+
+  function session(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'session-cost-since-'));
+    cleanup.push(dir);
+    const main = join(dir, 'abc.jsonl');
+    writeFileSync(
+      main,
+      [
+        dated('before', '2026-11-28T22:59:59.999Z', 1_000_000),
+        dated('at-start', START, 2_000_000),
+        dated('after', '2026-11-29T01:00:00.000Z', 4_000_000),
+        dated('undated', null, 8_000_000),
+      ].join('\n'),
+    );
+    return main;
+  }
+
+  test('prices only requests at or after the start, and counts the undated ones', async () => {
+    const cost = await estimateTranscriptCost(session(), {sinceMs: startMs});
+    // 'at-start' (exactly at the start) and 'after': 2M + 4M input tokens.
+    expect(cost.estimate.requests).toBe(2);
+    expect(cost.estimate.byModel['claude-opus-5-5']?.tokens.input).toBe(
+      6_000_000,
+    );
+    expect(cost.undatedRequests).toBe(1);
+    expect(cost.requestsByModel).toEqual({'claude-opus-5-5': 2});
+    expect(cost.sinceMs).toBe(startMs);
+  });
+
+  test('without sinceMs the whole session is priced, as before', async () => {
+    const cost = await estimateTranscriptCost(session());
+    expect(cost.estimate.requests).toBe(4);
+    expect(cost.estimate.byModel['claude-opus-5-5']?.tokens.input).toBe(
+      15_000_000,
+    );
+    expect(Object.keys(cost).sort()).toEqual([
+      'estimate',
+      'files',
+      'unparseableLines',
+    ]);
+  });
+});
