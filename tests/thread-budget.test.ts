@@ -39,10 +39,14 @@ import {
   runBudgetAsk,
   runBudgetDeny,
   runBudgetGrant,
+  WEEK_SHARE_LABEL,
+  weekShareOf,
+  weekShareText,
 } from '../src/thread/budget-command';
 import {
   costCacheDir,
   priceFileIncremental,
+  sessionCachePath,
   totalsOf,
 } from '../src/thread/budget-cost-cache';
 import {resolveBudgetConfig} from '../src/thread/budget-knob';
@@ -55,7 +59,9 @@ import {
   readGrantsLedger,
 } from '../src/thread/budget-ledger';
 import {resolveThreadConfig} from '../src/thread/config';
+import {QUOTA_DEFAULTS} from '../src/thread/defaults';
 import {findTranscript} from '../src/thread/facts';
+import {weekSpendOf} from '../src/thread/quota-spend';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 
@@ -204,6 +210,7 @@ function contextOf(
 ): BudgetContext {
   return {
     config: {...resolveBudgetConfig([], []), ...overrides},
+    dollarsPerWeekPercent: QUOTA_DEFAULTS.dollarsPerWeekPercent,
     env,
     graceMinutes: 30,
     nowMs: NOW,
@@ -215,6 +222,44 @@ async function sessionCostOf(files: string[]): Promise<number> {
   const requests = new Map<string, CostRequest>();
   for (const file of files) await readTranscriptRequests(file, requests);
   return estimateCost(requests.values()).pricedUsd;
+}
+
+/** The spend quota's own path: session-cost.ts reads, quota-spend.ts converts. */
+async function quotaWeekPercentOf(files: string[]): Promise<number> {
+  const requests = new Map<string, CostRequest>();
+  for (const file of files) await readTranscriptRequests(file, requests);
+  const spend = weekSpendOf(
+    estimateCost(requests.values()),
+    QUOTA_DEFAULTS.dollarsPerWeekPercent,
+  );
+  if (spend.kind !== 'known') throw new Error(spend.reason);
+  return spend.weekPercent;
+}
+
+/** One request whose main turn is `main` and whose advisor call is fable. */
+function withAdvisor(requestId: string): string {
+  return `${JSON.stringify({
+    message: {
+      id: `msg-${requestId}`,
+      model: 'claude-opus-4-6',
+      usage: {
+        input_tokens: 1000,
+        iterations: [
+          {input_tokens: 1000, output_tokens: 1000, type: 'message'},
+          {
+            input_tokens: 1000,
+            model: 'claude-fable-5',
+            output_tokens: 1000,
+            type: 'advisor_message',
+          },
+        ],
+        output_tokens: 1000,
+      },
+    },
+    requestId,
+    timestamp: '2026-12-05T11:00:00Z',
+    type: 'assistant',
+  })}\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -688,5 +733,221 @@ describe('status (B8)', () => {
     const rendered = renderBudgetStatus(report, PLAIN_STYLE);
     expect(rendered.exitCode).toBe(1);
     expect(rendered.text).toContain('asks.jsonl line 2: not JSON');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-5pvrz.6: each chain's share of the week beside its dollars
+// ---------------------------------------------------------------------------
+
+describe('week share (home-base-5pvrz.6)', () => {
+  /** opus-4-6 at 1000 in and 1,999,800 out: exactly $50.00, 1.55 % of a week. */
+  const BIG = {output: 1_999_800};
+
+  test('the cache keeps dollars by model; a warm read equals a cold one, and a later copy replaces its split', () => {
+    const path = writeMain(
+      'sid-a',
+      assistant('r1') +
+        withAdvisor('r2') +
+        assistant('r3', {model: 'claude-sonnet-4-6', output: 100}),
+    );
+    const first = priceFileIncremental(path, null);
+    appendFileSync(
+      path,
+      assistant('r3', {model: 'claude-sonnet-4-6'}) +
+        assistant('r4', {model: 'claude-haiku-4-5'}),
+    );
+    const warm = priceFileIncremental(path, first.state);
+    expect(warm.mode).toBe('warm');
+    const cold = priceFileIncremental(path, null);
+    expect(totalsOf(warm.state)).toEqual(totalsOf(cold.state));
+    const byModel = totalsOf(warm.state).pricedUsdByModel;
+    expect(Object.keys(byModel).sort()).toEqual([
+      'claude-fable-5',
+      'claude-haiku-4-5',
+      'claude-opus-4-6',
+      'claude-sonnet-4-6',
+    ]);
+    // r1 and r2's main turn on opus; r2's advisor call on fable; r3's later
+    // copy (1000 out, not 100) on sonnet; r4 on haiku.
+    expect(byModel['claude-opus-4-6']).toBeCloseTo(0.06, 10);
+    expect(byModel['claude-fable-5']).toBeCloseTo(0.06, 10);
+    expect(byModel['claude-sonnet-4-6']).toBeCloseTo(0.018, 10);
+    expect(byModel['claude-haiku-4-5']).toBeCloseTo(0.006, 10);
+    expect(
+      Object.values(byModel).reduce((sum, usd) => sum + usd, 0),
+    ).toBeCloseTo(totalsOf(warm.state).pricedUsd, 10);
+  });
+
+  test("status shows each chain's share beside its dollars, converted as the spend quota converts", async () => {
+    const a = writeMain('sid-a', assistant('r1', BIG) + withAdvisor('r2'));
+    const sub = writeSubagent(
+      'sid-a',
+      'x1',
+      assistant('s1', {model: 'claude-sonnet-4-6'}),
+    );
+    const b = writeMain('sid-b', assistant('r3', {model: 'claude-haiku-4-5'}));
+    env.CLAUDE_CODE_SESSION_ID = 'sid-b';
+    const report = gatherBudgetStatus(contextOf(readersOf(twoSessionChain())), {
+      days: 1,
+    });
+    const row = report.chains[0];
+    if (row?.weekShare.kind !== 'known') {
+      throw new Error(JSON.stringify(row?.weekShare));
+    }
+    const rates = QUOTA_DEFAULTS.dollarsPerWeekPercent;
+    const byHand =
+      (50 + 0.03) / rates.opus +
+      0.06 / rates.fable +
+      0.018 / rates.sonnet +
+      0.006 / rates.other;
+    expect(row.weekShare.weekPercent).toBeCloseTo(byHand, 10);
+    expect(row.weekShare.weekPercent).toBeCloseTo(
+      await quotaWeekPercentOf([a, sub, b]),
+      10,
+    );
+    expect(row.weekShare.byFamily.other.usd).toBeCloseTo(0.006, 10);
+    expect(weekShareText(row.weekShare)).toBe('1.6%');
+
+    const full = renderBudgetStatus(report, PLAIN_STYLE).text;
+    expect(full).toMatch(
+      /spent:\s+\$50\.11 of \$200\.00 \(25%\)\n\s+week share:\s+1\.6%\n/,
+    );
+    expect(full.split(WEEK_SHARE_LABEL).length - 1).toBe(1);
+    expect(full).toContain(
+      `Week share: ${WEEK_SHARE_LABEL}. Each model's dollars are converted with the spend quota's dollars per 1% of the week: fable $12.90, opus $32.30, sonnet $16.80, other $12.90`,
+    );
+
+    const brief = renderBudgetBrief(report).trimEnd().split('\n');
+    expect(brief[0]).toEndWith(`; wk = ${WEEK_SHARE_LABEL}`);
+    expect(brief[1]).toBe(
+      '  25%  $50.11/$200.00  1.6% wk  repo  Build the budget',
+    );
+
+    const json = budgetStatusJson(report) as {
+      chains: {spentUsdByModel: Record<string, number>; weekShare: unknown}[];
+      weekShare: {dollarsPerWeekPercent: unknown; label: string};
+    };
+    expect(json.weekShare).toEqual({
+      dollarsPerWeekPercent: rates,
+      label: WEEK_SHARE_LABEL,
+    });
+    expect(json.chains[0]?.weekShare).toEqual(row.weekShare);
+    expect(Object.keys(json.chains[0]?.spentUsdByModel ?? {}).sort()).toEqual([
+      'claude-fable-5',
+      'claude-haiku-4-5',
+      'claude-opus-4-6',
+      'claude-sonnet-4-6',
+    ]);
+  });
+
+  test('"≥" when the dollars are "at least"; "?" with the reason, never 0, when nothing could be converted', () => {
+    writeMain(
+      'sid-0',
+      assistant('r1', BIG) + assistant('r2', {model: 'claude-x-9'}),
+    );
+    writeMain('sid-1', assistant('r3', {model: 'claude-x-9'}));
+    const report = gatherBudgetStatus(
+      contextOf(
+        readersOf({
+          'hb-0': {labels: [], sessionId: 'sid-0', title: 'Part priced'},
+          'hb-1': {labels: [], sessionId: 'sid-1', title: 'Nothing priced'},
+        }),
+      ),
+      {days: 1},
+    );
+    const byRoot = new Map(report.chains.map((row) => [row.chain.root, row]));
+    const part = byRoot.get('hb-0')?.weekShare;
+    expect(part?.kind).toBe('atLeast');
+    expect(part != null && weekShareText(part)).toBe('≥1.5%');
+    const none = byRoot.get('hb-1')?.weekShare;
+    expect(none?.kind).toBe('unknown');
+    expect(none != null && weekShareText(none)).toBe('?');
+
+    const brief = renderBudgetBrief(report);
+    expect(brief).toContain('≥$50.00/$200.00  ≥1.5% wk  repo  Part priced');
+    expect(brief).toContain('≥$0.00/$200.00  ? wk  repo  Nothing priced');
+
+    const json = budgetStatusJson(report) as {
+      chains: {root: string; weekShare: Record<string, unknown>}[];
+    };
+    const unknown = json.chains.find((row) => row.root === 'hb-1')?.weekShare;
+    expect(unknown?.kind).toBe('unknown');
+    expect(unknown?.reason).toContain('nothing it spent could be priced: ');
+    expect(unknown?.reason).toContain('no list price for claude-x-9');
+    expect(unknown).not.toHaveProperty('weekPercent');
+    expect(renderBudgetStatus(report, PLAIN_STYLE).text).toMatch(
+      /week share:\s+\? \(nothing it spent could be priced: /,
+    );
+  });
+
+  test('dollars by model that do not add up to the dollars give "?", and a tiny share never reads 0', () => {
+    const rates = QUOTA_DEFAULTS.dollarsPerWeekPercent;
+    const split = weekShareOf(
+      {incomplete: [], usd: 10, usdByModel: {'claude-opus-4-6': 4}},
+      rates,
+    );
+    expect(split).toEqual({
+      kind: 'unknown',
+      reason:
+        'its dollars by model add up to $4.00, not to its $10.00, so they cannot be converted',
+    });
+    expect(
+      weekShareText(
+        weekShareOf({incomplete: [], usd: 0, usdByModel: {}}, rates),
+      ),
+    ).toBe('0%');
+    expect(
+      weekShareText(
+        weekShareOf(
+          {incomplete: [], usd: 0.03, usdByModel: {'claude-opus-4-6': 0.03}},
+          rates,
+        ),
+      ),
+    ).toBe('<0.01%');
+    expect(
+      weekShareText(
+        weekShareOf(
+          {incomplete: [], usd: 16, usdByModel: {'claude-opus-4-6': 16}},
+          rates,
+        ),
+      ),
+    ).toBe('0.50%');
+  });
+
+  test('a version 1 cache file is neither read nor overwritten', () => {
+    const path = writeMain('sid-a', assistant('r1'));
+    writeMain('sid-b', '');
+    const dir = costCacheDir(env);
+    mkdirSync(dir, {recursive: true});
+    const v1 = join(dir, 'sid-a.json');
+    const old = JSON.stringify({
+      files: {
+        [path]: {
+          bytesRead: Buffer.byteLength(assistant('r1')),
+          finalizedRequests: 0,
+          finalizedUnpricedParts: 0,
+          finalizedUsd: 99,
+          head: {bytes: 0, sha1: 'da39a3ee5e6b4b0d3255bfef95601890afd80709'},
+          last: null,
+          latestAtMs: null,
+          lines: 1,
+          path,
+          unparseableLines: 0,
+          unpricedReasons: [],
+        },
+      },
+      version: 1,
+    });
+    writeFileSync(v1, old);
+    const read = measureChainSpend('hb-a', readersOf(twoSessionChain()));
+    if (read.kind !== 'chain') throw new Error(read.reason);
+    expect(read.usd).toBeCloseTo(0.03, 10);
+    expect(
+      read.members.find((member) => member.sessionId === 'sid-a')?.spend.modes,
+    ).toEqual({cold: 1, unchanged: 0, warm: 0});
+    expect(readFileSync(v1, 'utf8')).toBe(old);
+    expect(sessionCachePath('sid-a', dir)).toBe(join(dir, 'sid-a.v2.json'));
+    expect(existsSync(sessionCachePath('sid-a', dir))).toBe(true);
   });
 });

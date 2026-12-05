@@ -30,6 +30,7 @@ import {statSync} from 'node:fs';
 
 import {subagentTranscriptPaths} from '../session-cost';
 import {
+  addUsdByModel,
   type FileCostState,
   type FileReadMode,
   priceFileIncremental,
@@ -91,6 +92,8 @@ export interface SessionSpend {
   requests: number;
   /** Priced dollars: the whole when `incomplete` is empty, else a lower bound. */
   usd: number;
+  /** `usd` by canonical model id (home-base-5pvrz.6: the week share). */
+  usdByModel: Record<string, number>;
 }
 
 function errorText(error: unknown): string {
@@ -115,6 +118,7 @@ export function priceSessionSpend(
     modes: {cold: 0, unchanged: 0, warm: 0},
     requests: 0,
     usd: 0,
+    usdByModel: {},
   };
   const found = readers.findTranscript(sessionId);
   if (found.status !== 'found') {
@@ -157,6 +161,7 @@ export function priceSessionSpend(
     spend.files += 1;
     const totals = totalsOf(state);
     spend.usd += totals.pricedUsd;
+    addUsdByModel(spend.usdByModel, totals.pricedUsdByModel);
     spend.requests += totals.requests;
     if (totals.unpricedParts > 0) {
       spend.incomplete.push(
@@ -211,6 +216,8 @@ export interface ChainSpend {
   title: string | null;
   /** Priced dollars over every member: a lower bound when incomplete. */
   usd: number;
+  /** `usd` by canonical model id (home-base-5pvrz.6: the week share). */
+  usdByModel: Record<string, number>;
 }
 
 export type ChainSpendRead = ChainSpend | {kind: 'unknown'; reason: string};
@@ -245,6 +252,7 @@ export function measureChainSpend(
   const members: ChainMemberSpend[] = [];
   const incomplete: string[] = [];
   let usd = 0;
+  const usdByModel: Record<string, number> = {};
   let latestAtMs: number | null = null;
   let isMayor = false;
   for (const member of chain.members) {
@@ -259,6 +267,7 @@ export function measureChainSpend(
       spend,
     });
     usd += spend.usd;
+    addUsdByModel(usdByModel, spend.usdByModel);
     incomplete.push(...spend.incomplete);
     if (
       spend.latestAtMs != null &&
@@ -281,6 +290,7 @@ export function measureChainSpend(
     root: chain.root,
     title: root.kind === 'found' ? (root.title ?? null) : null,
     usd,
+    usdByModel,
   };
 }
 

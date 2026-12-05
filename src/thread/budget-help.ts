@@ -12,9 +12,11 @@ WHAT IT HAS SPENT (B2): every request of every member, main transcript and subag
 
 ITS BUDGET (B3): componentConfig.thread.budget.defaultUsd (200), or mayorDefaultUsd (200) for a chain with a member labelled session-role:mayor, plus every grant for the chain's root in <threads state dir>/budget/grants.jsonl.
 
+WEEK SHARE (home-base-5pvrz.6): beside its dollars, each chain's % of week, estimated at list price. Each model's dollars are converted with the spend quota's dollars per 1 % of the week per model family, componentConfig.thread.quota.dollarsPerWeekPercent (fable 12.9, opus 32.3, sonnet 16.8, other 12.9; haiku and any other family take "other"). Fitted on 2026-10-30, so an estimate. "≥" when the dollars are "at least"; "?" when the share cannot be converted, with the reason in the full view and in --json (weekShare), never 0.
+
 ATTENDED: a line Justin typed in any member within componentConfig.thread.quota.attendedGraceMinutes (30).
 
-THE CACHE (B9): each transcript file's dollars are kept in <threads state dir>/budget/cost-cache/, so a second run prices only the bytes added since. The last line says how much was read.
+THE CACHE (B9): each transcript file's dollars, and its dollars by model, are kept in <threads state dir>/budget/cost-cache/<session id>.v2.json, so a second run prices only the bytes added since. The last line says how much was read.
 
 --brief prints at most 6 lines, for the mayor. --json prints every row with its members.
 

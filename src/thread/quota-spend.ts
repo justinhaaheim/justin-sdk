@@ -55,9 +55,23 @@ function emptyTotals(): SpendTotals {
   return {byFamily, usd: 0, weekPercent: 0};
 }
 
+/**
+ * What `weekSpendOf` reads of an estimate: each model's dollars, or null with
+ * why. A CostEstimate is one; the chain budget's week share (home-base-5pvrz.6)
+ * builds one from its cached dollars by model.
+ */
+export interface DollarsByModel {
+  byModel: Readonly<
+    Record<
+      string,
+      Pick<CostEstimate['byModel'][string], 'unknownReason' | 'usd'>
+    >
+  >;
+}
+
 /** Convert an estimate's per-model dollars into percent of the week. */
 export function weekSpendOf(
-  estimate: CostEstimate,
+  estimate: DollarsByModel,
   dollarsPerWeekPercent: Readonly<Record<QuotaRateFamily, number>>,
 ): WeekSpend {
   const totals = emptyTotals();

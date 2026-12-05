@@ -29,7 +29,10 @@
  * in `unparseableLines`, and the caller makes the figure "at least" for it
  * (critical rule 7).
  *
- * The cache is `<threads state dir>/budget/cost-cache/<session id>.json`, one
+ * Each state also keeps its dollars BY MODEL (home-base-5pvrz.6), so the week
+ * share can convert them per model family; they add up to the dollars.
+ *
+ * The cache is `<threads state dir>/budget/cost-cache/<session id>.v2.json`, one
  * file per session holding the state of its main and subagent transcripts,
  * written atomically (temp file and rename). A cache that cannot be read or
  * parsed is ignored and the files are read whole: the cache is never the
@@ -72,6 +75,8 @@ export interface LastRequest {
   outputRank: number;
   pricedUsd: number;
   unpricedParts: number;
+  /** `pricedUsd` by canonical model id (home-base-5pvrz.6: the week share). */
+  usdByModel: Record<string, number>;
 }
 
 /** What one transcript file has cost, up to `bytesRead`. */
@@ -82,6 +87,8 @@ export interface FileCostState {
   finalizedUnpricedParts: number;
   /** Dollars of every request before `last`, priced parts only. */
   finalizedUsd: number;
+  /** `finalizedUsd` by canonical model id; its values add up to it. */
+  finalizedUsdByModel: Record<string, number>;
   /** sha1 of the file's first `head.bytes` bytes. */
   head: {bytes: number; sha1: string};
   last: LastRequest | null;
@@ -98,13 +105,29 @@ export interface FileCostState {
 /** The totals of a state. */
 export interface FileCostTotals {
   pricedUsd: number;
+  /** `pricedUsd` by canonical model id. */
+  pricedUsdByModel: Record<string, number>;
   requests: number;
   unpricedParts: number;
 }
 
+/** Add each model's dollars of `from` into `into`. */
+export function addUsdByModel(
+  into: Record<string, number>,
+  from: Readonly<Record<string, number>>,
+): void {
+  for (const [model, usd] of Object.entries(from)) {
+    into[model] = (into[model] ?? 0) + usd;
+  }
+}
+
 export function totalsOf(state: FileCostState): FileCostTotals {
+  const pricedUsdByModel = {...state.finalizedUsdByModel};
+  if (state.last != null)
+    addUsdByModel(pricedUsdByModel, state.last.usdByModel);
   return {
     pricedUsd: state.finalizedUsd + (state.last?.pricedUsd ?? 0),
+    pricedUsdByModel,
     requests: state.finalizedRequests + (state.last == null ? 0 : 1),
     unpricedParts:
       state.finalizedUnpricedParts + (state.last?.unpricedParts ?? 0),
@@ -121,6 +144,7 @@ export function emptyFileState(path: string): FileCostState {
     finalizedRequests: 0,
     finalizedUnpricedParts: 0,
     finalizedUsd: 0,
+    finalizedUsdByModel: {},
     head: {bytes: 0, sha1: sha1(Buffer.alloc(0))},
     last: null,
     latestAtMs: null,
@@ -169,10 +193,13 @@ function foldLine(state: FileCostState, line: Buffer): void {
   if (request == null) return;
   let pricedUsd = 0;
   let unpricedParts = 0;
+  const usdByModel: Record<string, number> = {};
   for (const part of request.parts) {
     const price = pricePart(part);
-    if (price.kind === 'known') pricedUsd += price.usd;
-    else {
+    if (price.kind === 'known') {
+      pricedUsd += price.usd;
+      usdByModel[part.model] = (usdByModel[part.model] ?? 0) + price.usd;
+    } else {
       unpricedParts += 1;
       if (
         state.unpricedReasons.length < MAX_REASONS &&
@@ -194,6 +221,7 @@ function foldLine(state: FileCostState, line: Buffer): void {
     outputRank: request.outputRank,
     pricedUsd,
     unpricedParts,
+    usdByModel,
   };
   const {last} = state;
   if (last?.key === request.key) {
@@ -203,6 +231,7 @@ function foldLine(state: FileCostState, line: Buffer): void {
   }
   if (last != null) {
     state.finalizedUsd += last.pricedUsd;
+    addUsdByModel(state.finalizedUsdByModel, last.usdByModel);
     state.finalizedRequests += 1;
     state.finalizedUnpricedParts += last.unpricedParts;
   }
@@ -290,7 +319,14 @@ export function priceFileIncremental(
 // The cache file, one per session
 // ---------------------------------------------------------------------------
 
-const CACHE_VERSION = 1;
+/**
+ * Version 2 (home-base-5pvrz.6) adds each file's dollars by model, for the
+ * week share. Each version has its own file name (`cacheFileName`): an older
+ * SDK, still pinned in another repo, keeps reading and writing
+ * `<session id>.json` in the same folder, and a shared name would make the two
+ * versions throw each other's caches away and re-read whole on every turn.
+ */
+export const CACHE_VERSION = 2;
 
 export interface SessionCostCache {
   files: Record<string, FileCostState>;
@@ -301,9 +337,21 @@ export function costCacheDir(env: EnvLike = process.env): string {
   return join(threadsStateDir(env), 'budget', 'cost-cache');
 }
 
-/** Session ids are uuids; anything else is made safe for a file name. */
+/**
+ * Session ids are uuids; anything else is made safe for a file name. Version 1
+ * used `<id>.json`, so it is never named here (CACHE_VERSION says why).
+ */
 function cacheFileName(sessionId: string): string {
-  return `${sessionId.replace(/[^A-Za-z0-9._-]/g, '_')}.json`;
+  return `${sessionId.replace(/[^A-Za-z0-9._-]/g, '_')}.v${CACHE_VERSION}.json`;
+}
+
+function isUsdByModel(value: unknown): value is Record<string, number> {
+  return (
+    value != null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((usd) => typeof usd === 'number')
+  );
 }
 
 export function sessionCachePath(sessionId: string, dir: string): string {
@@ -314,10 +362,13 @@ function isFileState(value: unknown): value is FileCostState {
   if (value == null || typeof value !== 'object') return false;
   const state = value as Record<string, unknown>;
   const head = state.head as Record<string, unknown> | undefined;
+  const last = state.last as Record<string, unknown> | null | undefined;
   return (
     typeof state.path === 'string' &&
     typeof state.bytesRead === 'number' &&
     typeof state.finalizedUsd === 'number' &&
+    isUsdByModel(state.finalizedUsdByModel) &&
+    (last === null || (last != null && isUsdByModel(last.usdByModel))) &&
     typeof state.finalizedRequests === 'number' &&
     typeof state.finalizedUnpricedParts === 'number' &&
     typeof state.lines === 'number' &&

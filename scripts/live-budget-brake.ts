@@ -32,6 +32,7 @@ import {budgetBrakeStatePath} from '../src/thread/budget-brake-state';
 import {realBudgetChainReaders} from '../src/thread/budget-chain';
 import {runBudgetApprove, runBudgetAsk} from '../src/thread/budget-command';
 import {costCacheDir} from '../src/thread/budget-cost-cache';
+import {QUOTA_DEFAULTS} from '../src/thread/defaults';
 import {resolveThreadsStateDir} from '../src/thread/status-file';
 
 function arg(name: string): string | null {
@@ -208,6 +209,7 @@ const config = {
 };
 const askContext: BudgetContext = {
   config,
+  dollarsPerWeekPercent: QUOTA_DEFAULTS.dollarsPerWeekPercent,
   env: {...env, CLAUDE_CODE_SESSION_ID: sessionId},
   graceMinutes: 30,
   nowMs: start + 19.5 * 60_000,

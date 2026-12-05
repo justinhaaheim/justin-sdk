@@ -16,6 +16,7 @@
  */
 
 import type {ResolvedBudgetConfig} from './budget-knob';
+import type {QuotaRateFamily} from './defaults';
 import type {EnvLike} from './paths';
 import type {IndexedSession} from './session-index';
 
@@ -62,10 +63,13 @@ import {
   withLedgerLock,
 } from './budget-ledger';
 import {resolveThreadConfig} from './config';
+import {QUOTA_RATE_FAMILIES} from './defaults';
 import {transcriptsRoot} from './facts';
 import {chainOf} from './goal-attribution';
 import {type Attendance, attendanceOf, type TypedReading} from './quota-group';
+import {quotaLimitsOf} from './quota-knob';
 import {readTypedTail} from './quota-read';
+import {type FamilySpend, weekSpendOf} from './quota-spend';
 
 // ---------------------------------------------------------------------------
 // Shared
@@ -73,6 +77,12 @@ import {readTypedTail} from './quota-read';
 
 export interface BudgetContext {
   config: ResolvedBudgetConfig;
+  /**
+   * List-price dollars per 1 % of Justin's week, per model family: the spend
+   * quota's weights, componentConfig.thread.quota.dollarsPerWeekPercent
+   * (home-base-5pvrz.6: the week share; no weights of its own).
+   */
+  dollarsPerWeekPercent: Readonly<Record<QuotaRateFamily, number>>;
   env: EnvLike;
   /** Minutes since Justin's latest typed line that still count as attended. */
   graceMinutes: number;
@@ -159,6 +169,108 @@ export function chainTypedReading(
 }
 
 // ---------------------------------------------------------------------------
+// Week share (home-base-5pvrz.6)
+// ---------------------------------------------------------------------------
+
+/** Said once in each view's header: the share is an estimate. */
+export const WEEK_SHARE_LABEL = '% of week, estimated at list price';
+
+export type WeekShare =
+  | {
+      byFamily: Record<QuotaRateFamily, FamilySpend>;
+      kind: 'atLeast';
+      /** Why the chain's dollars, so its share, are a lower bound. */
+      reasons: string[];
+      weekPercent: number;
+    }
+  | {
+      byFamily: Record<QuotaRateFamily, FamilySpend>;
+      kind: 'known';
+      weekPercent: number;
+    }
+  | {kind: 'unknown'; reason: string};
+
+/**
+ * A chain's spend as an estimated share of Justin's week (home-base-5pvrz.6):
+ * its dollars by model through the spend quota's own conversion (quota-spend.ts
+ * `weekSpendOf`; home-base-ys9t7.5 D1: list-price dollars per 1 % of the week,
+ * per model family, haiku and any other family at the `other` rate). No
+ * weights of its own.
+ *
+ * CRITICAL RULE 7. A chain whose dollars are "at least" has a share that is
+ * "at least", with the same reasons. A share that cannot be converted is
+ * `unknown` with the reason, shown as "?", never as 0: the dollars by model do
+ * not add up to the chain's dollars, the conversion is not a finite number, or
+ * nothing the chain spent could be priced.
+ */
+export function weekShareOf(
+  chain: Pick<ChainSpend, 'incomplete' | 'usd' | 'usdByModel'>,
+  dollarsPerWeekPercent: Readonly<Record<QuotaRateFamily, number>>,
+): WeekShare {
+  const splitUsd = Object.values(chain.usdByModel).reduce(
+    (sum, usd) => sum + usd,
+    0,
+  );
+  if (Math.abs(splitUsd - chain.usd) > 1e-6 * Math.max(1, chain.usd)) {
+    return {
+      kind: 'unknown',
+      reason: `its dollars by model add up to ${money(splitUsd)}, not to its ${money(chain.usd)}, so they cannot be converted`,
+    };
+  }
+  const spend = weekSpendOf(
+    {
+      byModel: Object.fromEntries(
+        Object.entries(chain.usdByModel).map(([model, usd]) => [
+          model,
+          {unknownReason: null, usd},
+        ]),
+      ),
+    },
+    dollarsPerWeekPercent,
+  );
+  if (spend.kind === 'unknown') return {kind: 'unknown', reason: spend.reason};
+  if (!Number.isFinite(spend.weekPercent)) {
+    return {
+      kind: 'unknown',
+      reason: `the conversion gave ${String(spend.weekPercent)} with dollars per 1 % of the week ${JSON.stringify(dollarsPerWeekPercent)}`,
+    };
+  }
+  if (chain.incomplete.length === 0) {
+    return {
+      byFamily: spend.byFamily,
+      kind: 'known',
+      weekPercent: spend.weekPercent,
+    };
+  }
+  if (spend.weekPercent > 0) {
+    return {
+      byFamily: spend.byFamily,
+      kind: 'atLeast',
+      reasons: [...chain.incomplete],
+      weekPercent: spend.weekPercent,
+    };
+  }
+  return {
+    kind: 'unknown',
+    reason: `nothing it spent could be priced: ${chain.incomplete.join('; ')}`,
+  };
+}
+
+function sharePercentText(percent: number): string {
+  if (percent === 0) return '0%';
+  if (percent < 0.01) return '<0.01%';
+  return `${percent < 1 ? percent.toFixed(2) : percent.toFixed(1)}%`;
+}
+
+/** "2.6%", "≥2.6%", or "?" for a share that cannot be converted. */
+export function weekShareText(share: WeekShare): string {
+  if (share.kind === 'unknown') return '?';
+  const text = sharePercentText(share.weekPercent);
+  if (share.kind === 'known') return text;
+  return text.startsWith('<') ? '>0%' : `≥${text}`;
+}
+
+// ---------------------------------------------------------------------------
 // Status (B8)
 // ---------------------------------------------------------------------------
 
@@ -171,6 +283,8 @@ export interface ChainRow {
   pendingAsks: AskLine[];
   /** Spent over budget, in percent. */
   percent: number;
+  /** Spent as an estimated share of Justin's week (home-base-5pvrz.6). */
+  weekShare: WeekShare;
 }
 
 export interface UnsettledGroup {
@@ -216,6 +330,11 @@ export interface StatusReport {
   sinceMs: number;
   /** Active sessions whose chain could not be walked, by reason. */
   unknownChains: UnsettledGroup[];
+  /** What each row's week share was converted with (home-base-5pvrz.6). */
+  weekShare: {
+    dollarsPerWeekPercent: Readonly<Record<QuotaRateFamily, number>>;
+    label: string;
+  };
 }
 
 function addTo(groups: UnsettledGroup[], reason: string, id: string): void {
@@ -345,6 +464,7 @@ export function gatherBudgetStatus(
       current: isCurrent,
       pendingAsks,
       percent: percentOf(chain.usd, budget.usd),
+      weekShare: weekShareOf(chain, context.dollarsPerWeekPercent),
     });
   }
   rows.sort((a, b) =>
@@ -387,6 +507,10 @@ export function gatherBudgetStatus(
     },
     sinceMs,
     unknownChains,
+    weekShare: {
+      dollarsPerWeekPercent: context.dollarsPerWeekPercent,
+      label: WEEK_SHARE_LABEL,
+    },
   };
 }
 
@@ -436,6 +560,13 @@ function rowBlock(
       value: `${chain.root} (${chain.members.length} ${chain.members.length === 1 ? 'session' : 'sessions'})${row.current ? ', this session’s chain' : ''}`,
     },
     {label: 'spent', value: spentText(row)},
+    {
+      label: 'week share',
+      value:
+        row.weekShare.kind === 'unknown'
+          ? `? (${row.weekShare.reason})`
+          : weekShareText(row.weekShare),
+    },
     {label: 'budget', value: budgetParts.join(' + ')},
     {label: 'mayor', value: chain.isMayor ? 'yes' : 'no'},
     {label: 'attended', value: attendedText(row.attendance, report.nowMs)},
@@ -482,6 +613,9 @@ export function renderBudgetStatus(
     ),
     body(
       `Defaults: ${money(report.knob.defaultUsd)} a chain, ${money(report.knob.mayorDefaultUsd)} a mayor chain. Mode: ${report.knob.mode}.`,
+    ),
+    body(
+      `Week share: ${report.weekShare.label}. Each model's dollars are converted with the spend quota's dollars per 1% of the week: ${QUOTA_RATE_FAMILIES.map((family) => `${family} ${money(report.weekShare.dollarsPerWeekPercent[family])}`).join(', ')} (componentConfig.thread.quota.dollarsPerWeekPercent).`,
     ),
   ];
   for (const row of report.chains) blocks.push(rowBlock(row, report, style));
@@ -550,7 +684,7 @@ export function renderBudgetBrief(report: StatusReport): string {
     0,
   );
   const lines = [
-    `💰 Budgets, last ${report.days} ${report.days === 1 ? 'day' : 'days'}: ${report.chains.length} ${report.chains.length === 1 ? 'chain' : 'chains'}, ${warn} at or past ${report.knob.warnPercent}%, ${pending} pending ${pending === 1 ? 'ask' : 'asks'}`,
+    `💰 Budgets, last ${report.days} ${report.days === 1 ? 'day' : 'days'}: ${report.chains.length} ${report.chains.length === 1 ? 'chain' : 'chains'}, ${warn} at or past ${report.knob.warnPercent}%, ${pending} pending ${pending === 1 ? 'ask' : 'asks'}; wk = ${report.weekShare.label}`,
   ];
   const shown =
     report.chains.length <= 5 ? report.chains : report.chains.slice(0, 4);
@@ -565,7 +699,7 @@ export function renderBudgetBrief(report: StatusReport): string {
     ];
     const title = (row.chain.title ?? row.chain.root).slice(0, 48);
     lines.push(
-      `  ${atLeast}${Math.round(row.percent)}%  ${atLeast}${money(row.chain.usd)}/${money(row.budget.usd)}  ${row.chain.repo ?? '?'}  ${title}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`,
+      `  ${atLeast}${Math.round(row.percent)}%  ${atLeast}${money(row.chain.usd)}/${money(row.budget.usd)}  ${weekShareText(row.weekShare)} wk  ${row.chain.repo ?? '?'}  ${title}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`,
     );
   }
   if (shown.length < report.chains.length) {
@@ -602,7 +736,9 @@ export function budgetStatusJson(report: StatusReport): unknown {
       root: row.chain.root,
       spentAtLeast: row.chain.incomplete.length > 0,
       spentUsd: row.chain.usd,
+      spentUsdByModel: row.chain.usdByModel,
       title: row.chain.title,
+      weekShare: row.weekShare,
     })),
     current: report.current,
     days: report.days,
@@ -613,6 +749,7 @@ export function budgetStatusJson(report: StatusReport): unknown {
     read: report.read,
     sinceMs: report.sinceMs,
     unknownChains: report.unknownChains,
+    weekShare: report.weekShare,
   };
 }
 
@@ -985,6 +1122,7 @@ export function realBudgetContext(env: EnvLike = process.env): BudgetContext {
   const config = resolveThreadConfig({cwd: process.cwd(), env});
   return {
     config: config.budget,
+    dollarsPerWeekPercent: quotaLimitsOf(config.quota).dollarsPerWeekPercent,
     env,
     graceMinutes: config.quota.attendedGraceMinutes.value,
     nowMs: Date.now(),

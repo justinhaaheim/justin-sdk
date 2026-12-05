@@ -6,14 +6,25 @@
  * Fixtures are REAL beads workspaces built by a REAL `br`, because the behavior under test IS br's: what `br sync --import-only` reconstructs from a JSONL, and what it therefore silently drops. A mocked `br` would only test this file's idea of br.
  *
  * `br` is resolved once at MODULE LOAD so `test.skipIf` can use it: a machine without br must report these as SKIPPED, never as green (critical rule 6 — silence must be a claim).
+ *
+ * The two blocks that compare `beads-dryrun-*` folders before and after a dry run ("catch-all" and "leaves nothing behind") run with TMPDIR set to a folder only this file writes to (`usePrivateTmpdir`, home-base-spann D1). In the shared temp folder that comparison failed whenever another process removed its own folder between the two listings: it failed sdk:publish's suite at frozen b6d507a88ac1, which refused the release, and again in an sdk:publish --dry-run at 694b2162. Negative controls, run 2026-12-05 on bun 1.4.5 with br 0.7.6, each a scratch edit that was then removed, with TMPDIR for the run set to a folder of the controller's own so no other session's runs could see them:
+ *
+ *   (c) Without the fix: a `beads-dryrun-*` folder made in the run's original temp folder before the first listing and removed from `onStagedForTest`, mid dry run, failed both tests on `expect(strayTempDirs()).toEqual(strayBefore)`, before ["beads-dryrun-7r5ep4"] and after []: the shape sdk:publish hit.
+ *
+ *   (a) With the fix, the same edit: both tests pass (20 pass, 1 skip, 0 fail).
+ *
+ *   (b) With the fix, `runBeadsRebuildDryRun` edited to skip its `rmSync` of the scratch folder: both tests fail on that same line, before [] and after ["beads-dryrun-meZEf1"], and the leaked folder sat inside the private folder, so the dry run follows the TMPDIR the test sets (D2).
+ *
+ *   (d) With the fix, the last block's afterAll edited to leave TMPDIR set: every test of tests/doctor-ts-pin.test.ts, run after this file in the same process, failed with ENOENT on mkdtemp inside the removed private folder. Restored, the same pair passes, so the restore is what keeps later files working.
  */
 
 import {Database} from 'bun:sqlite';
-import {afterEach, beforeAll, describe, expect, test} from 'bun:test';
+import {afterAll, afterEach, beforeAll, describe, expect, test} from 'bun:test';
 import {
   chmodSync,
   cpSync,
   existsSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -315,11 +326,53 @@ function captureOutput(fn: () => number): {exitCode: number; output: string} {
   }
 }
 
-/** Temp working copies the tool has left behind, by name. */
+/**
+ * Temp working copies the tool has left behind, by name.
+ *
+ * Every caller runs inside `usePrivateTmpdir`, so `tmpdir()` here is a folder only this file writes to (home-base-spann D1), and a `beads-dryrun-*` folder another process makes or removes in the shared temp folder cannot change the listing.
+ */
 function strayTempDirs(): string[] {
   return readdirSync(tmpdir())
     .filter((name) => name.startsWith('beads-dryrun-'))
     .sort();
+}
+
+/**
+ * Run the enclosing describe block with TMPDIR set to a fresh folder that only this file writes to (home-base-spann D1).
+ *
+ * `strayTempDirs` compares the `beads-dryrun-*` folders in `tmpdir()` before and after a dry run. In the shared temp folder that comparison also sees every other process running a dry run at the same moment (another test run, sdk:publish's suite), and it failed when one of them removed its own folder between the two listings: before ["beads-dryrun-tPZ3Ue"], after []. Bun's `os.tmpdir()` reads TMPDIR at each call (measured on bun 1.4.5), and the dry run makes its scratch folder with `mkdtempSync(join(tmpdir(), …))` at call time, so with TMPDIR pointed here the dry run and the listing use the same private folder, and a scratch folder the dry run fails to remove still shows up in it (D2).
+ *
+ * TMPDIR is restored exactly in afterAll, deleted when it was unset and set back otherwise, because a serial run shares one process across files: a later file would otherwise make its temp folders in a folder that no longer exists.
+ */
+function usePrivateTmpdir(): void {
+  let undo: (() => void) | null = null;
+
+  beforeAll(() => {
+    const original = process.env.TMPDIR;
+    // Never a `beads-dryrun-` prefix: an older copy of this file running at the same moment lists the shared folder, and would see this one.
+    const dir = mkdtempSync(join(tmpdir(), 'justin-sdk-dryrun-private-tmp-'));
+    undo = () => {
+      if (original === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = original;
+      rmSync(dir, {force: true, recursive: true});
+    };
+    process.env.TMPDIR = dir;
+
+    // The fix rests on bun reading TMPDIR at each call. A bun that snapshots it would leave every listing below reading a folder the dry run never writes to, and passing whatever the dry run leaves behind, so it is checked here rather than assumed.
+    const seen = tmpdir();
+    if (seen !== dir) {
+      undo();
+      undo = null;
+      throw new Error(
+        `os.tmpdir() did not follow TMPDIR: set ${dir}, read ${seen}. The temp-folder comparisons below would be vacuous.`,
+      );
+    }
+  });
+
+  afterAll(() => {
+    undo?.();
+    undo = null;
+  });
 }
 
 /** Every file under a directory, mapped to a hash of its bytes. Recursive because `br init` leaves a `.br_history/` subtree in `.beads/`, and "the live workspace is only ever read" is a claim about all of it. */
@@ -580,6 +633,8 @@ describe('beads-rebuild-dryrun states the limits of its own comparison', () => {
  * The catch-all in `runBeadsRebuildDryRun` is the last thing standing between an unforeseen throw and an exit code that means "I measured, and there is loss". It was only ever proven by hand-editing the source, which protects nothing — hence the injectable seam.
  */
 describe('beads-rebuild-dryrun catch-all', () => {
+  usePrivateTmpdir();
+
   test.skipIf(!hasBr)(
     'an unforeseen throw is COULD NOT RUN (2), never a finding, and the temp copy is still removed',
     () => {
@@ -608,6 +663,8 @@ describe('beads-rebuild-dryrun catch-all', () => {
 });
 
 describe('beads-rebuild-dryrun leaves nothing behind', () => {
+  usePrivateTmpdir();
+
   test.skipIf(!hasBr)(
     'the source workspace is byte-identical afterwards and the temp copy is gone',
     () => {
