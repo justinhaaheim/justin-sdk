@@ -36,6 +36,7 @@ import {
   priceFileIncremental,
   readSessionCache,
   totalsOf,
+  usdSinceOf,
   writeSessionCache,
 } from './budget-cost-cache';
 import {findTranscript, type TranscriptLookup} from './facts';
@@ -94,6 +95,11 @@ export interface SessionSpend {
   usd: number;
   /** `usd` by canonical model id (home-base-5pvrz.6: the week share). */
   usdByModel: Record<string, number>;
+  /**
+   * The priced dollars dated at or after the week's start, and the requests
+   * that have no date (home-base-5igc3.41); null when no week start was given.
+   */
+  week: {undated: number; usd: number} | null;
 }
 
 function errorText(error: unknown): string {
@@ -107,6 +113,7 @@ function errorText(error: unknown): string {
 export function priceSessionSpend(
   sessionId: string,
   readers: BudgetChainReaders,
+  weekStartMs: number | null = null,
 ): SessionSpend {
   const spend: SessionSpend = {
     bytesPriced: 0,
@@ -119,6 +126,7 @@ export function priceSessionSpend(
     requests: 0,
     usd: 0,
     usdByModel: {},
+    week: weekStartMs == null ? null : {undated: 0, usd: 0},
   };
   const found = readers.findTranscript(sessionId);
   if (found.status !== 'found') {
@@ -163,6 +171,11 @@ export function priceSessionSpend(
     spend.usd += totals.pricedUsd;
     addUsdByModel(spend.usdByModel, totals.pricedUsdByModel);
     spend.requests += totals.requests;
+    if (spend.week != null && weekStartMs != null) {
+      const since = usdSinceOf(state, weekStartMs);
+      spend.week.usd += since.usd;
+      spend.week.undated += since.undated;
+    }
     if (totals.unpricedParts > 0) {
       spend.incomplete.push(
         `${file}: ${totals.unpricedParts} part(s) have no list price (${state.unpricedReasons.join('; ')})`,
@@ -218,6 +231,19 @@ export interface ChainSpend {
   usd: number;
   /** `usd` by canonical model id (home-base-5pvrz.6: the week share). */
   usdByModel: Record<string, number>;
+  /** The chain's spend in the usage week, or null when no week start was given. */
+  week: ChainWeekSpend | null;
+}
+
+/**
+ * A chain's spend dated at or after the usage week's start
+ * (home-base-5igc3.41). `incomplete` holds the chain's own reasons plus any
+ * undated request, which could not be placed in or out of the week.
+ */
+export interface ChainWeekSpend {
+  incomplete: string[];
+  startMs: number;
+  usd: number;
 }
 
 export type ChainSpendRead = ChainSpend | {kind: 'unknown'; reason: string};
@@ -240,12 +266,21 @@ function indexedById(readers: BudgetChainReaders): Map<string, IndexedSession> {
   );
 }
 
-/** Price every member of the chain through `beadId` (B1, B2). */
+/**
+ * Price every member of the chain through `beadId` (B1, B2), and, given
+ * `weekStartMs`, its spend since then (home-base-5igc3.41).
+ */
 export function measureChainSpend(
   beadId: string,
   readers: BudgetChainReaders,
-  options: {indexed?: Map<string, IndexedSession>} = {},
+  options: {
+    indexed?: Map<string, IndexedSession>;
+    weekStartMs?: number | null;
+  } = {},
 ): ChainSpendRead {
+  const weekStartMs = options.weekStartMs ?? null;
+  let weekUsd = 0;
+  let weekUndated = 0;
   const chain = chainOf(beadId, readers.showBead);
   if (chain.kind === 'unknown') return {kind: 'unknown', reason: chain.reason};
   const indexed = options.indexed ?? indexedById(readers);
@@ -260,7 +295,9 @@ export function measureChainSpend(
     if (shown.kind === 'found' && shown.labels.includes(MAYOR_ROLE_LABEL)) {
       isMayor = true;
     }
-    const spend = priceSessionSpend(member.sessionId, readers);
+    const spend = priceSessionSpend(member.sessionId, readers, weekStartMs);
+    weekUsd += spend.week?.usd ?? 0;
+    weekUndated += spend.week?.undated ?? 0;
     members.push({
       ...member,
       repo: repoOf(indexed.get(member.sessionId)),
@@ -291,6 +328,21 @@ export function measureChainSpend(
     title: root.kind === 'found' ? (root.title ?? null) : null,
     usd,
     usdByModel,
+    week:
+      weekStartMs == null
+        ? null
+        : {
+            incomplete: [
+              ...incomplete,
+              ...(weekUndated > 0
+                ? [
+                    `${weekUndated} request(s) have no time, so they could not be placed in or out of the week`,
+                  ]
+                : []),
+            ],
+            startMs: weekStartMs,
+            usd: weekUsd,
+          },
   };
 }
 

@@ -30,6 +30,13 @@ export const TOLD_BEFORE_PAUSE_MINUTES = 15;
 
 export type NoticeThreshold = 'full' | 'warn';
 
+/**
+ * Which budget a notice is about (home-base-5igc3.41). Weekly notices live in
+ * a file of their own, `<chain root>.weekly.json`, so an older SDK pinned in
+ * another repo never reads one as a lifetime notice.
+ */
+export type NoticeScope = 'lifetime' | 'weekly';
+
 export interface SentNotice {
   at: string;
   /** The budget level it was sent at: default plus grants. */
@@ -39,6 +46,8 @@ export interface SentNotice {
   sessionId: string;
   spentUsd: number;
   threshold: NoticeThreshold;
+  /** A weekly notice's usage week, its start in ISO (home-base-5igc3.41). */
+  weekStart?: string;
 }
 
 export interface NoticeRecord {
@@ -47,8 +56,31 @@ export interface NoticeRecord {
   version: 1;
 }
 
-export function noticesPath(chainRoot: string, env: EnvLike): string {
-  return join(budgetDir(env), 'notices', `${chainRoot}.json`);
+export function noticesPath(
+  chainRoot: string,
+  env: EnvLike,
+  scope: NoticeScope = 'lifetime',
+): string {
+  return join(
+    budgetDir(env),
+    'notices',
+    scope === 'weekly' ? `${chainRoot}.weekly.json` : `${chainRoot}.json`,
+  );
+}
+
+/**
+ * The notices of one usage week (home-base-5igc3.41): a weekly notice is sent
+ * once per level and week, so another week's notices do not count.
+ */
+export function noticesOfWeek(
+  record: NoticeRecord | null,
+  weekStart: string,
+): NoticeRecord | null {
+  if (record == null) return null;
+  return {
+    ...record,
+    sent: record.sent.filter((one) => one.weekStart === weekStart),
+  };
 }
 
 export type NoticeRecordRead =
@@ -65,7 +97,8 @@ function isSentNotice(value: unknown): value is SentNotice {
     typeof one.percent === 'number' &&
     typeof one.sessionId === 'string' &&
     typeof one.spentUsd === 'number' &&
-    (one.threshold === 'full' || one.threshold === 'warn')
+    (one.threshold === 'full' || one.threshold === 'warn') &&
+    (one.weekStart === undefined || typeof one.weekStart === 'string')
   );
 }
 
@@ -73,8 +106,9 @@ function isSentNotice(value: unknown): value is SentNotice {
 export function readNoticeRecord(
   chainRoot: string,
   env: EnvLike,
+  scope: NoticeScope = 'lifetime',
 ): NoticeRecordRead {
-  const path = noticesPath(chainRoot, env);
+  const path = noticesPath(chainRoot, env, scope);
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -99,8 +133,12 @@ export function readNoticeRecord(
 }
 
 /** Write by tmp + rename: a reader sees the old record or the new one, whole. */
-export function writeNoticeRecord(record: NoticeRecord, env: EnvLike): void {
-  const path = noticesPath(record.chainRoot, env);
+export function writeNoticeRecord(
+  record: NoticeRecord,
+  env: EnvLike,
+  scope: NoticeScope = 'lifetime',
+): void {
+  const path = noticesPath(record.chainRoot, env, scope);
   mkdirSync(dirname(path), {recursive: true});
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
@@ -166,13 +204,19 @@ export function noticeText(input: {
   graceMinutes: number;
   isMayor: boolean;
   percent: number;
+  /** Default lifetime; weekly names the weekly budget (home-base-5igc3.41). */
+  scope?: NoticeScope;
   spentAtLeast: boolean;
   spentUsd: number;
   threshold: NoticeThreshold;
 }): string {
   const spent = `${input.spentAtLeast ? 'at least ' : ''}${money(input.spentUsd)}`;
+  const weekly = input.scope === 'weekly';
+  const which = weekly ? 'weekly budget' : 'budget';
   const lines = [
-    `Budget heads-up: this session chain has spent ${spent} of its ${money(input.budgetUsd)} usage budget (${Math.floor(input.percent)} %).`,
+    weekly
+      ? `Budget heads-up: this session chain has spent ${spent} this usage week, of its ${money(input.budgetUsd)} weekly usage budget (${Math.floor(input.percent)} %).`
+      : `Budget heads-up: this session chain has spent ${spent} of its ${money(input.budgetUsd)} usage budget (${Math.floor(input.percent)} %).`,
     '',
     'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
     '',
@@ -182,8 +226,8 @@ export function noticeText(input: {
     lines.push(
       '',
       input.isMayor
-        ? 'This chain has reached its budget. The mayor is never paused.'
-        : `This chain has reached its budget. If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`,
+        ? `This chain has reached its ${which}. The mayor is never paused.`
+        : `This chain has reached its ${which}. If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`,
     );
   }
   return lines.join('\n');

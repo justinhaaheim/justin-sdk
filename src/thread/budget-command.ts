@@ -15,6 +15,7 @@
  * session: the heads-ups and the brake are dispatch 4 (home-base-5pvrz.4).
  */
 
+import type {WeekRead} from '../claude-usage-week';
 import type {ResolvedBudgetConfig} from './budget-knob';
 import type {QuotaRateFamily} from './defaults';
 import type {EnvLike} from './paths';
@@ -58,10 +59,14 @@ import {
   nextAskId,
   readAsksLedger,
   readGrantsLedger,
+  readWeeklyGrantsLedger,
   serializeAskLedgerLine,
   serializeGrantLine,
+  weeklyBudgetOfChain,
+  weeklyGrantsLedgerPath,
   withLedgerLock,
 } from './budget-ledger';
+import {readCurrentWeek} from './chain-cost';
 import {resolveThreadConfig} from './config';
 import {QUOTA_RATE_FAMILIES} from './defaults';
 import {transcriptsRoot} from './facts';
@@ -87,7 +92,18 @@ export interface BudgetContext {
   /** Minutes since Justin's latest typed line that still count as attended. */
   graceMinutes: number;
   nowMs: number;
+  /**
+   * The current usage week (home-base-5igc3.41): chain-cost.ts
+   * readCurrentWeek, the week the status block's "Cost this week" uses.
+   */
+  readWeek: () => WeekRead;
   readers: BudgetChainReaders;
+  /**
+   * Both stdin and stdout are terminals (home-base-5igc3.41): Justin at a
+   * shell, never the Bash tool. Approve, deny and grant run there as from a
+   * /budget turn; the same rule as claude-usage compact --apply.
+   */
+  terminal: boolean;
 }
 
 export interface CommandOutcome {
@@ -285,6 +301,34 @@ export interface ChainRow {
   percent: number;
   /** Spent as an estimated share of Justin's week (home-base-5pvrz.6). */
   weekShare: WeekShare;
+  /** Its spend and budget in the current usage week (home-base-5igc3.41). */
+  weekly: WeeklyRow;
+}
+
+/**
+ * A chain's week (home-base-5igc3.41): its spend since the usage week's
+ * start, and its weekly budget, or null when the knob sets none. `unknown`
+ * when the week could not be read: never a spend of $0.
+ */
+export type WeeklyRow =
+  | {
+      budget: ChainBudget | null;
+      kind: 'measured';
+      /** Spent over the weekly budget, in percent; null with no weekly budget. */
+      percent: null | number;
+      /** Reasons `spentUsd` is a lower bound; empty when it is the whole. */
+      spentAtLeast: string[];
+      spentUsd: number;
+    }
+  | {kind: 'unknown'; reason: string};
+
+/** The higher of a row's lifetime and weekly percent, for the order. */
+function rowPercent(row: ChainRow): number {
+  const weekly =
+    row.weekly.kind === 'measured' && row.weekly.percent != null
+      ? row.weekly.percent
+      : -Infinity;
+  return Math.max(row.percent, weekly);
 }
 
 export interface UnsettledGroup {
@@ -316,8 +360,10 @@ export interface StatusReport {
   knob: {
     defaultUsd: number;
     mayorDefaultUsd: number;
+    mayorWeeklyUsd: null | number;
     mode: string;
     warnPercent: number;
+    weeklyUsd: null | number;
   };
   /** Sessions active in the window that are in no chain, by reason. */
   notInChain: UnsettledGroup[];
@@ -330,10 +376,53 @@ export interface StatusReport {
   sinceMs: number;
   /** Active sessions whose chain could not be walked, by reason. */
   unknownChains: UnsettledGroup[];
+  /** The usage week the weekly figures count from (home-base-5igc3.41). */
+  week: WeekRead;
   /** What each row's week share was converted with (home-base-5pvrz.6). */
   weekShare: {
     dollarsPerWeekPercent: Readonly<Record<QuotaRateFamily, number>>;
     label: string;
+  };
+  weeklyGrants: {
+    kind: 'failed' | 'missing' | 'read';
+    malformed: MalformedLine[];
+    path: string;
+  };
+}
+
+/**
+ * A chain's week (home-base-5igc3.41), from a chain measured with the week's
+ * start: its spend since then, and its weekly budget (weeklyBudgetOfChain).
+ * Shared by `thread budget status` and the hook (budget-brake.ts).
+ */
+export function weeklyRowOf(input: {
+  chain: ChainSpend;
+  config: Pick<ResolvedBudgetConfig, 'mayorWeeklyUsd' | 'weeklyUsd'>;
+  grants: ReturnType<typeof readWeeklyGrantsLedger>;
+  week: WeekRead;
+}): WeeklyRow {
+  const {chain, week} = input;
+  if (week.kind === 'failed') return {kind: 'unknown', reason: week.reason};
+  if (chain.week?.startMs !== week.startMs) {
+    return {
+      kind: 'unknown',
+      reason: 'the chain was not measured from this week’s start',
+    };
+  }
+  const budget = weeklyBudgetOfChain({
+    chainRoot: chain.root,
+    grants: input.grants,
+    isMayor: chain.isMayor,
+    mayorWeeklyUsd: input.config.mayorWeeklyUsd,
+    week,
+    weeklyUsd: input.config.weeklyUsd,
+  });
+  return {
+    budget,
+    kind: 'measured',
+    percent: budget == null ? null : percentOf(chain.week.usd, budget.usd),
+    spentAtLeast: chain.week.incomplete,
+    spentUsd: chain.week.usd,
   };
 }
 
@@ -357,6 +446,9 @@ export function gatherBudgetStatus(
   const sinceMs = nowMs - input.days * 24 * 60 * 60_000;
   const asksRead = readAsksLedger(env);
   const grantsRead = readGrantsLedger(env);
+  const weeklyGrantsRead = readWeeklyGrantsLedger(env);
+  const week = context.readWeek();
+  const weekStartMs = week.kind === 'ok' ? week.startMs : null;
   const view =
     asksRead.kind === 'read'
       ? asksView(asksRead.entries)
@@ -378,7 +470,7 @@ export function gatherBudgetStatus(
   const seenBeads = new Set<string>();
   const totals = {bytesPriced: 0, cold: 0, unchanged: 0, warm: 0};
   const measure = (beadId: string, sessionId: string): ChainSpend | null => {
-    const read = measureChainSpend(beadId, readers, {indexed});
+    const read = measureChainSpend(beadId, readers, {indexed, weekStartMs});
     if (read.kind === 'unknown') {
       addTo(unknownChains, read.reason, sessionId);
       return null;
@@ -419,7 +511,10 @@ export function gatherBudgetStatus(
       one.members.some((member) => member.beadId === own.beadId),
     );
     if (chain == null) {
-      const read = measureChainSpend(own.beadId, readers, {indexed});
+      const read = measureChainSpend(own.beadId, readers, {
+        indexed,
+        weekStartMs,
+      });
       if (read.kind === 'chain') {
         chain = read;
         chainsByRoot.set(read.root, read);
@@ -465,10 +560,18 @@ export function gatherBudgetStatus(
       pendingAsks,
       percent: percentOf(chain.usd, budget.usd),
       weekShare: weekShareOf(chain, context.dollarsPerWeekPercent),
+      weekly: weeklyRowOf({
+        chain,
+        config,
+        grants: weeklyGrantsRead,
+        week,
+      }),
     });
   }
   rows.sort((a, b) =>
-    b.percent === a.percent ? b.chain.usd - a.chain.usd : b.percent - a.percent,
+    rowPercent(b) === rowPercent(a)
+      ? b.chain.usd - a.chain.usd
+      : rowPercent(b) - rowPercent(a),
   );
   return {
     asks: {
@@ -491,8 +594,10 @@ export function gatherBudgetStatus(
     knob: {
       defaultUsd: config.defaultUsd,
       mayorDefaultUsd: config.mayorDefaultUsd,
+      mayorWeeklyUsd: config.mayorWeeklyUsd,
       mode: config.mode,
       warnPercent: config.warnPercent,
+      weeklyUsd: config.weeklyUsd,
     },
     notInChain,
     nowMs,
@@ -507,9 +612,16 @@ export function gatherBudgetStatus(
     },
     sinceMs,
     unknownChains,
+    week,
     weekShare: {
       dollarsPerWeekPercent: context.dollarsPerWeekPercent,
       label: WEEK_SHARE_LABEL,
+    },
+    weeklyGrants: {
+      kind: weeklyGrantsRead.kind,
+      malformed:
+        weeklyGrantsRead.kind === 'read' ? weeklyGrantsRead.malformed : [],
+      path: weeklyGrantsRead.path,
     },
   };
 }
@@ -518,6 +630,24 @@ function spentText(row: ChainRow): string {
   const atLeast = row.chain.incomplete.length > 0;
   const budgetAtLeast = row.budget.atLeast.length > 0;
   return `${atLeast ? 'at least ' : ''}${money(row.chain.usd)} of ${budgetAtLeast ? 'at least ' : ''}${money(row.budget.usd)} (${atLeast ? '≥' : ''}${Math.round(row.percent)}%)`;
+}
+
+/** "at least $40.00 of $100.00 (≥40%)", or "$40.00 (no weekly budget)". */
+function weeklyText(weekly: WeeklyRow): string {
+  if (weekly.kind === 'unknown') return `unknown (${weekly.reason})`;
+  const atLeast = weekly.spentAtLeast.length > 0;
+  const spent = `${atLeast ? 'at least ' : ''}${money(weekly.spentUsd)}`;
+  if (weekly.budget == null || weekly.percent == null) {
+    return `${spent} (no weekly budget)`;
+  }
+  const budgetAtLeast = weekly.budget.atLeast.length > 0;
+  return `${spent} of ${budgetAtLeast ? 'at least ' : ''}${money(weekly.budget.usd)} (${atLeast ? '≥' : ''}${Math.round(weekly.percent)}%)`;
+}
+
+/** The week's bounds in words, for the header. */
+function weekText(week: WeekRead): string {
+  if (week.kind === 'failed') return `unknown: ${week.reason}`;
+  return `${new Date(week.startMs).toISOString()} to ${new Date(week.resetMs).toISOString()} (the reset named by ${week.source}, minus 7 days)`;
 }
 
 function attendedText(attendance: Attendance, nowMs: number): string {
@@ -568,6 +698,22 @@ function rowBlock(
           : weekShareText(row.weekShare),
     },
     {label: 'budget', value: budgetParts.join(' + ')},
+    {label: 'this week', value: weeklyText(row.weekly)},
+    ...(row.weekly.kind === 'measured' && row.weekly.budget != null
+      ? [
+          {
+            label: 'weekly budget',
+            value: [
+              `${money(row.weekly.budget.defaultUsd)} ${chain.isMayor ? 'mayor weekly' : 'weekly'}`,
+              ...(row.weekly.budget.grants.length > 0
+                ? [
+                    `${money(row.weekly.budget.grantsUsd)} in ${row.weekly.budget.grants.length} weekly grant(s)`,
+                  ]
+                : []),
+            ].join(' + '),
+          },
+        ]
+      : []),
     {label: 'mayor', value: chain.isMayor ? 'yes' : 'no'},
     {label: 'attended', value: attendedText(row.attendance, report.nowMs)},
     {
@@ -589,7 +735,25 @@ function rowBlock(
       value: `at or past ${report.knob.warnPercent}% of its budget`,
     });
   }
-  const why = [...chain.incomplete, ...row.budget.atLeast];
+  if (
+    row.weekly.kind === 'measured' &&
+    row.weekly.percent != null &&
+    row.weekly.percent >= report.knob.warnPercent
+  ) {
+    fields.push({
+      label: 'note',
+      value: `at or past ${report.knob.warnPercent}% of its weekly budget`,
+    });
+  }
+  const why = [
+    ...new Set([
+      ...chain.incomplete,
+      ...row.budget.atLeast,
+      ...(row.weekly.kind === 'measured'
+        ? [...row.weekly.spentAtLeast, ...(row.weekly.budget?.atLeast ?? [])]
+        : []),
+    ]),
+  ];
   if (why.length > 0)
     fields.push({label: 'why at least', value: why.join('\n')});
   return `${header}\n${fieldLines(fields, {color: style.color, indent: stepColumn(1), width: style.width})}`;
@@ -613,6 +777,9 @@ export function renderBudgetStatus(
     ),
     body(
       `Defaults: ${money(report.knob.defaultUsd)} a chain, ${money(report.knob.mayorDefaultUsd)} a mayor chain. Mode: ${report.knob.mode}.`,
+    ),
+    body(
+      `Weekly budget: ${report.knob.weeklyUsd == null ? 'none' : money(report.knob.weeklyUsd)} a chain, ${report.knob.mayorWeeklyUsd == null ? 'none' : money(report.knob.mayorWeeklyUsd)} a mayor chain (componentConfig.thread.budget.weeklyUsd, mayorWeeklyUsd). This week: ${weekText(report.week)}.`,
     ),
     body(
       `Week share: ${report.weekShare.label}. Each model's dollars are converted with the spend quota's dollars per 1% of the week: ${QUOTA_RATE_FAMILIES.map((family) => `${family} ${money(report.weekShare.dollarsPerWeekPercent[family])}`).join(', ')} (componentConfig.thread.quota.dollarsPerWeekPercent).`,
@@ -655,6 +822,16 @@ export function renderBudgetStatus(
       `${report.grants.path} line ${line.lineNumber}: ${line.reason}`,
     );
   }
+  if (report.weeklyGrants.kind === 'failed') {
+    exitCode = 1;
+    problems.push(`${report.weeklyGrants.path} could not be read`);
+  }
+  for (const line of report.weeklyGrants.malformed) {
+    exitCode = 1;
+    problems.push(
+      `${report.weeklyGrants.path} line ${line.lineNumber}: ${line.reason}`,
+    );
+  }
   problems.push(...report.asks.problems);
   if (problems.length > 0) {
     blocks.push(
@@ -674,11 +851,25 @@ export function renderBudgetStatus(
   return {exitCode, text: `${spacedList(blocks)}\n`};
 }
 
+/** "≥$40.00/$100.00 40%", "$40.00", or "?" when the week is unknown. */
+function weeklyBrief(weekly: WeeklyRow): string {
+  if (weekly.kind === 'unknown') return '?';
+  const atLeast = weekly.spentAtLeast.length > 0 ? '≥' : '';
+  if (weekly.budget == null || weekly.percent == null) {
+    return `${atLeast}${money(weekly.spentUsd)}`;
+  }
+  return `${atLeast}${money(weekly.spentUsd)}/${money(weekly.budget.usd)} ${atLeast}${Math.round(weekly.percent)}%`;
+}
+
 /** At most 6 lines, for the mayor (B8). */
 export function renderBudgetBrief(report: StatusReport): string {
   const warn = report.chains.filter(
-    (row) => row.percent >= report.knob.warnPercent,
+    (row) => rowPercent(row) >= report.knob.warnPercent,
   ).length;
+  // The week shows in the brief only when a weekly budget is set
+  // (home-base-5igc3.41): with none, the mayor's view does not change.
+  const weeklySet =
+    report.knob.weeklyUsd != null || report.knob.mayorWeeklyUsd != null;
   const pending = report.chains.reduce(
     (sum, row) => sum + row.pendingAsks.length,
     0,
@@ -699,7 +890,7 @@ export function renderBudgetBrief(report: StatusReport): string {
     ];
     const title = (row.chain.title ?? row.chain.root).slice(0, 48);
     lines.push(
-      `  ${atLeast}${Math.round(row.percent)}%  ${atLeast}${money(row.chain.usd)}/${money(row.budget.usd)}  ${weekShareText(row.weekShare)} wk  ${row.chain.repo ?? '?'}  ${title}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`,
+      `  ${atLeast}${Math.round(row.percent)}%  ${atLeast}${money(row.chain.usd)}/${money(row.budget.usd)}  ${weekShareText(row.weekShare)} wk  ${weeklySet ? `this week ${weeklyBrief(row.weekly)}  ` : ''}${row.chain.repo ?? '?'}  ${title}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`,
     );
   }
   if (shown.length < report.chains.length) {
@@ -739,6 +930,7 @@ export function budgetStatusJson(report: StatusReport): unknown {
       spentUsdByModel: row.chain.usdByModel,
       title: row.chain.title,
       weekShare: row.weekShare,
+      weekly: row.weekly,
     })),
     current: report.current,
     days: report.days,
@@ -749,7 +941,9 @@ export function budgetStatusJson(report: StatusReport): unknown {
     read: report.read,
     sinceMs: report.sinceMs,
     unknownChains: report.unknownChains,
+    week: report.week,
     weekShare: report.weekShare,
+    weeklyGrants: report.weeklyGrants,
   };
 }
 
@@ -875,8 +1069,13 @@ export function runBudgetAsk(
 
 export type GuardVerdict = {kind: 'pass'} | {kind: 'refuse'; reason: string};
 
-/** B6: the running session's latest typed line must be a /budget command. */
+/**
+ * B6: the running session's latest typed line must be a /budget command, or
+ * (home-base-5igc3.41) Justin is at a terminal: stdin and stdout are both
+ * TTYs, which the Bash tool's never are.
+ */
 export function budgetGuard(context: BudgetContext): GuardVerdict {
+  if (context.terminal) return {kind: 'pass'};
   const sessionId = sessionIdOf(context.env);
   if (sessionId == null) {
     return {
@@ -911,17 +1110,38 @@ export function budgetGuard(context: BudgetContext): GuardVerdict {
 function refused(command: string, verdict: {reason: string}): CommandOutcome {
   return {
     exitCode: 3,
-    text: `thread budget ${command}: refused, nothing written: ${verdict.reason}. Only Justin's /budget command may run it.\n`,
+    text: `thread budget ${command}: refused, nothing written: ${verdict.reason}, and this is not a terminal. Only Justin may run it: from his /budget command, or in his own terminal.\n`,
+  };
+}
+
+/** --weekly with no weekly budget set refuses (home-base-5igc3.41). */
+function noWeeklyBudget(
+  command: string,
+  config: Pick<ResolvedBudgetConfig, 'mayorWeeklyUsd' | 'weeklyUsd'>,
+): CommandOutcome | null {
+  if (config.weeklyUsd != null || config.mayorWeeklyUsd != null) return null;
+  return {
+    exitCode: 2,
+    text: `thread budget ${command} --weekly: no weekly budget is set (componentConfig.thread.budget.weeklyUsd and mayorWeeklyUsd are null), so a weekly grant would change nothing; nothing was written.\n`,
   };
 }
 
 function decide(
   context: BudgetContext,
-  args: {id: string; kind: 'approved' | 'denied'; usd: string | null},
+  args: {
+    id: string;
+    kind: 'approved' | 'denied';
+    usd: string | null;
+    weekly: boolean;
+  },
 ): CommandOutcome {
   const command = args.kind === 'approved' ? 'approve' : 'deny';
   const verdict = budgetGuard(context);
   if (verdict.kind === 'refuse') return refused(command, verdict);
+  if (args.weekly) {
+    const none = noWeeklyBudget(command, context.config);
+    if (none != null) return none;
+  }
   const id = args.id.trim();
   if (!ASK_ID_PATTERN.test(id)) {
     return {
@@ -991,18 +1211,20 @@ function decide(
       usd,
     };
     const grantFailure = appendLine(
-      grantsLedgerPath(env),
+      args.weekly ? weeklyGrantsLedgerPath(env) : grantsLedgerPath(env),
       serializeGrantLine(grant),
     );
     if (grantFailure != null) {
       return {
         exitCode: 1,
-        text: `thread budget approve: ${id} is recorded as approved, but its grant could not be written: ${grantFailure}. Run \`thread budget grant ${state.ask.chainRoot} --usd ${usd}\` from /budget to add it.\n`,
+        text: `thread budget approve: ${id} is recorded as approved, but its grant could not be written: ${grantFailure}. Run \`thread budget grant ${state.ask.chainRoot} --usd ${usd}${args.weekly ? ' --weekly' : ''}\` from /budget to add it.\n`,
       };
     }
     return {
       exitCode: 0,
-      text: `Approved ${id}: ${money(usd)} more for chain ${state.ask.chainRoot} (its budget was ${money(state.ask.budgetUsd)} when asked). \`thread budget status\` shows it.\n`,
+      text: args.weekly
+        ? `Approved ${id}: ${money(usd)} more for chain ${state.ask.chainRoot}, for this usage week only (its weekly budget). \`thread budget status\` shows it.\n`
+        : `Approved ${id}: ${money(usd)} more for chain ${state.ask.chainRoot} (its budget was ${money(state.ask.budgetUsd)} when asked). \`thread budget status\` shows it.\n`,
     };
   });
   if (outcome.kind === 'failed') {
@@ -1016,16 +1238,26 @@ function decide(
 
 export function runBudgetApprove(
   context: BudgetContext,
-  args: {id: string; usd: string | null},
+  args: {id: string; usd: string | null; weekly?: boolean},
 ): CommandOutcome {
-  return decide(context, {...args, kind: 'approved'});
+  return decide(context, {
+    id: args.id,
+    kind: 'approved',
+    usd: args.usd,
+    weekly: args.weekly === true,
+  });
 }
 
 export function runBudgetDeny(
   context: BudgetContext,
   args: {id: string},
 ): CommandOutcome {
-  return decide(context, {id: args.id, kind: 'denied', usd: null});
+  return decide(context, {
+    id: args.id,
+    kind: 'denied',
+    usd: null,
+    weekly: false,
+  });
 }
 
 /** A session id, a session bead or a chain root, to its chain's root. */
@@ -1064,10 +1296,20 @@ export function resolveGrantTarget(
 
 export function runBudgetGrant(
   context: BudgetContext,
-  args: {note: string | null; target: string; usd: string | null},
+  args: {
+    note: string | null;
+    target: string;
+    usd: string | null;
+    weekly?: boolean;
+  },
 ): CommandOutcome {
   const verdict = budgetGuard(context);
   if (verdict.kind === 'refuse') return refused('grant', verdict);
+  const weekly = args.weekly === true;
+  if (weekly) {
+    const none = noWeeklyBudget('grant', context.config);
+    if (none != null) return none;
+  }
   const usd = positiveUsd(args.usd);
   if (usd == null) {
     return {
@@ -1099,7 +1341,12 @@ export function runBudgetGrant(
     usd,
   };
   const outcome = withLedgerLock(context.env, () =>
-    appendLine(grantsLedgerPath(context.env), serializeGrantLine(grant)),
+    appendLine(
+      weekly
+        ? weeklyGrantsLedgerPath(context.env)
+        : grantsLedgerPath(context.env),
+      serializeGrantLine(grant),
+    ),
   );
   const failure = outcome.kind === 'failed' ? outcome.reason : outcome.value;
   if (failure != null) {
@@ -1110,7 +1357,9 @@ export function runBudgetGrant(
   }
   return {
     exitCode: 0,
-    text: `Granted ${money(usd)} to chain ${resolved.root}. \`thread budget status\` shows its new budget.\n`,
+    text: weekly
+      ? `Granted ${money(usd)} to chain ${resolved.root} for this usage week only (its weekly budget). \`thread budget status\` shows it.\n`
+      : `Granted ${money(usd)} to chain ${resolved.root}. \`thread budget status\` shows its new budget.\n`,
   };
 }
 
@@ -1120,13 +1369,16 @@ export function runBudgetGrant(
 
 export function realBudgetContext(env: EnvLike = process.env): BudgetContext {
   const config = resolveThreadConfig({cwd: process.cwd(), env});
+  const nowMs = Date.now();
   return {
     config: config.budget,
     dollarsPerWeekPercent: quotaLimitsOf(config.quota).dollarsPerWeekPercent,
     env,
     graceMinutes: config.quota.attendedGraceMinutes.value,
-    nowMs: Date.now(),
+    nowMs,
+    readWeek: () => readCurrentWeek(env, nowMs),
     readers: realBudgetChainReaders(env, costCacheDir(env)),
+    terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
   };
 }
 

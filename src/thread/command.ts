@@ -3884,7 +3884,7 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
             )
             .command(
               'approve <id>',
-              'Justin’s, through /budget: approve a budget ask and grant its amount (or --usd). Refuses unless this session’s latest typed line is a /budget command. Exit 0 approved · 1 not written · 2 no such ask, already decided or a bad --usd · 3 refused, nothing written.',
+              'Justin’s, through /budget or his own terminal: approve a budget ask and grant its amount (or --usd), to the lifetime budget or, with --weekly, to this week’s. Refuses unless this session’s latest typed line is a /budget command or stdin and stdout are both terminals. Exit 0 approved · 1 not written · 2 no such ask, already decided, a bad --usd or --weekly with no weekly budget · 3 refused, nothing written.',
               (y3) =>
                 y3
                   .positional('id', {
@@ -3896,6 +3896,12 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
                       'Grant this many dollars instead of the amount asked',
                     type: 'string' as const,
                   })
+                  .option('weekly', {
+                    default: false,
+                    describe:
+                      'Grant to the chain’s weekly budget, for the current usage week only',
+                    type: 'boolean' as const,
+                  })
                   .epilogue(BUDGET_DECIDE_NARRATIVE),
               async (argv) => {
                 const {runBudgetApprove, runThreadBudgetCommand} = await import(
@@ -3906,6 +3912,7 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
                     runBudgetApprove(context, {
                       id: argv.id ?? '',
                       usd: argv.usd ?? null,
+                      weekly: argv.weekly,
                     }),
                   ),
                 );
@@ -3913,7 +3920,7 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
             )
             .command(
               'deny <id>',
-              'Justin’s, through /budget: deny a budget ask. Refuses unless this session’s latest typed line is a /budget command. Exit 0 denied · 1 not written · 2 no such ask or already decided · 3 refused, nothing written.',
+              'Justin’s, through /budget or his own terminal: deny a budget ask. Refuses unless this session’s latest typed line is a /budget command or stdin and stdout are both terminals. Exit 0 denied · 1 not written · 2 no such ask or already decided · 3 refused, nothing written.',
               (y3) =>
                 y3
                   .positional('id', {
@@ -3934,7 +3941,7 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
             )
             .command(
               'grant <target>',
-              'Justin’s, through /budget: give a chain more budget without an ask. The target is a session id, a session bead or a chain root. Refuses unless this session’s latest typed line is a /budget command. Exit 0 granted · 1 the chain could not be walked or not written · 2 bad --usd or no such session or bead · 3 refused, nothing written.',
+              'Justin’s, through /budget or his own terminal: give a chain more budget without an ask, lifetime or, with --weekly, for the current usage week only. The target is a session id, a session bead or a chain root. Refuses unless this session’s latest typed line is a /budget command or stdin and stdout are both terminals. Exit 0 granted · 1 the chain could not be walked or not written · 2 bad --usd, no such session or bead, or --weekly with no weekly budget · 3 refused, nothing written.',
               (y3) =>
                 y3
                   .positional('target', {
@@ -3950,6 +3957,12 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
                     describe: 'Why, in a few words (optional)',
                     type: 'string' as const,
                   })
+                  .option('weekly', {
+                    default: false,
+                    describe:
+                      'Grant to the chain’s weekly budget, for the current usage week only',
+                    type: 'boolean' as const,
+                  })
                   .epilogue(BUDGET_DECIDE_NARRATIVE),
               async (argv) => {
                 const {runBudgetGrant, runThreadBudgetCommand} = await import(
@@ -3961,6 +3974,7 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
                       note: argv.note ?? null,
                       target: argv.target ?? '',
                       usd: argv.usd ?? null,
+                      weekly: argv.weekly,
                     }),
                   ),
                 );

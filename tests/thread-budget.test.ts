@@ -57,6 +57,7 @@ import {
   nextAskId,
   readAsksLedger,
   readGrantsLedger,
+  weeklyGrantsLedgerPath,
 } from '../src/thread/budget-ledger';
 import {resolveThreadConfig} from '../src/thread/config';
 import {QUOTA_DEFAULTS} from '../src/thread/defaults';
@@ -204,9 +205,14 @@ function twoSessionChain(extra: string[] = []): Record<string, FakeBead> {
   };
 }
 
+/** The usage week of the tests: it resets at 2026-12-08T00:00Z. */
+const WEEK_RESET = Date.parse('2026-12-08T00:00:00Z');
+const WEEK_START = WEEK_RESET - 7 * 24 * 60 * 60_000;
+
 function contextOf(
   readers: BudgetChainReaders,
   overrides: Partial<BudgetContext['config']> = {},
+  extra: Partial<Pick<BudgetContext, 'readWeek' | 'terminal'>> = {},
 ): BudgetContext {
   return {
     config: {...resolveBudgetConfig([], []), ...overrides},
@@ -214,7 +220,17 @@ function contextOf(
     env,
     graceMinutes: 30,
     nowMs: NOW,
+    readWeek: () => ({
+      kind: 'ok',
+      readingAt: '2026-12-05T11:00:00Z',
+      readingPct: 40,
+      resetMs: WEEK_RESET,
+      source: 'live.json',
+      startMs: WEEK_START,
+    }),
     readers,
+    terminal: false,
+    ...extra,
   };
 }
 
@@ -410,7 +426,7 @@ describe('budget and knob (B3, B10)', () => {
     expect(config).toMatchObject({
       defaultUsd: 200,
       mayorDefaultUsd: 200,
-      mode: 'enforce',
+      mode: 'notify',
       warnPercent: 75,
     });
     expect(problems.join('\n')).toContain('budget.mode in the user config');
@@ -947,7 +963,183 @@ describe('week share (home-base-5pvrz.6)', () => {
       read.members.find((member) => member.sessionId === 'sid-a')?.spend.modes,
     ).toEqual({cold: 1, unchanged: 0, warm: 0});
     expect(readFileSync(v1, 'utf8')).toBe(old);
-    expect(sessionCachePath('sid-a', dir)).toBe(join(dir, 'sid-a.v2.json'));
+    expect(sessionCachePath('sid-a', dir)).toBe(join(dir, 'sid-a.v3.json'));
     expect(existsSync(sessionCachePath('sid-a', dir))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-5igc3.41: the weekly budget and the terminal path
+// ---------------------------------------------------------------------------
+
+describe('weekly budget (home-base-5igc3.41)', () => {
+  /** sid-a: one request the minute before the week's start, one at it, one after. */
+  function weekChain(): BudgetChainReaders {
+    const before = new Date(WEEK_START - 60_000).toISOString();
+    const at = new Date(WEEK_START).toISOString();
+    writeMain(
+      'sid-a',
+      assistant('r-before', {at: before}) +
+        assistant('r-at', {at}) +
+        assistant('r-after'),
+    );
+    writeMain('sid-b', assistant('r-b'));
+    return readersOf(twoSessionChain());
+  }
+
+  test('the week counts requests dated at or after its start, cold and warm alike', () => {
+    const readers = weekChain();
+    const cold = measureChainSpend('hb-a', readers, {weekStartMs: WEEK_START});
+    if (cold.kind !== 'chain') throw new Error(cold.reason);
+    expect(cold.usd).toBeCloseTo(0.12, 10);
+    // r-at, r-after and r-b: the request one minute before the start is out.
+    expect(cold.week?.usd).toBeCloseTo(0.09, 10);
+    expect(cold.week?.startMs).toBe(WEEK_START);
+    expect(cold.week?.incomplete).toEqual([]);
+    appendFileSync(mainPath('sid-a'), assistant('r-later'));
+    const warm = measureChainSpend('hb-a', readers, {weekStartMs: WEEK_START});
+    if (warm.kind !== 'chain') throw new Error(warm.reason);
+    expect(
+      warm.members.find((member) => member.sessionId === 'sid-a')?.spend.modes,
+    ).toEqual({cold: 0, unchanged: 0, warm: 1});
+    expect(warm.week?.usd).toBeCloseTo(0.12, 10);
+    // A later week start, from the cache alone: nothing is re-read.
+    const later = measureChainSpend('hb-a', readers, {
+      weekStartMs: Date.parse('2026-12-05T10:30:00Z'),
+    });
+    if (later.kind !== 'chain') throw new Error(later.reason);
+    expect(later.members.every((m) => m.spend.bytesPriced === 0)).toBe(true);
+    expect(later.week?.usd).toBeCloseTo(0.09, 10);
+    // Without a week start there is no week figure.
+    const none = measureChainSpend('hb-a', readers);
+    if (none.kind !== 'chain') throw new Error(none.reason);
+    expect(none.week).toBeNull();
+  });
+
+  test('status: off by default, the week shown, no weekly budget', () => {
+    const report = gatherBudgetStatus(
+      {...contextOf(weekChain()), nowMs: NOW},
+      {days: 1, root: projects},
+    );
+    expect(report.knob.weeklyUsd).toBeNull();
+    const row = report.chains[0];
+    expect(row?.weekly).toMatchObject({
+      budget: null,
+      kind: 'measured',
+      percent: null,
+    });
+    if (row?.weekly.kind !== 'measured') throw new Error('no week');
+    expect(row.weekly.spentUsd).toBeCloseTo(0.09, 10);
+    const text = renderBudgetStatus(report, PLAIN_STYLE).text;
+    expect(text).toContain('this week');
+    expect(text).toContain('$0.09 (no weekly budget)');
+    // The brief, the mayor's view, is unchanged until a weekly budget is set.
+    expect(renderBudgetBrief(report)).not.toContain('this week');
+  });
+
+  test('status: a weekly budget plus this week’s weekly grants, not last week’s', () => {
+    mkdirSync(join(root, 'state', 'budget'), {recursive: true});
+    const grant = (at: string, usd: number): string =>
+      `${JSON.stringify({askId: null, at, bySessionId: null, chainRoot: 'hb-a', note: null, usd})}\n`;
+    writeFileSync(
+      weeklyGrantsLedgerPath(env),
+      grant(new Date(WEEK_START - 1000).toISOString(), 1) +
+        grant('2026-12-05T09:00:00Z', 0.06),
+    );
+    const report = gatherBudgetStatus(
+      contextOf(weekChain(), {weeklyUsd: 0.06}),
+      {days: 1, root: projects},
+    );
+    const weekly = report.chains[0]?.weekly;
+    if (weekly?.kind !== 'measured') throw new Error('no week');
+    expect(weekly.budget?.usd).toBeCloseTo(0.12, 10);
+    expect(weekly.budget?.grants).toHaveLength(1);
+    expect(weekly.percent).toBeCloseTo(75, 6);
+    const json = budgetStatusJson(report) as {chains: {weekly: unknown}[]};
+    expect(json.chains[0]?.weekly).toMatchObject({kind: 'measured'});
+    expect(renderBudgetStatus(report, PLAIN_STYLE).text).toContain(
+      'at or past 75% of its weekly budget',
+    );
+    expect(renderBudgetBrief(report)).toContain('this week $0.09/$0.12 75%');
+    expect(renderBudgetBrief(report)).toContain('1 at or past 75%');
+  });
+
+  test('status: a week that cannot be read is unknown, never $0', () => {
+    const report = gatherBudgetStatus(
+      contextOf(
+        weekChain(),
+        {weeklyUsd: 10},
+        {
+          readWeek: () => ({kind: 'failed', reason: 'no live.json'}),
+        },
+      ),
+      {days: 1, root: projects},
+    );
+    expect(report.chains[0]?.weekly).toEqual({
+      kind: 'unknown',
+      reason: 'no live.json',
+    });
+    expect(renderBudgetStatus(report, PLAIN_STYLE).text).toContain(
+      'unknown (no live.json)',
+    );
+  });
+
+  test('--weekly with no weekly budget exits 2 and writes nothing', () => {
+    writeMain('sid-justin', slashBudget('grant hb-a --usd 5 --weekly'));
+    env.CLAUDE_CODE_SESSION_ID = 'sid-justin';
+    const outcome = runBudgetGrant(contextOf(weekChain()), {
+      note: null,
+      target: 'hb-a',
+      usd: '5',
+      weekly: true,
+    });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.text).toContain('no weekly budget is set');
+    expect(existsSync(weeklyGrantsLedgerPath(env))).toBe(false);
+  });
+
+  test('a weekly grant goes to weekly-grants.jsonl, never grants.jsonl', () => {
+    writeMain('sid-justin', slashBudget('grant hb-a --usd 5 --weekly'));
+    env.CLAUDE_CODE_SESSION_ID = 'sid-justin';
+    const outcome = runBudgetGrant(contextOf(weekChain(), {weeklyUsd: 10}), {
+      note: null,
+      target: 'hb-a',
+      usd: '5',
+      weekly: true,
+    });
+    expect(outcome.exitCode).toBe(0);
+    expect(readGrantsLedger(env).kind).toBe('missing');
+    expect(readFileSync(weeklyGrantsLedgerPath(env), 'utf8')).toContain(
+      '"chainRoot":"hb-a"',
+    );
+  });
+});
+
+describe('the terminal path (home-base-5igc3.41)', () => {
+  test('on a terminal, approve runs with no /budget typed; without one it refuses', () => {
+    env.CLAUDE_CODE_SESSION_ID = 'sid-b';
+    writeMain('sid-a', assistant('r1'));
+    writeMain('sid-b', '');
+    const readers = readersOf(twoSessionChain());
+    expect(
+      runBudgetAsk(contextOf(readers), {usd: '50', why: 'More.'}).exitCode,
+    ).toBe(0);
+    // A plain shell: no session id, nothing typed anywhere.
+    env.CLAUDE_CODE_SESSION_ID = '';
+    const refused = runBudgetApprove(contextOf(readers), {
+      id: 'B101',
+      usd: null,
+    });
+    expect(refused.exitCode).toBe(3);
+    expect(refused.text).toContain('this is not a terminal');
+    expect(readGrantsLedger(env).kind).toBe('missing');
+    const approved = runBudgetApprove(
+      contextOf(readers, {}, {terminal: true}),
+      {id: 'B101', usd: null},
+    );
+    expect(approved.exitCode).toBe(0);
+    const grants = readGrantsLedger(env);
+    if (grants.kind !== 'read') throw new Error(grants.kind);
+    expect(grants.entries.map((entry) => entry.line.usd)).toEqual([50]);
   });
 });

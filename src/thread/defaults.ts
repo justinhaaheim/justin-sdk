@@ -446,20 +446,31 @@ export type BudgetMode = (typeof BUDGET_MODES)[number];
  * - `estimates: true`: Justin asked for it, and it only records (feature-knobs
  *   rule: land it on). False: `thread estimate` exits 3 and writes nothing;
  *   `thread estimates` reads either way.
- * - `mode: 'enforce'`: heads-ups and the brake. Set 2026-12-05 by dispatch 4
- *   (home-base-5pvrz.4), whose live test showed a real chain told, paused and unpaused by a grant (B10). 'notify' is heads-ups only.
+ * - `mode: 'notify'`: heads-ups and asks, nothing refused (home-base-5igc3.41,
+ *   2026-12-05). Justin, after the brake paused three of his sessions that
+ *   day: "Let's DISABLE any blocking of sessions right now due to the budget
+ *   … It's important to me that this tooling help, but more important that it
+ *   not get in the way of work I want to proceed." 'enforce' (the heads-ups
+ *   and the brake, dispatch 4, home-base-5pvrz.4) stays available, opt-in only.
  * - `defaultUsd` and `mayorDefaultUsd`: $200 a chain, the mayor's the same
  *   (Justin, Q500: "a budget for the mayor sessions just like all the other
  *   ones"). Measured 2026-12-03 over 30 days: $200 covers 209 of 218
  *   non-mayor chains.
  * - `warnPercent: 75`: the first heads-up (B4, dispatch 4).
+ * - `weeklyUsd` and `mayorWeeklyUsd`: a chain's budget for its spend inside
+ *   the current usage week, beside its lifetime one (home-base-5igc3.41;
+ *   Justin, 2026-12-05: "I'd like to be able to set both. I suspect the weekly
+ *   budget will actually be more useful in practice."). Null: no weekly
+ *   budget, so nothing changes until he sets one.
  */
 export const BUDGET_DEFAULTS = {
   defaultUsd: 200,
   estimates: true,
   mayorDefaultUsd: 200,
-  mode: 'enforce' as BudgetMode,
+  mayorWeeklyUsd: null as null | number,
+  mode: 'notify' as BudgetMode,
   warnPercent: 75,
+  weeklyUsd: null as null | number,
 } as const;
 
 // ---------------------------------------------------------------------------

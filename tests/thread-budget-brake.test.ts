@@ -667,3 +667,80 @@ describe('the /budget guard reads a real skill invocation', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// home-base-5igc3.41: the weekly budget's heads-ups and brake
+// ---------------------------------------------------------------------------
+
+describe('the weekly budget (home-base-5igc3.41)', () => {
+  const WEEK_A = '2026-12-01T00:00:00.000Z';
+  const WEEK_B = '2026-12-08T00:00:00.000Z';
+
+  /** Under the lifetime budget, over a $100 weekly budget in `weekStart`. */
+  function overWeekly(weekStart = WEEK_A): BudgetVerdict {
+    return over({
+      spentUsd: 120,
+      weekly: {
+        budgetAtLeast: [],
+        budgetUsd: 100,
+        spentAtLeast: [],
+        spentUsd: 110,
+        weekStart,
+      },
+    });
+  }
+
+  beforeEach(() => {
+    knobs = {...knobs, weeklyUsd: 100};
+  });
+
+  test('the weekly heads-up fires once per level and week, in its own file', async () => {
+    verdict = overWeekly();
+    const first = await run('PostToolBatch', T0);
+    expect(first.notice).toBe('full');
+    expect(first.stdout).toContain(
+      'has spent $110.00 this usage week, of its $100.00 weekly usage budget (110 %)',
+    );
+    expect(first.stdout).toContain('This chain has reached its weekly budget.');
+    // The lifetime record is untouched; the weekly one is its own file.
+    expect(existsSync(noticesPath(ROOT, env))).toBe(false);
+    expect(existsSync(noticesPath(ROOT, env, 'weekly'))).toBe(true);
+    const again = await run('PostToolBatch', T0 + 2 * MIN);
+    expect(again.notice).toBeNull();
+    // A new week: told again.
+    verdict = overWeekly(WEEK_B);
+    const nextWeek = await run('PostToolBatch', T0 + 4 * MIN);
+    expect(nextWeek.notice).toBe('full');
+  });
+
+  test('enforce: weekly 100 % pauses like the lifetime one, after the told wait', async () => {
+    verdict = overWeekly();
+    await run('PostToolBatch', T0);
+    const early = await run('PreToolUse', T0 + 5 * MIN);
+    expect(early.action).toBe('allowNotTold');
+    const late = await run('PreToolUse', T0 + 16 * MIN);
+    expect(late.action).toBe('deny');
+    expect(late.exitCode).toBe(2);
+    expect(late.stderr).toContain(
+      'has spent $110.00 this usage week of its $100.00 weekly budget',
+    );
+  });
+
+  test('a weekly 100 % told in another week does not pause', async () => {
+    verdict = overWeekly(WEEK_A);
+    await run('PostToolBatch', T0);
+    // The verdict moves to the next week; its 100 % was never told there.
+    verdict = overWeekly(WEEK_B);
+    const late = await run('PreToolUse', T0 + 16 * MIN);
+    expect(late.action).toBe('allowNotTold');
+  });
+
+  test('notify: the weekly heads-up is sent, nothing is paused', async () => {
+    knobs = {...knobs, mode: 'notify'};
+    verdict = overWeekly();
+    expect((await run('PostToolBatch', T0)).notice).toBe('full');
+    const late = await run('PreToolUse', T0 + 16 * MIN);
+    expect(late.action).toBeNull();
+    expect(late.exitCode).toBe(0);
+  });
+});

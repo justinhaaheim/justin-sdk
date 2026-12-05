@@ -29,12 +29,21 @@ export interface ResolvedBudgetConfig {
   /** The default budget of a mayor chain (B3). */
   mayorDefaultUsd: number;
   mayorDefaultUsdSource: ThreadConfigSource;
+  /** A mayor chain's weekly budget; null: none (home-base-5igc3.41). */
+  mayorWeeklyUsd: null | number;
+  mayorWeeklyUsdSource: ThreadConfigSource;
   /** off: `thread budget ask` exits 3. notify: asks, no brake. enforce: brake (B10). */
   mode: BudgetMode;
   modeSource: ThreadConfigSource;
   /** The first heads-up, in percent of the chain's budget (B4). */
   warnPercent: number;
   warnPercentSource: ThreadConfigSource;
+  /**
+   * A chain's budget for its spend inside the current usage week, mayor
+   * chains aside; null: none (home-base-5igc3.41).
+   */
+  weeklyUsd: null | number;
+  weeklyUsdSource: ThreadConfigSource;
 }
 
 /** One config layer's `componentConfig.thread.budget`, as read (any shape). */
@@ -141,6 +150,22 @@ export function resolveBudgetConfig(
     valid: isPositiveNumber,
     want: 'a positive number of dollars',
   });
+  // null is a deliberate "no weekly budget", so a project can turn off a
+  // user file's weekly budget.
+  const weeklyField = (key: string, fallback: null | number) =>
+    resolveField<null | number>({
+      ...common,
+      fallback,
+      key,
+      valid: (value): value is null | number =>
+        value === null || isPositiveNumber(value),
+      want: 'null or a positive number of dollars',
+    });
+  const weeklyUsd = weeklyField('weeklyUsd', BUDGET_DEFAULTS.weeklyUsd);
+  const mayorWeeklyUsd = weeklyField(
+    'mayorWeeklyUsd',
+    BUDGET_DEFAULTS.mayorWeeklyUsd,
+  );
   const warnPercent = resolveField<number>({
     ...common,
     fallback: BUDGET_DEFAULTS.warnPercent,
@@ -155,9 +180,13 @@ export function resolveBudgetConfig(
     estimatesSource: estimates.source,
     mayorDefaultUsd: mayorDefaultUsd.value,
     mayorDefaultUsdSource: mayorDefaultUsd.source,
+    mayorWeeklyUsd: mayorWeeklyUsd.value,
+    mayorWeeklyUsdSource: mayorWeeklyUsd.source,
     mode: mode.value,
     modeSource: mode.source,
     warnPercent: warnPercent.value,
     warnPercentSource: warnPercent.source,
+    weeklyUsd: weeklyUsd.value,
+    weeklyUsdSource: weeklyUsd.source,
   };
 }

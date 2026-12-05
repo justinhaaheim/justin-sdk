@@ -49,6 +49,8 @@
  * MODE OFF costs one config read and returns, before any file is read.
  */
 
+import type {WeekRead} from '../claude-usage-week';
+import type {WeeklyRow} from './budget-command';
 import type {BudgetMode} from './defaults';
 import type {EnvLike} from './paths';
 
@@ -69,11 +71,14 @@ import {
   appendLine,
   budgetDir,
   grantsLedgerPath,
+  weeklyGrantsLedgerPath,
   withLedgerLock,
 } from './budget-ledger';
 import {
   dueNotice,
   type NoticeRecord,
+  type NoticeScope,
+  noticesOfWeek,
   noticeText,
   readNoticeRecord,
   sentNotice,
@@ -214,7 +219,39 @@ export type BudgetVerdict =
       spentAtLeast: string[];
       spentUsd: number;
       title: string | null;
+      /**
+       * The chain's week against its weekly budget (home-base-5igc3.41);
+       * null or absent when no weekly budget is set or the week could not be
+       * read (UNKNOWN ALLOWS).
+       */
+      weekly?: null | WeeklyVerdict;
     };
+
+/** A chain's spend in the usage week against its weekly budget. */
+export interface WeeklyVerdict {
+  budgetAtLeast: string[];
+  budgetUsd: number;
+  spentAtLeast: string[];
+  spentUsd: number;
+  /** The usage week's start, ISO: the weekly notices are per week. */
+  weekStart: string;
+}
+
+/** One budget's standing: over it, under it, or cannot tell. */
+function standing(budget: {
+  budgetAtLeast: string[];
+  budgetUsd: number;
+  spentAtLeast: string[];
+  spentUsd: number;
+}): 'over' | 'under' | 'unknown' {
+  // A budget that may be higher, or a lower-bound spend still under it: the
+  // brake cannot tell (UNKNOWN ALLOWS).
+  if (budget.budgetAtLeast.length > 0) return 'unknown';
+  if (budget.spentUsd < budget.budgetUsd) {
+    return budget.spentAtLeast.length > 0 ? 'unknown' : 'under';
+  }
+  return 'over';
+}
 
 export type BudgetBrakeAction =
   | 'allowAttended'
@@ -229,33 +266,52 @@ export function percentOf(spentUsd: number, budgetUsd: number): number {
   return budgetUsd > 0 ? (spentUsd / budgetUsd) * 100 : Infinity;
 }
 
-/** The brake's decision for one call in mode enforce (pure). */
+/**
+ * The brake's decision for one call in mode enforce (pure). The lifetime and
+ * the weekly budget (home-base-5igc3.41) are treated the same way: either one
+ * at or over 100 %, told at least TOLD_BEFORE_PAUSE_MINUTES earlier, pauses
+ * an unattended non-mayor chain.
+ */
 export function budgetBrakeDecision(input: {
   call: {command: string | null; toolName: string | null};
   nowMs: number;
   /** When the 100 % heads-up at this budget level was sent; null: not sent, or unknown. */
   toldAtMs: number | null;
   verdict: BudgetVerdict;
+  /** The same for the weekly budget, this week (home-base-5igc3.41). */
+  weeklyToldAtMs?: number | null;
 }): BudgetBrakeAction {
   const {verdict} = input;
   if (verdict.kind === 'unknown') return 'allowUnknown';
   if (verdict.isMayor) return 'allowMayor';
-  // A budget that may be higher, or a lower-bound spend still under it: the
-  // brake cannot tell, so it allows (UNKNOWN ALLOWS).
-  if (verdict.budgetAtLeast.length > 0) return 'allowUnknown';
-  if (verdict.spentUsd < verdict.budgetUsd) {
-    return verdict.spentAtLeast.length > 0 ? 'allowUnknown' : 'allowUnder';
+  const lifetime = standing(verdict);
+  const weekly = verdict.weekly == null ? 'under' : standing(verdict.weekly);
+  if (lifetime !== 'over' && weekly !== 'over') {
+    return lifetime === 'unknown' || weekly === 'unknown'
+      ? 'allowUnknown'
+      : 'allowUnder';
   }
   if (verdict.attendance === 'attended') return 'allowAttended';
   if (verdict.attendance === 'unknown') return 'allowUnknown';
+  const toldLongEnough = (at: number | null | undefined): boolean =>
+    at != null && input.nowMs - at >= TOLD_BEFORE_PAUSE_MINUTES * 60_000;
   if (
-    input.toldAtMs == null ||
-    input.nowMs - input.toldAtMs < TOLD_BEFORE_PAUSE_MINUTES * 60_000
+    !(lifetime === 'over' && toldLongEnough(input.toldAtMs)) &&
+    !(weekly === 'over' && toldLongEnough(input.weeklyToldAtMs))
   ) {
     return 'allowNotTold';
   }
   if (budgetBrakeAllows(input.call)) return 'allowListed';
   return 'deny';
+}
+
+/** Whether the verdict's weekly budget is at or over 100 % (home-base-5igc3.41). */
+function weeklyOver(verdict: BudgetVerdict): boolean {
+  return (
+    verdict.kind === 'measured' &&
+    verdict.weekly != null &&
+    verdict.weekly.spentUsd >= verdict.weekly.budgetUsd
+  );
 }
 
 function money(usd: number): string {
@@ -270,6 +326,8 @@ export function budgetDenialMessage(input: {
   spentAtLeast: boolean;
   spentUsd: number;
   title: string | null;
+  /** The figures are the weekly budget's (home-base-5igc3.41). */
+  weekly?: boolean;
 }): string {
   const chain =
     input.title == null
@@ -278,7 +336,7 @@ export function budgetDenialMessage(input: {
   return [
     'thread budget: this session is PAUSED by its usage budget. This is a stop, not a heads-up.',
     '',
-    `Its session chain ${chain} has spent ${input.spentAtLeast ? 'at least ' : ''}${money(input.spentUsd)} of its ${money(input.budgetUsd)} budget, and Justin has not typed in the chain for ${input.graceMinutes} minutes.`,
+    `Its session chain ${chain} has spent ${input.spentAtLeast ? 'at least ' : ''}${money(input.spentUsd)}${input.weekly === true ? ' this usage week' : ''} of its ${money(input.budgetUsd)} ${input.weekly === true ? 'weekly budget' : 'budget'}, and Justin has not typed in the chain for ${input.graceMinutes} minutes.`,
     '',
     "Step 1: if you have not already asked since the heads-up, run `bun run justin-sdk thread budget ask --usd <N> --why '<what you will build, why it is worth it, how you estimated>'`.",
     'Step 2: send the push text it prints with your PushNotification tool.',
@@ -302,6 +360,8 @@ export interface BudgetBrakeState {
   /** grants.jsonl's size at the recompute; a grant appended since recomputes. Null: unreadable. */
   grantsSize: number | null;
   mayorDefaultUsd: number;
+  /** home-base-5igc3.41: absent in a state written before the weekly budget. */
+  mayorWeeklyUsd?: null | number;
   mode: BudgetMode;
   /**
    * The session is paused (home-base-5pvrz.5): the brake's latest decision
@@ -315,6 +375,9 @@ export interface BudgetBrakeState {
   transcriptSize: number | null;
   verdict: BudgetVerdict;
   version: 1;
+  /** weekly-grants.jsonl's size at the recompute, as grantsSize (home-base-5igc3.41). */
+  weeklyGrantsSize?: null | number;
+  weeklyUsd?: null | number;
 }
 
 function readBudgetBrakeState(
@@ -357,13 +420,17 @@ function sizeOf(path: string | null): number | null {
   }
 }
 
-/** grants.jsonl's size; 0 when it does not exist yet, null when it cannot be read. */
-function grantsSizeOf(env: EnvLike): number | null {
+/** A ledger's size; 0 when it does not exist yet, null when it cannot be read. */
+function ledgerSizeOf(path: string): number | null {
   try {
-    return statSync(grantsLedgerPath(env)).size;
+    return statSync(path).size;
   } catch (error) {
     return (error as {code?: string}).code === 'ENOENT' ? 0 : null;
   }
+}
+
+function grantsSizeOf(env: EnvLike): number | null {
+  return ledgerSizeOf(grantsLedgerPath(env));
 }
 
 // ---------------------------------------------------------------------------
@@ -415,10 +482,14 @@ export interface BudgetHookKnobs {
   attendedGraceMinutes: number;
   defaultUsd: number;
   mayorDefaultUsd: number;
+  /** home-base-5igc3.41; absent or null: no weekly budget. */
+  mayorWeeklyUsd?: null | number;
   mode: BudgetMode;
   /** componentConfig.thread.quota.recheckSeconds: how long a decision is cached. */
   recheckSeconds: number;
   warnPercent: number;
+  /** home-base-5igc3.41; absent or null: no weekly budget. */
+  weeklyUsd?: null | number;
 }
 
 export interface BudgetHookDeps {
@@ -444,9 +515,31 @@ async function realKnobs(
     attendedGraceMinutes: config.quota.attendedGraceMinutes.value,
     defaultUsd: config.budget.defaultUsd,
     mayorDefaultUsd: config.budget.mayorDefaultUsd,
+    mayorWeeklyUsd: config.budget.mayorWeeklyUsd,
     mode: config.budget.mode,
     recheckSeconds: config.quota.recheckSeconds.value,
     warnPercent: config.budget.warnPercent,
+    weeklyUsd: config.budget.weeklyUsd,
+  };
+}
+
+/**
+ * The verdict's weekly part from status's weekly row: null when no weekly
+ * budget applies to the chain or the week could not be read (UNKNOWN ALLOWS).
+ */
+function weeklyVerdictOf(
+  row: null | WeeklyRow,
+  week: null | WeekRead,
+): null | WeeklyVerdict {
+  if (row?.kind !== 'measured' || row.budget == null || week?.kind !== 'ok') {
+    return null;
+  }
+  return {
+    budgetAtLeast: row.budget.atLeast,
+    budgetUsd: row.budget.usd,
+    spentAtLeast: row.spentAtLeast,
+    spentUsd: row.spentUsd,
+    weekStart: new Date(week.startMs).toISOString(),
   };
 }
 
@@ -461,13 +554,22 @@ async function realMeasure(input: {
   const {measureChainSpend, realBudgetChainReaders, sessionBeadOf} =
     await import('./budget-chain');
   const {costCacheDir} = await import('./budget-cost-cache');
-  const {budgetOfChain, readGrantsLedger} = await import('./budget-ledger');
-  const {chainTypedReading} = await import('./budget-command');
+  const {budgetOfChain, readGrantsLedger, readWeeklyGrantsLedger} =
+    await import('./budget-ledger');
+  const {chainTypedReading, weeklyRowOf} = await import('./budget-command');
   const {attendanceOf} = await import('./quota-group');
   const readers = realBudgetChainReaders(env, costCacheDir(env));
   const own = sessionBeadOf(input.sessionId, readers);
   if (own.kind === 'none') return {kind: 'unknown', reason: own.reason};
-  const chain = measureChainSpend(own.beadId, readers);
+  // The week is read only when a weekly budget is set (home-base-5igc3.41):
+  // with none, nothing here changes.
+  const weeklySet = knobs.weeklyUsd != null || knobs.mayorWeeklyUsd != null;
+  const week = weeklySet
+    ? (await import('./chain-cost')).readCurrentWeek(env, nowMs)
+    : null;
+  const chain = measureChainSpend(own.beadId, readers, {
+    weekStartMs: week?.kind === 'ok' ? week.startMs : null,
+  });
   if (chain.kind === 'unknown') {
     return {
       kind: 'unknown',
@@ -501,6 +603,20 @@ async function realMeasure(input: {
     spentAtLeast: chain.incomplete,
     spentUsd: chain.usd,
     title: chain.title,
+    weekly: weeklyVerdictOf(
+      week == null
+        ? null
+        : weeklyRowOf({
+            chain,
+            config: {
+              mayorWeeklyUsd: knobs.mayorWeeklyUsd ?? null,
+              weeklyUsd: knobs.weeklyUsd ?? null,
+            },
+            grants: readWeeklyGrantsLedger(env),
+            week,
+          }),
+      week,
+    ),
   };
 }
 
@@ -554,20 +670,30 @@ function stillFresh(input: {
   knobs: BudgetHookKnobs;
   nowMs: number;
   state: BudgetBrakeState | null;
+  weeklyGrantsSize: number | null;
 }): BudgetBrakeState | null {
   const {knobs, nowMs, state} = input;
   if (state == null) return null;
   if (
     state.mode !== knobs.mode ||
     state.defaultUsd !== knobs.defaultUsd ||
-    state.mayorDefaultUsd !== knobs.mayorDefaultUsd
+    state.mayorDefaultUsd !== knobs.mayorDefaultUsd ||
+    (state.weeklyUsd ?? null) !== (knobs.weeklyUsd ?? null) ||
+    (state.mayorWeeklyUsd ?? null) !== (knobs.mayorWeeklyUsd ?? null)
   ) {
     return null;
   }
   const age = nowMs - state.computedAtMs;
   if (age < 0 || age >= knobs.recheckSeconds * 1000) return null;
-  // A grant line appended since the decision (B7): recompute.
+  // A grant line appended since the decision (B7): recompute. A weekly grant
+  // too (home-base-5igc3.41).
   if (input.grantsSize == null || input.grantsSize !== state.grantsSize) {
+    return null;
+  }
+  if (
+    input.weeklyGrantsSize == null ||
+    input.weeklyGrantsSize !== (state.weeklyGrantsSize ?? null)
+  ) {
     return null;
   }
   // Justin typing in this session resets a decision that could pause it.
@@ -575,7 +701,7 @@ function stillFresh(input: {
   if (
     verdict.kind === 'measured' &&
     verdict.attendance !== 'attended' &&
-    verdict.spentUsd >= verdict.budgetUsd &&
+    (verdict.spentUsd >= verdict.budgetUsd || weeklyOver(verdict)) &&
     state.transcriptPath != null
   ) {
     const since = typedLineSince(
@@ -602,6 +728,7 @@ function verdictSummary(verdict: BudgetVerdict): Record<string, unknown> {
     spentAtLeast: verdict.spentAtLeast.length > 0,
     spentUsd: verdict.spentUsd,
     verdictKind: 'measured',
+    weekly: verdict.weekly ?? null,
   };
 }
 
@@ -617,8 +744,15 @@ async function stateFor(input: {
 }): Promise<{recomputed: boolean; state: BudgetBrakeState}> {
   const {deps, env, knobs, nowMs, payload, problems, sessionId} = input;
   const grantsSize = grantsSizeOf(env);
+  const weeklyGrantsSize = ledgerSizeOf(weeklyGrantsLedgerPath(env));
   const prior = readBudgetBrakeState(sessionId, env);
-  const fresh = stillFresh({grantsSize, knobs, nowMs, state: prior});
+  const fresh = stillFresh({
+    grantsSize,
+    knobs,
+    nowMs,
+    state: prior,
+    weeklyGrantsSize,
+  });
   if (fresh != null) return {recomputed: false, state: fresh};
   let verdict: BudgetVerdict;
   try {
@@ -634,6 +768,7 @@ async function stateFor(input: {
     defaultUsd: knobs.defaultUsd,
     grantsSize,
     mayorDefaultUsd: knobs.mayorDefaultUsd,
+    mayorWeeklyUsd: knobs.mayorWeeklyUsd ?? null,
     mode: knobs.mode,
     // Paused until a decision says otherwise; a PostToolBatch recompute
     // decides nothing, so it keeps what the last PreToolUse decided.
@@ -643,6 +778,8 @@ async function stateFor(input: {
     transcriptSize: sizeOf(payload.transcriptPath),
     verdict,
     version: 1,
+    weeklyGrantsSize,
+    weeklyUsd: knobs.weeklyUsd ?? null,
   };
   try {
     writeBudgetBrakeState(state, env);
@@ -667,38 +804,49 @@ async function stateFor(input: {
   return {recomputed: true, state};
 }
 
-/** PostToolBatch: send the heads-up that is due, once (B4). */
-function headsUp(input: {
+/** One budget a heads-up can be about: the lifetime one or this week's. */
+interface HeadsUpBudget {
+  budgetUsd: number;
+  scope: NoticeScope;
+  spentAtLeast: boolean;
+  spentUsd: number;
+  /** The usage week's start (ISO) for the weekly budget; null for lifetime. */
+  weekStart: null | string;
+}
+
+/** One budget's heads-up, recorded before it is sent; null when none is due. */
+function headsUpOne(input: {
+  budget: HeadsUpBudget;
   deps: BudgetHookDeps;
   env: EnvLike;
   knobs: BudgetHookKnobs;
   nowMs: number;
   problems: string[];
   sessionId: string;
-  verdict: BudgetVerdict;
-}): {notice: 'full' | 'warn' | null; stdout: string} {
-  const {deps, env, knobs, nowMs, problems, sessionId, verdict} = input;
-  const none = {notice: null, stdout: ''};
-  // A budget that may be higher has no level to be told about.
-  if (verdict.kind !== 'measured' || verdict.budgetAtLeast.length > 0) {
-    return none;
-  }
-  const percent = percentOf(verdict.spentUsd, verdict.budgetUsd);
+  verdict: Extract<BudgetVerdict, {kind: 'measured'}>;
+}): null | {text: string; threshold: 'full' | 'warn'} {
+  const {budget, deps, env, knobs, nowMs, problems, sessionId, verdict} = input;
+  const none = null;
+  const percent = percentOf(budget.spentUsd, budget.budgetUsd);
   if (percent < knobs.warnPercent) return none;
   // Read, decide and record under the ledgers' lock, so two batches at once
   // never send the same notice twice. Recorded BEFORE it is sent: a notice
   // that cannot be recorded is not sent, or it would repeat on every batch.
   const outcome = withLedgerLock(env, () => {
-    const read = readNoticeRecord(verdict.chainRoot, env);
+    const read = readNoticeRecord(verdict.chainRoot, env, budget.scope);
     if (read.kind === 'failed') return {error: read.reason};
     const record: NoticeRecord =
       read.kind === 'read'
         ? read.record
         : {chainRoot: verdict.chainRoot, sent: [], version: 1};
     const due = dueNotice({
-      budgetUsd: verdict.budgetUsd,
+      budgetUsd: budget.budgetUsd,
       percent,
-      record,
+      // A weekly notice counts only in its own week (home-base-5igc3.41).
+      record:
+        budget.weekStart == null
+          ? record
+          : noticesOfWeek(record, budget.weekStart),
       warnPercent: knobs.warnPercent,
     });
     if (due == null) return {due: null};
@@ -709,16 +857,17 @@ function headsUp(input: {
         ...record.sent,
         ...due.marks.map((threshold) => ({
           at,
-          budgetUsd: verdict.budgetUsd,
+          budgetUsd: budget.budgetUsd,
           percent: threshold === 'full' ? 100 : knobs.warnPercent,
           sessionId,
-          spentUsd: verdict.spentUsd,
+          spentUsd: budget.spentUsd,
           threshold,
+          ...(budget.weekStart == null ? {} : {weekStart: budget.weekStart}),
         })),
       ],
     };
     try {
-      writeNoticeRecord(next, env);
+      writeNoticeRecord(next, env, budget.scope);
     } catch (error) {
       return {error: `the notice record was NOT written: ${errorText(error)}`};
     }
@@ -738,12 +887,13 @@ function headsUp(input: {
     outcome.kind === 'ran' && 'due' in outcome.value ? outcome.value.due : null;
   if (due == null) return none;
   const text = noticeText({
-    budgetUsd: verdict.budgetUsd,
+    budgetUsd: budget.budgetUsd,
     graceMinutes: knobs.attendedGraceMinutes,
     isMayor: verdict.isMayor,
     percent,
-    spentAtLeast: verdict.spentAtLeast.length > 0,
-    spentUsd: verdict.spentUsd,
+    scope: budget.scope,
+    spentAtLeast: budget.spentAtLeast,
+    spentUsd: budget.spentUsd,
     threshold: due.threshold,
   });
   const logged = deps.log(
@@ -753,16 +903,70 @@ function headsUp(input: {
       kind: 'notice',
       marks: due.marks,
       percent,
+      scope: budget.scope,
       sessionId,
       threshold: due.threshold,
+      ...(budget.weekStart == null ? {} : {weekStart: budget.weekStart}),
     },
     env,
   );
   if (logged != null)
     problems.push(`the budget log was NOT written: ${logged}`);
+  return {text, threshold: due.threshold};
+}
+
+/**
+ * PostToolBatch: send the heads-ups that are due, once (B4), for whichever
+ * budget is crossed: the lifetime one, once per level, and the weekly one
+ * (home-base-5igc3.41), once per level and week. Both due at once go in one
+ * output.
+ */
+function headsUp(input: {
+  deps: BudgetHookDeps;
+  env: EnvLike;
+  knobs: BudgetHookKnobs;
+  nowMs: number;
+  problems: string[];
+  sessionId: string;
+  verdict: BudgetVerdict;
+}): {notice: 'full' | 'warn' | null; stdout: string} {
+  const {verdict} = input;
+  if (verdict.kind !== 'measured') return {notice: null, stdout: ''};
+  // A budget that may be higher has no level to be told about.
+  const budgets: HeadsUpBudget[] = [];
+  if (verdict.budgetAtLeast.length === 0) {
+    budgets.push({
+      budgetUsd: verdict.budgetUsd,
+      scope: 'lifetime',
+      spentAtLeast: verdict.spentAtLeast.length > 0,
+      spentUsd: verdict.spentUsd,
+      weekStart: null,
+    });
+  }
+  if (verdict.weekly?.budgetAtLeast.length === 0) {
+    budgets.push({
+      budgetUsd: verdict.weekly.budgetUsd,
+      scope: 'weekly',
+      spentAtLeast: verdict.weekly.spentAtLeast.length > 0,
+      spentUsd: verdict.weekly.spentUsd,
+      weekStart: verdict.weekly.weekStart,
+    });
+  }
+  const texts: string[] = [];
+  let notice: 'full' | 'warn' | null = null;
+  for (const budget of budgets) {
+    const sent = headsUpOne({...input, budget, verdict});
+    if (sent == null) continue;
+    texts.push(sent.text);
+    if (notice !== 'full') notice = sent.threshold;
+  }
+  if (texts.length === 0) return {notice: null, stdout: ''};
   return {
-    notice: due.threshold,
-    stdout: renderHookOutput({event: 'PostToolBatch', forClaude: text}),
+    notice,
+    stdout: renderHookOutput({
+      event: 'PostToolBatch',
+      forClaude: texts.join('\n\n'),
+    }),
   };
 }
 
@@ -772,6 +976,21 @@ function toldAtMs(verdict: BudgetVerdict, env: EnvLike): number | null {
   const read = readNoticeRecord(verdict.chainRoot, env);
   if (read.kind !== 'read') return null;
   const sent = sentNotice(read.record, 'full', verdict.budgetUsd);
+  if (sent == null) return null;
+  const at = Date.parse(sent.at);
+  return Number.isNaN(at) ? null : at;
+}
+
+/** The same for the weekly budget, this week (home-base-5igc3.41). */
+function weeklyToldAtMs(verdict: BudgetVerdict, env: EnvLike): number | null {
+  if (verdict.kind !== 'measured' || verdict.weekly == null) return null;
+  const read = readNoticeRecord(verdict.chainRoot, env, 'weekly');
+  if (read.kind !== 'read') return null;
+  const sent = sentNotice(
+    noticesOfWeek(read.record, verdict.weekly.weekStart),
+    'full',
+    verdict.weekly.budgetUsd,
+  );
   if (sent == null) return null;
   const at = Date.parse(sent.at);
   return Number.isNaN(at) ? null : at;
@@ -848,6 +1067,10 @@ async function budgetHookUnsafe(
         ? toldAtMs(verdict, env)
         : null,
     verdict,
+    weeklyToldAtMs:
+      verdict.kind === 'measured' && !verdict.isMayor && weeklyOver(verdict)
+        ? weeklyToldAtMs(verdict, env)
+        : null,
   });
   // home-base-5pvrz.5: record whether the session is paused, for the Stop
   // hook. A deny pauses; an allow-listed call leaves it as it was; any other
@@ -880,18 +1103,32 @@ async function budgetHookUnsafe(
     if (logged != null) {
       problems.push(`the budget log was NOT written: ${logged}`);
     }
+    // The message names the budget that paused it: the lifetime one when it
+    // is over, else the weekly one (home-base-5igc3.41).
+    const byWeek =
+      verdict.spentUsd < verdict.budgetUsd && verdict.weekly != null;
     return {
       action,
       exitCode: 2,
       notice: null,
       recomputed,
       stderr: `${budgetDenialMessage({
-        budgetUsd: verdict.budgetUsd,
+        budgetUsd:
+          byWeek && verdict.weekly != null
+            ? verdict.weekly.budgetUsd
+            : verdict.budgetUsd,
         chainRoot: verdict.chainRoot,
         graceMinutes: knobs.attendedGraceMinutes,
-        spentAtLeast: verdict.spentAtLeast.length > 0,
-        spentUsd: verdict.spentUsd,
+        spentAtLeast:
+          byWeek && verdict.weekly != null
+            ? verdict.weekly.spentAtLeast.length > 0
+            : verdict.spentAtLeast.length > 0,
+        spentUsd:
+          byWeek && verdict.weekly != null
+            ? verdict.weekly.spentUsd
+            : verdict.spentUsd,
         title: verdict.title,
+        weekly: byWeek,
       })}\n${notes()}`,
       stdout: '',
     };

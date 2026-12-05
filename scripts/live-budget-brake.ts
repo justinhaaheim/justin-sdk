@@ -202,10 +202,14 @@ const config = {
   estimatesSource: 'default' as const,
   mayorDefaultUsd: defaultUsd,
   mayorDefaultUsdSource: 'default' as const,
+  mayorWeeklyUsd: null,
+  mayorWeeklyUsdSource: 'default' as const,
   mode: 'enforce' as const,
   modeSource: 'default' as const,
   warnPercent: 75,
   warnPercentSource: 'default' as const,
+  weeklyUsd: null,
+  weeklyUsdSource: 'default' as const,
 };
 const askContext: BudgetContext = {
   config,
@@ -213,7 +217,9 @@ const askContext: BudgetContext = {
   env: {...env, CLAUDE_CODE_SESSION_ID: sessionId},
   graceMinutes: 30,
   nowMs: start + 19.5 * 60_000,
+  readWeek: () => ({kind: 'failed', reason: 'not read in the live test'}),
   readers,
+  terminal: false,
 };
 const asked = runBudgetAsk(askContext, {
   usd: String(Math.round(spent * 0.75)),

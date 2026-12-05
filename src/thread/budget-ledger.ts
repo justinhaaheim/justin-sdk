@@ -50,6 +50,15 @@ export function grantsLedgerPath(env: EnvLike = process.env): string {
   return join(budgetDir(env), 'grants.jsonl');
 }
 
+/**
+ * Grants made with --weekly (home-base-5igc3.41): the same line shape as
+ * grants.jsonl, in a file of their own, so an older SDK still pinned in
+ * another repo never reads a weekly grant as a lifetime one.
+ */
+export function weeklyGrantsLedgerPath(env: EnvLike = process.env): string {
+  return join(budgetDir(env), 'weekly-grants.jsonl');
+}
+
 function lockPath(env: EnvLike): string {
   return join(budgetDir(env), 'ledger.lock');
 }
@@ -339,6 +348,12 @@ export function readGrantsLedger(
   return readJsonl(grantsLedgerPath(env), parseGrantLine);
 }
 
+export function readWeeklyGrantsLedger(
+  env: EnvLike = process.env,
+): JsonlRead<GrantLine> {
+  return readJsonl(weeklyGrantsLedgerPath(env), parseGrantLine);
+}
+
 /** One ask and what became of it. */
 export interface AskState {
   ask: AskLine;
@@ -442,6 +457,43 @@ export function budgetOfChain(input: {
   }
   const grantsUsd = grants.reduce((sum, grant) => sum + grant.usd, 0);
   return {atLeast, defaultUsd, grants, grantsUsd, usd: defaultUsd + grantsUsd};
+}
+
+/**
+ * A chain's WEEKLY budget (home-base-5igc3.41): weeklyUsd (or mayorWeeklyUsd)
+ * plus every weekly grant for the chain root made inside this week, at or
+ * after its start and before its reset. A weekly grant applies to the week it
+ * was made in only. Null when the knob sets no weekly budget for the chain.
+ */
+export function weeklyBudgetOfChain(input: {
+  chainRoot: string;
+  grants: JsonlRead<GrantLine>;
+  isMayor: boolean;
+  mayorWeeklyUsd: null | number;
+  week: {resetMs: number; startMs: number};
+  weeklyUsd: null | number;
+}): ChainBudget | null {
+  const weeklyUsd = input.isMayor ? input.mayorWeeklyUsd : input.weeklyUsd;
+  if (weeklyUsd == null) return null;
+  const all = budgetOfChain({
+    chainRoot: input.chainRoot,
+    defaultUsd: weeklyUsd,
+    grants: input.grants,
+    isMayor: false,
+    mayorDefaultUsd: weeklyUsd,
+  });
+  const grants = all.grants.filter((grant) => {
+    const at = Date.parse(grant.at);
+    return at >= input.week.startMs && at < input.week.resetMs;
+  });
+  const grantsUsd = grants.reduce((sum, grant) => sum + grant.usd, 0);
+  return {
+    atLeast: all.atLeast,
+    defaultUsd: weeklyUsd,
+    grants,
+    grantsUsd,
+    usd: weeklyUsd + grantsUsd,
+  };
 }
 
 // ---------------------------------------------------------------------------

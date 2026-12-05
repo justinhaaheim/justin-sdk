@@ -395,11 +395,19 @@ const componentConfigSchema = z
               .describe(
                 'CHAIN BUDGET of a mayor chain (a member labelled session-role:mayor), home-base-5pvrz.3, epic B3. DEFAULT 200, the same as defaultUsd: Justin, 2026-12-05, "a budget for the mayor sessions just like all the other ones, but for the mayor it’s non-blocking".',
               ),
+            mayorWeeklyUsd: z
+              .number()
+              .positive()
+              .nullable()
+              .optional()
+              .describe(
+                'WEEKLY CHAIN BUDGET of a mayor chain (home-base-5igc3.41). DEFAULT null: none. As weeklyUsd, for a chain with a member labelled session-role:mayor; the mayor is never paused.',
+              ),
             mode: z
               .enum(['off', 'notify', 'enforce'])
               .optional()
               .describe(
-                'CHAIN BUDGET mode (home-base-5pvrz.3 and .4, epic B4, B7, B10). DEFAULT "enforce" since 2026-12-05, after a live test showed a real chain told, paused and unpaused by a grant. "enforce": the heads-ups at warnPercent and 100 % (one per threshold per budget level), and the brake (`thread budget hook` on PreToolUse) on a chain that is not a mayor chain, is at or over its budget, has had no line typed by Justin for quota.attendedGraceMinutes, and got its 100 % heads-up at least 15 minutes ago: every tool call but thread budget|status|ask, PushNotification, ToolSearch, SubagentHandback and cd is denied until a grant or Justin typing. Anything the brake cannot measure allows. "notify": the heads-ups and `thread budget ask`, nothing refused. "off": no hook runs past one config read, `thread budget ask` exits 3 and writes nothing; `thread budget status`, approve, deny and grant still work.',
+                'CHAIN BUDGET mode (home-base-5pvrz.3 and .4, epic B4, B7, B10). DEFAULT "notify" (home-base-5igc3.41, 2026-12-05: Justin, after the brake paused three of his sessions, "Let’s DISABLE any blocking of sessions right now due to the budget"). "enforce" is opt-in: the heads-ups at warnPercent and 100 % (one per threshold per budget level), and the brake (`thread budget hook` on PreToolUse) on a chain that is not a mayor chain, is at or over its budget, has had no line typed by Justin for quota.attendedGraceMinutes, and got its 100 % heads-up at least 15 minutes ago: every tool call but thread budget|status|ask, PushNotification, ToolSearch, SubagentHandback and cd is denied until a grant or Justin typing. Anything the brake cannot measure allows. "notify": the heads-ups and `thread budget ask`, nothing refused. "off": no hook runs past one config read, `thread budget ask` exits 3 and writes nothing; `thread budget status`, approve, deny and grant still work.',
               ),
             warnPercent: z
               .number()
@@ -408,6 +416,14 @@ const componentConfigSchema = z
               .optional()
               .describe(
                 'CHAIN BUDGET first heads-up, in percent of the chain’s budget (home-base-5pvrz.3, epic B4). DEFAULT 75. Read by the heads-up notices (dispatch 4, home-base-5pvrz.4); `thread budget status` marks a chain at or past it.',
+              ),
+            weeklyUsd: z
+              .number()
+              .positive()
+              .nullable()
+              .optional()
+              .describe(
+                'WEEKLY CHAIN BUDGET (home-base-5igc3.41, 2026-12-05). DEFAULT null: no weekly budget. The dollars at list price, subagents included, that a session chain may spend inside the current usage week (requests dated at or after the week’s start, which is the reset that live.json or samples.jsonl names minus 7 days, the week `thread status` uses for "Cost this week"), beside its lifetime budget (defaultUsd). Its weekly budget is this plus every grant made with --weekly during this week, in <threads state dir>/budget/weekly-grants.jsonl. The heads-ups fire for it at warnPercent and 100 %, once per level per week; in mode enforce its 100 % pauses like the lifetime budget’s. A project’s null turns off a user file’s value.',
               ),
           })
           .optional()

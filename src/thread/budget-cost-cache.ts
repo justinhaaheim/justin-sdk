@@ -32,6 +32,15 @@
  * Each state also keeps its dollars BY MODEL (home-base-5pvrz.6), so the week
  * share can convert them per model family; they add up to the dollars.
  *
+ * And its dollars BY MINUTE (home-base-5igc3.41, the weekly budget): each
+ * finalized request's dollars land in the minute it is dated in, so the spend
+ * since any instant (the usage week's start) is a sum over the state, never a
+ * re-read. A minute is exact for every week start the usage readings give
+ * (live.json resets on the hour, samples.jsonl on the minute); a start inside a
+ * minute counts that whole minute, the cautious side. Undated requests are
+ * counted apart (`finalizedUndated`), and the caller makes the week's figure
+ * "at least" for them (critical rule 7).
+ *
  * The cache is `<threads state dir>/budget/cost-cache/<session id>.v2.json`, one
  * file per session holding the state of its main and subagent transcripts,
  * written atomically (temp file and rename). A cache that cannot be read or
@@ -84,9 +93,16 @@ export interface FileCostState {
   /** The offset just past the last complete line read. */
   bytesRead: number;
   finalizedRequests: number;
+  /** Finalized requests with no date: never counted in a week. */
+  finalizedUndated: number;
   finalizedUnpricedParts: number;
   /** Dollars of every request before `last`, priced parts only. */
   finalizedUsd: number;
+  /**
+   * Dated finalized dollars by minute: key `Math.floor(atMs / 60000)`
+   * (home-base-5igc3.41). Undated ones are in `finalizedUsd` only.
+   */
+  finalizedUsdByMinute: Record<string, number>;
   /** `finalizedUsd` by canonical model id; its values add up to it. */
   finalizedUsdByModel: Record<string, number>;
   /** sha1 of the file's first `head.bytes` bytes. */
@@ -134,6 +150,39 @@ export function totalsOf(state: FileCostState): FileCostTotals {
   };
 }
 
+const MINUTE_MS = 60_000;
+
+function minuteOf(atMs: number): number {
+  return Math.floor(atMs / MINUTE_MS);
+}
+
+/** A minute counts from `startMs` when any of it is at or after the start. */
+function minuteCounts(minute: number, startMs: number): boolean {
+  return (minute + 1) * MINUTE_MS > startMs;
+}
+
+/**
+ * The state's priced dollars dated at or after `startMs` (home-base-5igc3.41,
+ * the weekly budget), from the minute tally and the last request, and how
+ * many requests have no date and so could not be placed.
+ */
+export function usdSinceOf(
+  state: FileCostState,
+  startMs: number,
+): {undated: number; usd: number} {
+  let usd = 0;
+  for (const [minute, dollars] of Object.entries(state.finalizedUsdByMinute)) {
+    if (minuteCounts(Number(minute), startMs)) usd += dollars;
+  }
+  let undated = state.finalizedUndated;
+  const {last} = state;
+  if (last != null) {
+    if (last.atMs == null) undated += 1;
+    else if (minuteCounts(minuteOf(last.atMs), startMs)) usd += last.pricedUsd;
+  }
+  return {undated, usd};
+}
+
 function sha1(bytes: Buffer): string {
   return createHash('sha1').update(bytes).digest('hex');
 }
@@ -142,8 +191,10 @@ export function emptyFileState(path: string): FileCostState {
   return {
     bytesRead: 0,
     finalizedRequests: 0,
+    finalizedUndated: 0,
     finalizedUnpricedParts: 0,
     finalizedUsd: 0,
+    finalizedUsdByMinute: {},
     finalizedUsdByModel: {},
     head: {bytes: 0, sha1: sha1(Buffer.alloc(0))},
     last: null,
@@ -232,6 +283,12 @@ function foldLine(state: FileCostState, line: Buffer): void {
   if (last != null) {
     state.finalizedUsd += last.pricedUsd;
     addUsdByModel(state.finalizedUsdByModel, last.usdByModel);
+    if (last.atMs == null) state.finalizedUndated += 1;
+    else {
+      const minute = String(minuteOf(last.atMs));
+      state.finalizedUsdByMinute[minute] =
+        (state.finalizedUsdByMinute[minute] ?? 0) + last.pricedUsd;
+    }
     state.finalizedRequests += 1;
     state.finalizedUnpricedParts += last.unpricedParts;
   }
@@ -325,8 +382,10 @@ export function priceFileIncremental(
  * SDK, still pinned in another repo, keeps reading and writing
  * `<session id>.json` in the same folder, and a shared name would make the two
  * versions throw each other's caches away and re-read whole on every turn.
+ * Version 3 (home-base-5igc3.41) adds each file's dollars by minute and its
+ * undated requests, for the weekly budget.
  */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 
 export interface SessionCostCache {
   files: Record<string, FileCostState>;
@@ -368,6 +427,8 @@ function isFileState(value: unknown): value is FileCostState {
     typeof state.bytesRead === 'number' &&
     typeof state.finalizedUsd === 'number' &&
     isUsdByModel(state.finalizedUsdByModel) &&
+    isUsdByModel(state.finalizedUsdByMinute) &&
+    typeof state.finalizedUndated === 'number' &&
     (last === null || (last != null && isUsdByModel(last.usdByModel))) &&
     typeof state.finalizedRequests === 'number' &&
     typeof state.finalizedUnpricedParts === 'number' &&
