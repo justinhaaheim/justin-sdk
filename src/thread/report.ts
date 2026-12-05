@@ -66,7 +66,7 @@ import {
   predecessorSessionId,
   resolvePredecessor,
 } from './predecessor';
-import {ownerOf, sessionPrivacy} from './privacy';
+import {ownerOf, ownerOfMetadata, sessionPrivacy} from './privacy';
 import {
   type CarriedAsk,
   numberingFieldsOf,
@@ -566,6 +566,21 @@ export async function writeReportToBd(
         continuesFrom,
         detail: `that bead is a ${continuedThread.issue_type}, not a thread — continuesFrom takes the THREAD bead id (see ${SDK_RUN} thread board)`,
         status: 'refusedContinuation',
+      };
+    }
+    // home-base-eckbt D4: the predecessor's open asks are carried into this
+    // session's record, so its words would be written there. A private
+    // predecessor (or one whose privacy cannot be told) makes this report
+    // private too (D1), before anything of it is read or written.
+    const source = sessionPrivacy(
+      ownerOfMetadata(continuedThread.metadata),
+      ctx.env,
+    );
+    if (source.kind === 'private') {
+      return {
+        reason: `it continues ${continuesFrom}, the thread of a private session, whose words it would carry (${source.reason})`,
+        rendered: renderWithoutBead(),
+        status: 'private',
       };
     }
     const asks = await listOpenAsks(ctx, continuesFrom);

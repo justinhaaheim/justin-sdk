@@ -39,6 +39,8 @@ export function hookKnobOn(
   env: Env = process.env,
 ): boolean {
   switch (knob) {
+    case 'thread.budget.mode':
+      return resolveThreadConfig({cwd: projectRoot, env}).budget.mode !== 'off';
     case 'thread.draftsScanHook':
       return resolveThreadConfig({cwd: projectRoot, env}).draftsScanHook;
     case 'thread.fullReportCommand':

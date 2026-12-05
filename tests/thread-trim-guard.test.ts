@@ -381,6 +381,7 @@ describe('decideTrimGuard', () => {
   }[] = [
     {name: 'a subagent', patch: {agentId: 'agent-7f3a'}, why: 'subagent'},
     {name: 'quota braked', patch: {braked: true}, why: 'quotaBraked'},
+    {name: 'budget paused', patch: {budgetPaused: true}, why: 'budgetPaused'},
     {
       name: 'stop_hook_active',
       patch: {stopHookActive: true},

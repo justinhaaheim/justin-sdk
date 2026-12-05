@@ -198,6 +198,7 @@ import {
   whatToMark,
   withNewestSuccessor,
 } from './session-status';
+import {readSessionModelAt, type SessionModelRead} from './transcript-model';
 import {normalizeText, saveStatusBlock} from './trim-guard';
 
 /** `thread show` cuts each of Justin's messages here unless `--full`. */
@@ -2016,6 +2017,8 @@ export async function threadStatusCore(
   if (inModMode && own && modReport == null) {
     const pendingError = writeModPending({
       at: now,
+      // home-base-eoesm.8: the runner runs mod-report from here.
+      cwd,
       env,
       sessionId: load.model.sessionId,
     });
@@ -2190,6 +2193,30 @@ export function realHandoffSectionReaders(input: {cwd: string; env: EnvLike}): {
   };
 }
 
+/**
+ * home-base-en116 D6: the "Model" section's line. The model and effort of
+ * the session's newest reply, or that it is not known and why (never a
+ * guessed name).
+ */
+export function sessionModelLine(read: SessionModelRead): string {
+  if (read.kind === 'unknown') return `⚠️ Not known: ${read.reason}.`;
+  const effort =
+    read.effort == null
+      ? 'effort not recorded in its transcript'
+      : `effort ${read.effort}`;
+  return `${read.model}, ${effort} (its newest reply${read.at == null ? '' : `, ${read.at}`})`;
+}
+
+/** home-base-en116 D6: the session's model, from its transcript path. */
+export function sessionModelOfLoad(
+  load: Extract<ReportLoad, {kind: 'loaded'}>,
+): SessionModelRead {
+  const path = load.model.transcript.path;
+  return path == null
+    ? {kind: 'unknown', reason: 'its transcript was not found'}
+    : readSessionModelAt(path);
+}
+
 export function renderSessionShow(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
@@ -2212,6 +2239,12 @@ export function renderSessionShow(
     messageBlock?: SnapshotBlock | null;
     /** home-base-88y8m D5: the ids that message names, resolved. */
     messageQuestions?: MessageQuestions | null;
+    /**
+     * home-base-en116 D6: the session's model and effort from its transcript
+     * (`readSessionModelAt`), shown as the "Model" section. Absent or null:
+     * no section.
+     */
+    model?: null | SessionModelRead;
     now: Date;
     /** The "Related epics" section's content (`relatedEpicsOf`). */
     related: RelatedEpics;
@@ -2224,6 +2257,8 @@ export function renderSessionShow(
   const related = renderRelatedEpics(options.related, style);
   const handoff = options.handoff ?? null;
   const message = options.message ?? null;
+  const modelLine =
+    options.model == null ? null : sessionModelLine(options.model);
   const partOne = renderPartOne(
     partOneView({
       action: load.action,
@@ -2295,6 +2330,7 @@ export function renderSessionShow(
     return spacedList([
       partOne,
       ...related,
+      ...(modelLine == null ? [] : ['**Model:**', modelLine]),
       ...(handoff == null ? [] : ['**Handoff chain:**', ...handoff]),
       '**From Claude:**',
       claude,
@@ -2318,6 +2354,12 @@ export function renderSessionShow(
   return spacedList([
     partOne,
     ...related,
+    ...(modelLine == null
+      ? []
+      : [
+          sectionHeader('Model', {color: true, emoji: '🧠'}),
+          indent(modelLine),
+        ]),
     ...(handoff == null
       ? []
       : [
@@ -2408,6 +2450,7 @@ export async function runSessionShow(
       message,
       messageBlock: stored?.block ?? null,
       messageQuestions,
+      model: sessionModelOfLoad(load),
       now,
       related: relatedEpicsOf(load),
       style,

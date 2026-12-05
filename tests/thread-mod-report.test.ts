@@ -889,7 +889,7 @@ describe('pending.json (conductor addition)', () => {
       await status(w, at(3), {changes: true});
       expect(
         JSON.parse(readFileSync(modReportPendingPath(SESSION, w.env), 'utf8')),
-      ).toEqual({at: at(3).toISOString(), sessionId: SESSION});
+      ).toEqual({at: at(3).toISOString(), cwd: w.repo, sessionId: SESSION});
       await status(w, at(4));
       expect(readModPending(SESSION, w.env)).toEqual({
         at: at(4).toISOString(),
@@ -903,7 +903,7 @@ describe('pending.json (conductor addition)', () => {
         JSON.parse(
           readFileSync(modReportPendingDonePath(SESSION, w.env), 'utf8'),
         ),
-      ).toEqual({at: at(4).toISOString(), sessionId: SESSION});
+      ).toEqual({at: at(4).toISOString(), cwd: w.repo, sessionId: SESSION});
       // A second report, a turn later, retires that turn's pending.json.
       await status(w, at(8));
       const later = await modReport(w, at(9), {
@@ -922,7 +922,12 @@ describe('pending.json (conductor addition)', () => {
       const w = await world();
       w.writeConfig({reportByMod: true});
       // No marker: not mod mode, so none.
-      writeModPending({at: at(10), env: w.env, sessionId: SESSION});
+      writeModPending({
+        at: at(10),
+        cwd: w.repo,
+        env: w.env,
+        sessionId: SESSION,
+      });
       writeFileSync(join(w.root, 'answer.md'), 'Done.\n');
       const none = await modReport(w, at(11), {
         ended: at(11).toISOString(),
@@ -934,7 +939,7 @@ describe('pending.json (conductor addition)', () => {
         JSON.parse(
           readFileSync(modReportPendingDonePath(SESSION, w.env), 'utf8'),
         ),
-      ).toEqual({at: at(10).toISOString(), sessionId: SESSION});
+      ).toEqual({at: at(10).toISOString(), cwd: w.repo, sessionId: SESSION});
     },
     SLOW,
   );
@@ -1322,14 +1327,19 @@ describe('thread mod-report (item 3)', () => {
         'workTurnCommitted',
       ]);
       // A pending.json from before the turn began: blocks as today.
-      writeModPending({at: at(-1), env: w.env, sessionId: SESSION});
+      writeModPending({
+        at: at(-1),
+        cwd: w.repo,
+        env: w.env,
+        sessionId: SESSION,
+      });
       const stale = stop();
       expect([stale.exitCode, stale.decision.why]).toEqual([
         2,
         'workTurnCommitted',
       ]);
       // This turn's thread status wrote it: the mod reports, so it passes.
-      writeModPending({at: at(1), env: w.env, sessionId: SESSION});
+      writeModPending({at: at(1), cwd: w.repo, env: w.env, sessionId: SESSION});
       expect(stop().decision.why).toBe('reportByMod');
       rmSync(modLoadedMarkerPath(SESSION, w.env));
       const outside = stop();
@@ -1403,7 +1413,7 @@ describe('F8 through thread status, the Stop hook and mod-report', () => {
       endTurn(w, at(3));
       writeMarker(w, at(4));
       // Written during the turn that ended at 3, never taken up.
-      writeModPending({at: at(2), env: w.env, sessionId: SESSION});
+      writeModPending({at: at(2), cwd: w.repo, env: w.env, sessionId: SESSION});
       const untaken = await status(w, at(5));
       expect(untaken.stdout.split('\n')[1]).toBe(
         `⚠️ The status-report mod did not report at the end of the last turn, so this report is pasted as usual: it did not make that turn's report (${modReportPendingPath(SESSION, w.env)}, written at ${at(2).toISOString()}, was never taken up).`,
@@ -1467,7 +1477,7 @@ describe('F8 through thread status, the Stop hook and mod-report', () => {
       const w = await world();
       w.writeConfig({reportByMod: true});
       writeMarker(w, at(1));
-      writeModPending({at: at(3), env: w.env, sessionId: SESSION});
+      writeModPending({at: at(3), cwd: w.repo, env: w.env, sessionId: SESSION});
       rmSync(w.transcript);
       writeFileSync(join(w.root, 'answer.md'), 'Done.\n');
       const run = await modReport(w, at(7), {
@@ -1528,7 +1538,7 @@ describe('F8 through thread status, the Stop hook and mod-report', () => {
           .map((record) => `${JSON.stringify(record)}\n`)
           .join(''),
       );
-      writeModPending({at: at(1), env: w.env, sessionId: SESSION});
+      writeModPending({at: at(1), cwd: w.repo, env: w.env, sessionId: SESSION});
       const stop = () =>
         runThreadStopCheck({
           env: w.env,

@@ -64,6 +64,19 @@ export function zshWord(word: string): string {
 }
 
 /**
+ * The typed word that becomes claude's prompt: the kickoff file's bytes, read
+ * by the new pane's shell (home-base-8vywn). Inside double quotes the result
+ * is one word, with no splitting, globbing or further expansion. `command`
+ * skips any alias or function named cat (a cat aliased to bat would be read
+ * instead). Command substitution drops trailing newlines; the kickoff is
+ * trimmed before it is written, so it has none to lose. Used by `thread
+ * spawn` and, since home-base-en116, by a handoff's successor.
+ */
+export function kickoffFileWord(path: string): string {
+  return `"$(command cat -- ${zshWord(path)})"`;
+}
+
+/**
  * home-base-8vywn: the most bytes a command TYPED into a new pane may hold.
  *
  * Measured 2026-11-03 by the mayor: a 1,088-byte `thread spawn` command

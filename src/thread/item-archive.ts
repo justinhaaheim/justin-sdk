@@ -30,12 +30,26 @@
  * starts with `ARCHIVED_PREFIX`) and removes the label. A question closed any
  * other way, an answered one above all, is refused and left closed.
  *
- * ORDER OF THE TWO WRITES, so a failure in the middle leaves the cautious
- * state: archive adds the label BEFORE the close (an open question with the
- * label is one a restart leaves alone; a closed one without it is not seen as
- * archived), and unarchive reopens BEFORE it removes the label. A failure after
- * the first write says what was written; running the same command again
- * finishes it.
+ * THE CHAIN HEAD (home-base-qzftf.10 H2). The triage inbox lists the
+ * questions of chain heads only, and a question is a session's by its `sid:`
+ * label. A question archived before its chain handed off, by an SDK older
+ * than handoff-pickup.ts's H1, kept only the old sessions' labels, so reopened
+ * it was listed nowhere. So unarchive of a QUESTION first finds the head of
+ * the chain its `sid:` labels name (chain-walk.ts: the newest session, through
+ * `continued-by:`) and, when the question lacks the head's `sid:` label, adds
+ * it, with an `adopted-in` line in the sessions index when the head has none
+ * for the question's beads directory (as the pickup does). When the head
+ * cannot be established, it still reopens, and says the question may not be
+ * listed (critical rule 7: never silent). A record is left as it was.
+ *
+ * ORDER OF THE WRITES, so a failure in the middle leaves the cautious state:
+ * archive adds the label BEFORE the close (an open question with the label is
+ * one a restart leaves alone; a closed one without it is not seen as
+ * archived), and unarchive adds the head's `sid:` label, then reopens, then
+ * removes the label (a closed question with the head's label is listed in
+ * Archived under the head, which is what a handoff does to it anyway). A
+ * failure after the first write says what was written; running the same
+ * command again finishes it.
  *
  * The lookup is `findArchivableAtSource` (question-label.ts), the sibling of
  * `findQuestionAtSource` that `thread label` uses: both use the relay's own
@@ -48,6 +62,8 @@
 
 import type {EnvLike} from './paths';
 
+import {dirname} from 'node:path';
+
 import {brClose, brReopen, brUpdate, describeBrFailed} from '../beads/br';
 import {writeStdout} from '../write-stdout';
 import {
@@ -55,7 +71,10 @@ import {
   ARCHIVED_PREFIX,
   RISKY_DEFAULT_LABEL,
 } from './ask-format';
+import {realChainWalkReaders, sessionBeadOf, walkChain} from './chain-walk';
 import {type ArchivableItem, findArchivableAtSource} from './question-label';
+import {SID_LABEL_PREFIX, sidLabel, sightingIn} from './session-bead';
+import {appendSessionSighting, readSessionSightings} from './session-index';
 
 export type ItemOp = 'archive' | 'unarchive';
 
@@ -129,6 +148,85 @@ function blockingWhy(priority: null | number, labels: string[]): null | string {
     return `labelled ${RISKY_DEFAULT_LABEL} (its default must never be taken without you)`;
   }
   return null;
+}
+
+/** home-base-qzftf.10 H2: the chain head an unarchived question must name. */
+export type ChainHeadLookup =
+  | {beadId: string; kind: 'found'; sessionId: string}
+  | {kind: 'unknown'; reason: string};
+
+/**
+ * The head of the chain that the question's `sid:` labels name: from each
+ * session's bead in the sessions index, the newest session of a complete
+ * chain walk (chain-walk.ts, the walk `thread chain` and `thread messages`
+ * take). Unknown, with why, when it carries no `sid:` label, a session has
+ * no bead on record, a walk is not complete, or the labels name sessions of
+ * more than one chain: never a guess (critical rule 7). Reads only.
+ */
+export function chainHeadOfQuestion(input: {
+  cwd: string;
+  env: EnvLike;
+  labels: readonly string[];
+}): ChainHeadLookup {
+  const sessions = input.labels
+    .filter((label) => label.startsWith(SID_LABEL_PREFIX))
+    .map((label) => label.slice(SID_LABEL_PREFIX.length));
+  if (sessions.length === 0) {
+    return {
+      kind: 'unknown',
+      reason: `it carries no ${SID_LABEL_PREFIX} label, so it names no session`,
+    };
+  }
+  const readers = realChainWalkReaders({cwd: input.cwd, env: input.env});
+  const heads = new Map<string, string>();
+  const walked = new Set<string>();
+  const problems: string[] = [];
+  for (const sessionId of sessions) {
+    const bead = sessionBeadOf(sessionId, input.env);
+    if (bead.kind !== 'found') {
+      problems.push(bead.reason);
+      continue;
+    }
+    // A session of a chain already walked adds nothing.
+    if (walked.has(bead.beadId)) continue;
+    const walk = walkChain(bead.beadId, readers, {
+      chainNameOfRoot: () => null,
+    });
+    if (walk.kind === 'failed') {
+      problems.push(walk.reason);
+      continue;
+    }
+    for (const member of walk.members) walked.add(member.beadId);
+    if (walk.kind === 'incomplete') {
+      problems.push(
+        `the chain of ${bead.beadId} could not be read whole: ${walk.problems.join('; ')}`,
+      );
+      continue;
+    }
+    const head = walk.members.at(-1);
+    if (head == null) {
+      problems.push(`the chain of ${bead.beadId} has no session`);
+      continue;
+    }
+    if (head.sessionId == null) {
+      problems.push(
+        head.sessionIdProblem ?? `${head.beadId} names no Claude session`,
+      );
+      continue;
+    }
+    heads.set(head.beadId, head.sessionId);
+  }
+  if (problems.length > 0) {
+    return {kind: 'unknown', reason: problems.join('; ')};
+  }
+  const [first, ...more] = [...heads.entries()];
+  if (first == null || more.length > 0) {
+    return {
+      kind: 'unknown',
+      reason: `its ${SID_LABEL_PREFIX} labels name the sessions of ${heads.size} chains (${[...heads.keys()].join(', ')}), so which one lists it is unknown`,
+    };
+  }
+  return {beadId: first[0], kind: 'found', sessionId: first[1]};
 }
 
 /** One `thread item` run. Writes only what it says it wrote. */
@@ -261,26 +359,111 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
       `${who} was closed another way (${issue.closeReason ?? 'no reason recorded'}), not archived, and this command never reopens it`,
     );
   }
-  const labelsAfter = sorted(
-    issue.labels.filter((label) => label !== ARCHIVED_LABEL),
-  );
+  // home-base-qzftf.10 H2: the chain head's sid: label, questions only.
+  const head =
+    found.item === 'question'
+      ? chainHeadOfQuestion({
+          cwd: dirname(dirname(found.database)),
+          env,
+          labels: issue.labels,
+        })
+      : null;
+  const headLabel = head?.kind === 'found' ? sidLabel(head.sessionId) : null;
+  const addHead = headLabel != null && !issue.labels.includes(headLabel);
+  const beadsDir = dirname(found.database);
+  let needsSighting = false;
+  if (addHead && head?.kind === 'found') {
+    const known = readSessionSightings(head.sessionId, env);
+    if (known.kind === 'failed') {
+      return refuse(
+        `the sessions index ${known.path} could not be read, so whether ${head.beadId}, the newest session of its chain, would see ${beadsDir} is unknown: ${known.error}`,
+      );
+    }
+    needsSighting =
+      known.kind === 'missing' ||
+      !known.sightings.some((entry) => entry.beadsDir === beadsDir);
+  }
+  const unlisted =
+    head?.kind === 'unknown'
+      ? `its chain head could not be established, so it may not be listed in the inbox or in a session's status: ${head.reason}`
+      : null;
+  const labelsAfter = sorted([
+    ...issue.labels.filter((label) => label !== ARCHIVED_LABEL),
+    ...(addHead && headLabel != null ? [headLabel] : []),
+  ]);
+  const headLines = (done: boolean): string[] => {
+    if (head == null) return [];
+    if (head.kind === 'unknown') return [`  ⚠️ Not listed: ${unlisted ?? ''}`];
+    if (!addHead) {
+      return [
+        `  Listed with:  ${head.beadId}, the newest session of its chain`,
+      ];
+    }
+    return [
+      `  ${done ? 'Added label: ' : 'Add label:   '} ${headLabel ?? ''} (${head.beadId}, the newest session of its chain)`,
+      ...(needsSighting
+        ? [
+            `  Index line:   ${head.beadId}'s session sees ${beadsDir} (adopted-in)`,
+          ]
+        : []),
+    ];
+  };
   if (dryRun) {
     return {
       exitCode: 0,
-      json: {...json, closeReason: null, labels: labelsAfter},
+      json: {...json, closeReason: null, labels: labelsAfter, reason: unlisted},
       lines: [
         'Dry run: NOTHING WAS WRITTEN. Without --dry-run, this would be written:',
         ...where,
+        ...headLines(false),
         `  Reopen:       it was ${closeReason}`,
         `  Remove label: ${ARCHIVED_LABEL}`,
       ],
     };
   }
+  let headWritten = false;
+  if (addHead && head?.kind === 'found' && headLabel != null) {
+    if (needsSighting) {
+      const recorded = appendSessionSighting(
+        sightingIn(
+          'adopted-in',
+          issue.id,
+          {beadsDir, root: dirname(beadsDir)},
+          head.sessionId,
+          new Date(),
+        ),
+        env,
+      );
+      if (recorded.kind === 'failed') {
+        return refuse(
+          `${who} was NOT unarchived: the sessions index ${recorded.path} was not told that ${head.beadId}, the newest session of its chain, sees ${beadsDir}, so that session would not list it: ${recorded.error}`,
+        );
+      }
+    }
+    const labelled = brUpdate(target, issue.id, {addLabels: [headLabel]});
+    if (labelled.kind === 'failed') {
+      return refuse(
+        `${who} was NOT unarchived: the label ${headLabel} (${head.beadId}, the newest session of its chain) was NOT added in ${found.repo} (${found.database}): ${describeBrFailed(labelled)}`,
+      );
+    }
+    headWritten = true;
+  }
   const reopened = brReopen(target, issue.id);
   if (reopened.kind === 'failed') {
-    return refuse(
-      `${who} was NOT reopened in ${found.repo} (${found.database}): ${describeBrFailed(reopened)}`,
-    );
+    const why = `${who} was NOT reopened in ${found.repo} (${found.database}): ${describeBrFailed(reopened)}`;
+    if (!headWritten || headLabel == null) return refuse(why);
+    // The head's label is on it: it is listed, still archived, with the head.
+    const partial = `${why}. It now carries ${headLabel}, so it is listed as archived with the newest session of its chain; run the same command again to finish it`;
+    return {
+      exitCode: 1,
+      json: {
+        ...json,
+        labels: sorted([...issue.labels, headLabel]),
+        reason: partial,
+        refused: true,
+      },
+      lines: [`${command}: ${partial}`],
+    };
   }
   if (hasLabel) {
     const unlabelled = brUpdate(target, issue.id, {
@@ -297,8 +480,18 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
   }
   return {
     exitCode: 0,
-    json: {...json, closeReason: null, labels: labelsAfter, written: true},
-    lines: [`✓ ${who} unarchived at its source: open again`, ...where],
+    json: {
+      ...json,
+      closeReason: null,
+      labels: labelsAfter,
+      reason: unlisted,
+      written: true,
+    },
+    lines: [
+      `✓ ${who} unarchived at its source: open again`,
+      ...where,
+      ...headLines(true),
+    ],
   };
 }
 

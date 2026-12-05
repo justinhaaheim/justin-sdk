@@ -2,7 +2,8 @@
 /**
  * Where does the justin-sdk test suite spend its time? (home-base-ejsq2.1)
  *
- *   run      runs the whole suite (`bun test` in this package) with bun's junit
+ *   run      runs the whole suite (`bun run test` in this package, the `test`
+ *            script, which carries the suite timeout) with bun's junit
  *            reporter and the subprocess recorder (tests/spawn-recorder.ts),
  *            under `caffeinate -i`, after checking that no other `bun test` is
  *            running; then prints the report.
@@ -1197,6 +1198,25 @@ function stateDir(): string {
   );
 }
 
+/**
+ * The suite's command line: `bun run test`, the package's `test` script, so the run carries the suite timeout that script sets (home-base-2lwge D1), never a bare `bun test` at bun's 5 s default. bun run passes every later argument on to bun test. tests/suite-timeout.test.ts guards it.
+ */
+export function timingCommand(
+  caffeinate: null | string,
+  junitPath: string,
+  extra: readonly string[],
+): string[] {
+  return [
+    ...(caffeinate == null ? [] : [caffeinate, '-i']),
+    process.execPath,
+    'run',
+    'test',
+    '--reporter=junit',
+    `--reporter-outfile=${junitPath}`,
+    ...extra,
+  ];
+}
+
 async function run(options: {
   extra: string[];
   json: boolean;
@@ -1237,14 +1257,7 @@ async function run(options: {
   const head = gitLine(['rev-parse', 'HEAD']);
   const status = gitLine(['status', '--porcelain']);
   const caffeinate = Bun.which('caffeinate');
-  const command = [
-    ...(caffeinate == null ? [] : [caffeinate, '-i']),
-    process.execPath,
-    'test',
-    '--reporter=junit',
-    `--reporter-outfile=${junitPath}`,
-    ...options.extra,
-  ];
+  const command = timingCommand(caffeinate, junitPath, options.extra);
   const env: Record<string, string | undefined> = {...process.env};
   if (options.recorder) env[SPAWN_LOG_ENV] = spawnPath;
   else delete env[SPAWN_LOG_ENV];

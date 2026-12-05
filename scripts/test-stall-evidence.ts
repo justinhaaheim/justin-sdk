@@ -7,6 +7,7 @@
  *                       a test's or hook's numeric or {timeout} argument, and
  *                       a named constant defined in the same file. An argument
  *                       it cannot read is listed as unresolved, never skipped.
+ *                       It counts the suite timeout too: the `--timeout=<ms>` of package.json's `test` script, which every runner of the whole suite goes through (home-base-2lwge D4).
  *   durations <dir>...  from the marker files of `test:parallel` runs
  *                       (<run dir>/markers/*.jsonl), the longest time a worker
  *                       spent inside one test: from the test's `start` record
@@ -46,6 +47,49 @@ export interface TimeoutSite {
   ms: null | number;
   text: string;
   what: string;
+}
+
+export type SuiteTimeout =
+  | {kind: 'set'; line: number; ms: number; script: string}
+  | {kind: 'unreadable'; reason: string}
+  | {kind: 'unset'; script: null | string};
+
+/**
+ * The suite timeout: the `--timeout=<ms>` of package.json's `test` script (home-base-2lwge D1). `unset` means the script has no such flag, so a run of it gets bun's 5000 ms default; `unreadable` means the file could not be read as JSON, which says nothing either way.
+ */
+export function suiteTimeout(packageJsonText: string): SuiteTimeout {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(packageJsonText);
+  } catch (error) {
+    return {
+      kind: 'unreadable',
+      reason: `package.json is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const scripts =
+    typeof parsed === 'object' && parsed != null && 'scripts' in parsed
+      ? parsed.scripts
+      : null;
+  const script =
+    typeof scripts === 'object' && scripts != null && 'test' in scripts
+      ? scripts.test
+      : null;
+  if (typeof script !== 'string') return {kind: 'unset', script: null};
+  const flags = [...script.matchAll(/(?:^|\s)--timeout[=\s](\S+)/gu)];
+  const last = flags.at(-1)?.[1];
+  if (last == null) return {kind: 'unset', script};
+  if (!/^\d+$/u.test(last)) {
+    return {
+      kind: 'unreadable',
+      reason: `the test script's --timeout is not a whole number of ms: ${last}`,
+    };
+  }
+  const line =
+    packageJsonText
+      .split('\n')
+      .findIndex((text) => /^\s*"test"\s*:/u.test(text)) + 1;
+  return {kind: 'set', line, ms: Number(last), script};
 }
 
 /** The base name of a call: `test`, `test.skipIf(x)`, `describe.each(r)` → test / describe. */
@@ -309,12 +353,41 @@ function main(): number {
     const sites = listTs(testsDir).flatMap((file) =>
       timeoutSites(relative(PACKAGE_ROOT, file), readFileSync(file, 'utf8')),
     );
-    const known = sites
+    let suite: SuiteTimeout;
+    try {
+      suite = suiteTimeout(
+        readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'),
+      );
+    } catch (error) {
+      suite = {
+        kind: 'unreadable',
+        reason: `package.json could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    const suiteSite: TimeoutSite[] =
+      suite.kind === 'set'
+        ? [
+            {
+              file: 'package.json',
+              line: suite.line,
+              ms: suite.ms,
+              text: suite.script.slice(0, 60),
+              what: 'suite --timeout',
+            },
+          ]
+        : [];
+    const known = [...suiteSite, ...sites]
       .filter((site) => site.ms != null)
       .sort((a, b) => (b.ms ?? 0) - (a.ms ?? 0));
     const unresolved = sites.filter((site) => site.ms == null);
+    const suiteLine =
+      suite.kind === 'set'
+        ? `${suite.ms} ms, from package.json's test script (bun run test)`
+        : suite.kind === 'unset'
+          ? `NONE: package.json's test script (${suite.script ?? 'missing'}) has no --timeout, so the suite runs at bun's 5000 ms default`
+          : `UNKNOWN: ${suite.reason}`;
     process.stdout.write(
-      `${sites.length} explicit timeouts in ${testsDir}; ${unresolved.length} unresolved\n\n`,
+      `suite timeout: ${suiteLine}\n${sites.length} explicit timeouts in ${testsDir}; ${unresolved.length} unresolved\n\n`,
     );
     for (const site of known.slice(0, 15)) {
       process.stdout.write(

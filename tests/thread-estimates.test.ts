@@ -258,7 +258,7 @@ describe('componentConfig.thread.budget.estimates', () => {
   test('defaults true and layers default, user file, project file', () => {
     const project = join(root, 'project');
     mkdirSync(project, {recursive: true});
-    expect(resolveThreadConfig({cwd: project, env}).budget).toEqual({
+    expect(resolveThreadConfig({cwd: project, env}).budget).toMatchObject({
       estimates: true,
       estimatesSource: 'default',
     });
@@ -267,7 +267,7 @@ describe('componentConfig.thread.budget.estimates', () => {
       join(root, 'config', 'justin-sdk', 'config.json'),
       JSON.stringify({componentConfig: {thread: {budget: {estimates: false}}}}),
     );
-    expect(resolveThreadConfig({cwd: project, env}).budget).toEqual({
+    expect(resolveThreadConfig({cwd: project, env}).budget).toMatchObject({
       estimates: false,
       estimatesSource: 'user',
     });
@@ -275,7 +275,7 @@ describe('componentConfig.thread.budget.estimates', () => {
       join(project, 'justin-sdk.config.json'),
       JSON.stringify({componentConfig: {thread: {budget: {estimates: true}}}}),
     );
-    expect(resolveThreadConfig({cwd: project, env}).budget).toEqual({
+    expect(resolveThreadConfig({cwd: project, env}).budget).toMatchObject({
       estimates: true,
       estimatesSource: 'project',
     });
@@ -288,7 +288,7 @@ describe('componentConfig.thread.budget.estimates', () => {
         [{name: 'user', section: {estimates: 'no'}}],
         problems,
       ),
-    ).toEqual({estimates: true, estimatesSource: 'default'});
+    ).toMatchObject({estimates: true, estimatesSource: 'default'});
     expect(problems.join('\n')).toContain(
       'componentConfig.thread.budget.estimates in the user config is "no"',
     );

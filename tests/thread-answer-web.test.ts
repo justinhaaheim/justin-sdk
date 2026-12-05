@@ -802,7 +802,7 @@ describe('p1uj.13 · leading indentation survives, on both surfaces', () => {
     ]);
     // I8 still holds: the two surfaces record the same bytes.
     expect(web.comments).toEqual(classic.comments);
-  }, 30_000);
+  }, 60_000);
 
   test('the PAGE sends the textarea raw — it never trims in the browser', () => {
     // The browser half cannot be driven from here, so what is asserted is the
@@ -853,7 +853,7 @@ describe('p1uj.13 · leading indentation survives, on both surfaces', () => {
       'skipped: use default',
       'skipped: use default',
     ]);
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('I8 · the web UI records exactly what the classic walk records', () => {
@@ -914,7 +914,7 @@ describe('I8 · the web UI records exactly what the classic walk records', () =>
     expect(
       normaliseMetadata(web.issues.map((issue) => issue.metadata)),
     ).toEqual(normaliseMetadata(classic.issues.map((issue) => issue.metadata)));
-  }, 30_000);
+  }, 60_000);
 
   test('NEGATIVE CONTROL: a DIFFERENT answer produces a different log', async () => {
     captureConsole();
@@ -934,7 +934,7 @@ describe('I8 · the web UI records exactly what the classic walk records', () =>
       threadId: 'jl-t1',
     });
     expect(normalise(b.read().log)).not.toEqual(normalise(a.read().log));
-  }, 30_000);
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -964,7 +964,7 @@ describe('the answerUi knob', () => {
     });
     expect(code).toBe(2);
     expect(logs.join('\n')).toContain('THE RENDERED REPORT');
-  }, 30_000);
+  }, 60_000);
 
   test('--ui ink is refused in one line that names the verdict', async () => {
     const {errors} = captureConsole();

@@ -255,6 +255,8 @@ export interface TrimGuardGate {
   agentId: string | null;
   /** The spend quota's brake has this session braked. */
   braked: boolean;
+  /** The chain budget has this session paused (home-base-5pvrz.5). */
+  budgetPaused?: boolean;
   /** `last_assistant_message` from the payload, never the transcript. */
   lastAssistantMessage: string | null;
   sessionId: string | null;
@@ -286,6 +288,7 @@ export function trimGuardEarlyPass(
 ): TrimGuardDecision | null {
   if (gate.agentId != null && gate.agentId !== '') return pass('subagent');
   if (gate.braked) return pass('quotaBraked');
+  if (gate.budgetPaused === true) return pass('budgetPaused');
   if (gate.stopHookActive) return pass('stopHookActive');
   if (gate.sessionId == null || gate.sessionId === '')
     return pass('noSessionId');

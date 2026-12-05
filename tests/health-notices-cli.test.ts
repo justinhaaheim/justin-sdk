@@ -303,7 +303,8 @@ describe('a hanging network (uxwc.5 F7)', () => {
     // The clock is stamped even though the check FAILED (invariant 3): one
     // doomed attempt per interval, not one per command.
     expect(after.lastCheck?.at).not.toBe(stale);
-  }, 20000);
+    // No timeout of its own: the suite timeout of `bun run test` covers the CLI's start on a loaded Mac. The `elapsed` bound above is the speed assertion (home-base-2lwge D3).
+  });
 });
 
 describe('commands that must never carry a notice', () => {
@@ -723,7 +724,7 @@ describe('a heartbeat that really runs', () => {
     const row = readSeeded(rigged).doctorRuns[projectRoot];
     expect(row?.exitCode).not.toBe(0);
     expect(row?.error).toBeNull();
-  }, 30000);
+  }, 60_000);
 
   test('it runs from a SUBDIRECTORY too, recorded against the root (uxwc.5 F2)', () => {
     // Before F2 this was the case that never ran at all: the enrollment probe
@@ -740,5 +741,5 @@ describe('a heartbeat that really runs', () => {
       `justin-sdk doctor (heartbeat) found errors in ${projectRoot}:`,
     );
     expect(Object.keys(readSeeded(rigged).doctorRuns)).toEqual([projectRoot]);
-  }, 30000);
+  }, 60_000);
 });

@@ -477,7 +477,7 @@ describe('runSweep --dry-run --component install', () => {
     expect(readFileSync(join(fixture.root, 'package.json'), 'utf-8')).toBe(
       pkgBefore,
     );
-  }, 30_000);
+  }, 60_000);
 
   test('an unknown --component still refuses the whole run, mentioning install', async () => {
     const out = await captureLog(() =>

@@ -22,6 +22,7 @@ import {attributeCommits, windowLogArgs} from '../src/thread/session-commits';
 import {
   attributeCommitsShared,
   type CheckoutGitRunner,
+  parseWindowLog,
   sinceSeconds,
   windowLogPrefix,
 } from '../src/thread/session-commits-shared';
@@ -212,6 +213,24 @@ describe('windowLogPrefix', () => {
     );
     expect(windowLogPrefix('', T0)).toBe('');
   });
+
+  test('a blank line, stray whitespace or a missing last newline means no cut at all (home-base-qzftf.24.3)', () => {
+    const line = `${'a'.repeat(40)} ${T0}`;
+    for (const stdout of [
+      `${line}\n\n${line}\n`,
+      ` ${line}\n`,
+      `${line} \n`,
+      `${line}\r\n`,
+      line,
+    ]) {
+      expect({parsed: parseWindowLog(stdout), stdout}).toEqual({
+        parsed: null,
+        stdout,
+      });
+      expect(windowLogPrefix(stdout, T0)).toBe(null);
+    }
+    expect(parseWindowLog(`${line}\n${line}\n`)?.seconds).toEqual([T0, T0]);
+  });
 });
 
 describe('attributeCommitsShared', () => {
@@ -273,6 +292,46 @@ describe('attributeCommitsShared', () => {
     // One process per session and call before; two for the checkout now.
     expect(own.calls.length).toBe(5);
     expect(shared.calls.map((args) => args[0])).toEqual(['cat-file', 'log']);
+  });
+
+  test('the shared log is read once for the checkout, however many sessions share it (home-base-qzftf.24.3)', async () => {
+    // Six sessions with a window each, every one cut at a different line.
+    const sessions = [
+      evidence([T0 - 10, T0 + 500]),
+      evidence([T0 + 99, T0 + 101]),
+      evidence([T0 + 151, T0 + 201]),
+      evidence([T0 + 299, T0 + 301]),
+      evidence([T0 + 300.5, T0 + 300.6]),
+      evidence([T0 + 399, T0 + 401]),
+    ];
+    const own = countingRunner(repo);
+    const expected = await Promise.all(
+      sessions.map(
+        async (request) =>
+          await attributeCommits(
+            request,
+            async (args) => await own.runner(args),
+            async (args, input) => await own.runner(args, input),
+          ),
+      ),
+    );
+    const shared = countingRunner(repo);
+    const reads: string[] = [];
+    const answers = await attributeCommitsShared(
+      sessions,
+      shared.runner,
+      (stdout) => {
+        reads.push(stdout);
+        return parseWindowLog(stdout);
+      },
+    );
+    expect(answers).toEqual(expected);
+    expect(reads.length).toBe(1);
+    expect(shared.calls.map((args) => args[0])).toEqual(['log']);
+    // The sessions' answers differ, so each got its own cut.
+    expect(
+      new Set(answers.map((answer) => answer.ok && answer.value.count)).size,
+    ).toBeGreaterThan(2);
   });
 
   /** A runner that answers from `answer`, recording each call. */

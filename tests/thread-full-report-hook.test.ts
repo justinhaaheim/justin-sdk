@@ -401,12 +401,12 @@ describe('one real run: dispatcher → thread full-report → thread status', ()
     expect(json.decision).toBe('block');
     expect(json.reason).toStartWith('SESSION BEADS: DISABLED');
     expect(json.systemMessage).toBeUndefined();
-  }, 30_000);
+  }, 60_000);
 
   test('knob off: the dispatcher prints nothing, so the prompt goes through', async () => {
     const out = await dispatch(repo(false), '/full-report');
     expect(out).toEqual({exitCode: 0, stderr: '', stdout: ''});
-  }, 30_000);
+  }, 60_000);
 
   test('any other prompt: the dispatcher does not even start the handler', () => {
     const root = repo(true);

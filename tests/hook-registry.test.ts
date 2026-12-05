@@ -31,6 +31,8 @@ import {invokesSdk, isSdkEmittedCommand} from '../src/sdk-invocation';
 import {
   THREAD_BRAKE_HOOK_COMMAND,
   THREAD_BRAKE_HOOK_EVENT,
+  THREAD_BUDGET_HOOK_COMMAND,
+  THREAD_BUDGET_HOOK_EVENTS,
   THREAD_CAPTURE_HOOK_COMMAND,
   THREAD_CAPTURE_HOOK_EVENTS,
   THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
@@ -74,6 +76,7 @@ describe('the registry says what the installers write', () => {
     expect(byId('thread nudge').command).toBe(THREAD_NUDGE_HOOK_COMMAND);
     expect(byId('thread guard').command).toBe(THREAD_GUARD_HOOK_COMMAND);
     expect(byId('thread brake').command).toBe(THREAD_BRAKE_HOOK_COMMAND);
+    expect(byId('thread budget hook').command).toBe(THREAD_BUDGET_HOOK_COMMAND);
     expect(byId('thread full-report').command).toBe(
       THREAD_FULL_REPORT_HOOK_COMMAND,
     );
@@ -139,6 +142,12 @@ describe('the registry says what the installers write', () => {
       {event: THREAD_BRAKE_HOOK_EVENT, matcher: null},
     ]);
     expect(byId('thread brake').knob).toBe('thread.quota.mode');
+    // The chain budget (home-base-5pvrz.4): the brake on PreToolUse and the
+    // heads-ups on PostToolBatch, EVERY tool, gated on the budget mode.
+    expect(byId('thread budget hook').events).toEqual(
+      THREAD_BUDGET_HOOK_EVENTS.map((event) => ({event, matcher: null})),
+    );
+    expect(byId('thread budget hook').knob).toBe('thread.budget.mode');
     // /full-report (home-base-1rxt0.14): UserPromptSubmit, started by the
     // dispatcher only for that exact prompt, gated on its own knob.
     expect(byId('thread full-report').events).toEqual([
@@ -161,6 +170,7 @@ describe('the registry says what the installers write', () => {
     ).toEqual([
       'thread guard',
       'thread brake',
+      'thread budget hook',
       'thread full-report',
       'thread drafts hook',
       'thread compact-guidance --hook',

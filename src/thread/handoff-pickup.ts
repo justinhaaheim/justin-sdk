@@ -40,6 +40,14 @@
  *      (session-tree.ts, session-select.ts), which is why it vanished from a
  *      successor; the label is the whole fix and no selector changed. Its
  *      parent, its `to:` labels and its older `sid:` labels stay.
+ *      A question Justin ARCHIVED (closed with the `archived` label and an
+ *      `archived: ` close reason, item-archive.ts) gets the same label in the
+ *      same way (home-base-qzftf.10 H1), and stays closed: the triage inbox
+ *      reads chain heads only, so without it the question left his Archived
+ *      mailbox at the handoff, and an unarchive of it was listed nowhere.
+ *      These are counted apart from the open questions (`archived`), never in
+ *      the record line, and a failure to carry one is a `carry-questions`
+ *      failure like any other.
  *   e. The predecessor's title, when this session still has `auto-title`, then
  *      the workspace name and tab title. A failed name sync stays soft.
  *   f. `picked-up` on this session once a to d hold, and the line "picked up by
@@ -70,6 +78,7 @@ import {
   resolveRecordedBeadsDb,
 } from '../beads/br';
 import {sdkRun} from '../sdk-invocation';
+import {ARCHIVED_LABEL, ARCHIVED_PREFIX} from './ask-format';
 import {continuedByOf, continuesOf, handedOffAtOf} from './handoff-view';
 import {adoptBead, titleSetEdit} from './request-writes';
 import {
@@ -109,6 +118,34 @@ export interface PickedItems {
   requests: PickedItem[];
 }
 
+/**
+ * home-base-qzftf.10 H1: the predecessor's archived questions, closed, now
+ * also labelled with this session's `sid:` (carried this run) or found
+ * already labelled. Never counted as open questions.
+ */
+export interface ArchivedCarry {
+  alreadyHeld: PickedItem[];
+  carried: PickedItem[];
+}
+
+/**
+ * Closed as archived: the SDK's archived state, the `archived` label AND a
+ * close reason that starts `archived: ` (item-archive.ts, and `thread
+ * archive` of a session, session-marks.ts). An archive that stopped after its
+ * label is still open, so it is carried as an open question.
+ */
+export function isArchivedQuestion(issue: {
+  closeReason: null | string;
+  labels: readonly string[];
+  status: string;
+}): boolean {
+  return (
+    issue.status === 'closed' &&
+    issue.labels.includes(ARCHIVED_LABEL) &&
+    (issue.closeReason ?? '').startsWith(ARCHIVED_PREFIX)
+  );
+}
+
 /** Where a pickup stopped. `lock` comes only from a caller that takes the lock. */
 export type PickUpStep =
   | 'adopt-requests'
@@ -127,6 +164,11 @@ export type PickUpStep =
 /** What this run did, and what the successor held already. */
 export interface PickUpProgress {
   alreadyHeld: PickedItems;
+  /**
+   * home-base-qzftf.10 H1: the archived questions, apart from `questions`;
+   * absent before the carry step (request.ts's lock failure builds one).
+   */
+  archived?: ArchivedCarry;
   carried: PickedItems;
   /** The two sessions are linked; null when they are not (yet). */
   link: {oldBeadId: string; oldTitle: string} | null;
@@ -140,6 +182,11 @@ export interface PickUpProgress {
 export type PickUpOutcome =
   | {
       alreadyHeld: PickedItems;
+      /**
+       * home-base-qzftf.10 H1: present only when the predecessor had archived
+       * questions, so a pickup without any keeps the shape it had.
+       */
+      archived?: ArchivedCarry;
       carried: PickedItems;
       kind: 'picked-up';
       newBeadId: string;
@@ -376,6 +423,8 @@ export function predecessorWork(input: {
 }):
   | {kind: 'failed'; reason: string}
   | {
+      /** home-base-qzftf.10 H1: questions closed as archived (isArchivedQuestion). */
+      archivedQuestions: TreeIssue[];
       kind: 'read';
       problems: string[];
       questions: TreeIssue[];
@@ -401,6 +450,7 @@ export function predecessorWork(input: {
   });
   const corruptNote = corruptSightingsNote(read);
   return {
+    archivedQuestions: tree.questions.filter(isArchivedQuestion),
     kind: 'read',
     problems: [
       ...tree.problems,
@@ -555,6 +605,7 @@ export async function pickUpHandoff(
 
   const progress: PickUpProgress = {
     alreadyHeld: {questions: [], requests: []},
+    archived: {alreadyHeld: [], carried: []},
     carried: {questions: [], requests: []},
     link: null,
     pickedUpLabelled: false,
@@ -740,16 +791,24 @@ export async function pickUpHandoff(
       return adopted.kind === 'failed' ? adopted.reason : null;
     },
   });
+  const labelQuestion = (issue: TreeIssue, db: string): null | string => {
+    const labelled = update({db, env}, issue.id, {addLabels: [mySid]});
+    return labelled.kind === 'failed'
+      ? `br update failed: ${describeBrFailed(labelled)}`
+      : null;
+  };
   const questions = carryAll({
     ...carrying,
     isHeld: (issue) => issue.labels.includes(mySid),
     issues: work.questions,
-    write: (issue, db) => {
-      const labelled = update({db, env}, issue.id, {addLabels: [mySid]});
-      return labelled.kind === 'failed'
-        ? `br update failed: ${describeBrFailed(labelled)}`
-        : null;
-    },
+    write: labelQuestion,
+  });
+  // home-base-qzftf.10 H1: the archived ones, exactly as the open ones.
+  const archived = carryAll({
+    ...carrying,
+    isHeld: (issue) => issue.labels.includes(mySid),
+    issues: work.archivedQuestions,
+    write: labelQuestion,
   });
   progress.carried = {
     questions: questions.carried,
@@ -759,10 +818,21 @@ export async function pickUpHandoff(
     questions: questions.alreadyHeld,
     requests: requests.alreadyHeld,
   };
-  wrote ||= requests.wroteSighting || questions.wroteSighting;
+  progress.archived = {
+    alreadyHeld: archived.alreadyHeld,
+    carried: archived.carried,
+  };
+  wrote ||=
+    requests.wroteSighting ||
+    questions.wroteSighting ||
+    archived.wroteSighting ||
+    archived.carried.length > 0;
+  // The record line counts open work only, so an archived question alone
+  // does not rewrite it.
   const carriedAny =
     requests.carried.length > 0 || questions.carried.length > 0;
   wrote ||= carriedAny;
+  const questionFailures = [...questions.failures, ...archived.failures];
 
   // ---- e. the title and the names ----
   let titleFailure: string | null = null;
@@ -800,11 +870,11 @@ export async function pickUpHandoff(
   if (requests.failures.length > 0) {
     return failed(
       'adopt-requests',
-      [...requests.failures, ...questions.failures].join('; '),
+      [...requests.failures, ...questionFailures].join('; '),
     );
   }
-  if (questions.failures.length > 0) {
-    return failed('carry-questions', questions.failures.join('; '));
+  if (questionFailures.length > 0) {
+    return failed('carry-questions', questionFailures.join('; '));
   }
 
   // ---- f. the record ----
@@ -829,8 +899,18 @@ export async function pickUpHandoff(
   progress.pickedUpLabelled = true;
 
   if (titleFailure != null) return failed('title', titleFailure);
+  const hadArchived =
+    archived.carried.length > 0 || archived.alreadyHeld.length > 0;
   return {
     alreadyHeld: progress.alreadyHeld,
+    ...(hadArchived
+      ? {
+          archived: {
+            alreadyHeld: archived.alreadyHeld,
+            carried: archived.carried,
+          },
+        }
+      : {}),
     carried: progress.carried,
     kind: 'picked-up',
     newBeadId,
@@ -866,7 +946,7 @@ function hasItems(items: PickedItems): boolean {
 /** What moved and what was already here, for a person. */
 export function carriedLines(
   outcome:
-    | {alreadyHeld: PickedItems; carried: PickedItems}
+    | {alreadyHeld: PickedItems; archived?: ArchivedCarry; carried: PickedItems}
     | Extract<
         PickUpOutcome,
         | {kind: 'already-continues'}
@@ -894,6 +974,18 @@ export function carriedLines(
       '',
       `Already here (${itemCount(done.alreadyHeld)}):`,
       ...itemLines(done.alreadyHeld),
+    );
+  }
+  // home-base-qzftf.10 H1: named apart, so no session takes them for work.
+  const archived = done.archived?.carried ?? [];
+  if (archived.length > 0) {
+    lines.push(
+      '',
+      `Archived by Justin, now listed with this session too (${counted(archived.length, 'question', 'questions')}; closed, nothing to answer):`,
+      ...archived.flatMap((item) => [
+        '',
+        `  question ${item.id} · ${item.title}`,
+      ]),
     );
   }
   return lines;

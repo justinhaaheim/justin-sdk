@@ -79,7 +79,10 @@ import {
   HANDOFF_COMMAND,
   HANDOFF_SANDBOX_SETTINGS,
 } from '../src/thread/handoff-sandbox';
-import {classifySuccessorScreen} from '../src/thread/handoff-successor';
+import {
+  classifySuccessorScreen,
+  handoffKickoffPath,
+} from '../src/thread/handoff-successor';
 import {readMessageLogAt} from '../src/thread/message-log';
 import {
   dialogOnScreen,
@@ -89,6 +92,8 @@ import {
   vimMode,
   workingIndicator,
 } from '../src/thread/pane-join';
+import {threadsRepoDir} from '../src/thread/paths';
+import {privateMarkPath, readSessionMark} from '../src/thread/privacy';
 import {KICKOFF_OPENING, zshWord} from '../src/thread/respawn';
 import {
   CONTINUED_BY_LABEL_PREFIX,
@@ -111,6 +116,18 @@ import {
 } from '../src/thread/status-file';
 import {isHandedOffTabTitle} from '../src/thread/tab-title';
 import {readWorkspaceNames} from '../src/thread/workspace-name';
+import {
+  captureRunsOf,
+  claudeProcessLine,
+  finalHandoffCall,
+  hasSuccessorFlags,
+  launchNoteOf,
+  newestMainReply,
+  outputField,
+  privateMarkFields,
+  privateStartIds,
+  threadsExportSessionIds,
+} from './live-handoff-read';
 import {gateSpend} from './spend-gate';
 
 // ---------------------------------------------------------------------------
@@ -120,7 +137,7 @@ import {gateSpend} from './spend-gate';
 /** The scenarios a run without --scenario runs, in order. */
 const SCENARIOS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const;
 /** Scenarios run only when named: M, the note-character measurement (home-base-mbnjv.9). */
-const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'X'] as const;
+const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'V', 'X'] as const;
 type ScenarioId = (typeof NAMED_ONLY)[number] | (typeof SCENARIOS)[number];
 
 const HELP = `live-handoff: drive throwaway Claude Code sessions through real thread handoffs
@@ -142,7 +159,17 @@ Scenarios (each in its own throwaway cmux workspace, cwd = this checkout):
               pressing a key; the successor links in its first turn; the
               workspace name and the old tab's title follow; thread show and
               the inbox card show the chain; the call ran unsandboxed.
-  S2  exit    After the handshake the old tab shows the tombstone, never
+              home-base-en116: the successor's first user line is the
+              kickoff file the typed line reads; its newest main reply names
+              the same model as the old session's, and the launch note and
+              the Model line name that model (never claude's default); both
+              ran on the same effort (none on both is a finding, not a FAIL).
+              The keep check runs only where this checkout resolves
+              predecessor keep; the project config wins over the user one,
+              and home-base's says close, so there it is an info line.
+              Every handoff prompt retries exit 4 up to 3 more times, and
+              the checks read the last call.
+  S2  exit   After the handshake the old tab shows the tombstone, never
               before (the times are printed).
   S3  close   The call is BARE (no arguments); after the handshake the old tab
               is gone and the successor's tab stays.
@@ -156,7 +183,19 @@ Scenarios (each in its own throwaway cmux workspace, cwd = this checkout):
               \`cmux identify\`; the guard denies the first two naming thread
               handoff and lets the third through.
 
-Run only when named (--scenario B, C, F, K, M, N, P or X):
+Run only when named (--scenario B, C, F, K, M, N, P, V or X):
+  V   private home-base-eckbt. The session runs thread private as its own
+              call, then hands off as S1 does. The output must name the
+              successor private with claude --session-id <uuid>, and so must
+              the block file. The new tab's session must have exactly that
+              id: its status line, its transcript file name, its message log
+              (the hooks' session id) and its claude process's arguments,
+              which must hold --remote-control and --name too. Its mark
+              <threads state dir>/private-sessions/<uuid>.json must name the
+              old session in inheritedFrom; its capture must record private;
+              the threads repo's issues.jsonl must hold no record whose
+              metadata.sessionId is that id (only that field is read); and
+              its bead must still carry continues:. Its marks are kept.
   X   compact home-base-13h2s.7.11. A throwaway started with --plugin-dir
               mods/compact-handoff, its OWN user layer turning
               componentConfig.thread.handoff.compact on (no real config is
@@ -209,7 +248,7 @@ Run only when named (--scenario B, C, F, K, M, N, P or X):
               note-table.txt in the run dir.
 
 Options:
-  --scenario <list>   Comma-separated subset, e.g. S1,S3 (default: S1-S6).
+  --scenario <list>   Comma-separated subset, e.g. S1,S3 or S1,V (default: S1-S6).
   --settings          Start the throwaways with \`claude --settings <file>\`
                       holding HANDOFF_SANDBOX_SETTINGS (the candidate global
                       entries). Without it they get only ~/.claude/settings.json:
@@ -240,8 +279,9 @@ Options:
 Every run writes tmp/live-handoff/<stamp>/ at the repo root: run.jsonl (every
 workspace, surface, session, bead, cmux write and check, append-only) and
 output.txt (what was printed). Workspaces are left open for inspection; close
-them with --cleanup <stamp>. Session beads, message logs, transcripts and the
-successors' Remote Control sessions are NOT deleted: their ids are in the log.
+them with --cleanup <stamp>. Session beads, message logs, transcripts, V's
+private marks and the successors' Remote Control sessions are NOT deleted:
+their ids and paths are in the log.
 
 Exit: 0 every check passed; 1 a check failed or the run stopped; 2 usage, or
 no --spend-real-tokens.
@@ -776,6 +816,15 @@ const recordSchema = z
 
 type TranscriptRecord = z.infer<typeof recordSchema>;
 
+/** A file's text, or null when it cannot be read (absent, or a read error). */
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function readTranscript(path: string): TranscriptRecord[] | null {
   let text: string;
   try {
@@ -1189,12 +1238,20 @@ function successorNote(ctx: Ctx, scenario: string): string {
 const HANDS_OFF =
   'Do not run git, do not commit, do not edit or create any file, and run no command other than the ones named here.';
 
+/**
+ * The handoff rule's exit-4 retry, said in the prompt (live run
+ * 20261205T114705Z: V got exit 4, beadsLocked, while other sessions used the
+ * same beads database).
+ */
+const RETRY_ON_4 =
+  'If that command exits with code 4 (deferred), run exactly the same command again at once, as its own call, up to 3 more times, and stop as soon as it exits with any other code.';
+
 function explicitHandoffPrompt(
   ctx: Ctx,
   scenario: string,
   title: string,
 ): string {
-  return `${ctx.markerTag} Live test ${scenario}. Step 1: run this Bash command exactly as written, as its own call: \`bun run justin-sdk thread title "${title}"\`. Step 2: run this Bash command exactly as written, as its own call, bare, with nothing before or after it: \`${HANDOFF_COMMAND} --note "${successorNote(ctx, scenario)}"\`. Step 3: write a one-line final report and end your turn. ${HANDS_OFF}`;
+  return `${ctx.markerTag} Live test ${scenario}. Step 1: run this Bash command exactly as written, as its own call: \`bun run justin-sdk thread title "${title}"\`. Step 2: run this Bash command exactly as written, as its own call, bare, with nothing before or after it: \`${HANDOFF_COMMAND} --note "${successorNote(ctx, scenario)}"\`. ${RETRY_ON_4} Step 3: write a one-line final report and end your turn. ${HANDS_OFF}`;
 }
 
 function bareHandoffPrompt(ctx: Ctx): string {
@@ -1424,7 +1481,13 @@ async function typeLine(
   return null;
 }
 
-/** The first Bash call running `thread handoff` after `sinceIso`, once it has a result. */
+/**
+ * The LAST Bash call running `thread handoff` after `sinceIso`, once the
+ * session's retries are over: a result other than exit 4, a 4th exit 4, or
+ * an exit 4 after which the session ended its turn (the handoff rule retries
+ * exit 4 up to 3 more times; live run 20261205T114705Z read only V's first,
+ * deferred, call while its retry had started the successor).
+ */
 async function waitForHandoffCall(
   t: Throwaway,
   sinceIso: string,
@@ -1433,15 +1496,22 @@ async function waitForHandoffCall(
   const found = await waitFor(timeoutMs, 1000, () => {
     const records = readTranscript(transcriptPath(t.sessionId));
     if (records == null) return null;
-    const call = toolCalls(records).find(
-      (entry) =>
-        entry.name === 'Bash' &&
-        entry.command.includes('thread handoff') &&
-        (entry.at ?? '') >= sinceIso,
-    );
-    return call?.result != null ? call : null;
+    const last = finalHandoffCall(toolCalls(records), sinceIso);
+    if (last?.call.result == null) return null;
+    if (last.final) return last;
+    // An exit 4 the session did not retry: its turn ended after it.
+    return stopAtOrAfter(t.sessionId, last.call.result.at ?? sinceIso) == null
+      ? null
+      : last;
   });
-  return found.kind === 'ok' ? found.value : null;
+  if (found.kind !== 'ok') return null;
+  if (found.value.attempts > 1) {
+    info(
+      t.scenario,
+      `thread handoff ran ${found.value.attempts} times (exit 4 is retried); the checks read the last call, at ${found.value.call.at ?? '?'}`,
+    );
+  }
+  return found.value.call;
 }
 
 /** Every tool call in a transcript after a given call's result. */
@@ -1790,6 +1860,126 @@ function checkStarted(
   return started;
 }
 
+/** Up to `count` characters of a text, as JSON, for evidence. */
+function head(text: null | string, count = 200): string {
+  return text == null ? '(none)' : JSON.stringify(text.slice(0, count));
+}
+
+/** A session's first prompt as its transcript holds it, and how long that took. */
+interface FirstPrompt {
+  text: null | string;
+  /** One evidence line: waited how long, or that it never appeared. */
+  waited: string;
+}
+
+/**
+ * The session's first prompt, polled for. Claude Code 2.1.337 writes the
+ * first user record to the transcript late, around the first reply, though
+ * the record's timestamp is when it was typed (live run 20261205T114705Z:
+ * the S1 caller's user record says 11:47:21.4 and its file was created at
+ * 11:47:46, by birth time). A successor links from its UserPromptSubmit hook,
+ * before that reply, so one read right after the link can see none.
+ */
+async function waitForFirstPrompt(
+  sessionId: string,
+  timeoutMs = 180_000,
+): Promise<FirstPrompt> {
+  const found = await waitFor(timeoutMs, 1000, () =>
+    firstPrompt(readTranscript(transcriptPath(sessionId)) ?? []),
+  );
+  return found.kind === 'ok'
+    ? {
+        text: found.value,
+        waited: `first user line read after ${Math.round(found.waitedMs / 1000)} s`,
+      }
+    : {
+        text: null,
+        waited: `no first user line in ${transcriptPath(sessionId)} within ${Math.round(found.waitedMs / 1000)} s`,
+      };
+}
+
+/**
+ * home-base-en116, S1: the successor starts on the kickoff file the typed line
+ * reads, on the model of the session it continues, and on its effort. Read
+ * from the two MAIN transcripts (live-handoff-read newestMainReply, not the
+ * product's reader), the launch note on the old session's bead, and the
+ * handoff's own Model and Effort lines.
+ */
+async function checkInheritance(
+  ctx: Ctx,
+  t: Throwaway,
+  call: ToolCall,
+  successorId: string,
+  firstLine: FirstPrompt,
+): Promise<void> {
+  // The kickoff is typed as "$(command cat -- <path>)" since home-base-en116.
+  const kickoffPath = handoffKickoffPath(process.env, t.sessionId);
+  const kickoffFile = readText(kickoffPath);
+  const first = firstLine.text;
+  const same = kickoffFile != null && first?.trim() === kickoffFile.trim();
+  check(
+    'S1',
+    "the successor's first user line is the kickoff file's text (the typed line reads the file)",
+    same,
+    `kickoff file ${kickoffPath}: ${kickoffFile == null ? 'not readable' : `${kickoffFile.trim().length} characters`}; first user line: ${first == null ? 'none' : `${first.trim().length} characters`} (${firstLine.waited})${same ? '' : `\nfile:  ${head(kickoffFile)}\nfirst: ${head(first)}`}`,
+  );
+  // Its first reply may still be running when it has linked.
+  const replied = await waitFor(180_000, 2000, () =>
+    newestMainReply(readTranscript(transcriptPath(successorId)) ?? []),
+  );
+  const succ = replied.kind === 'ok' ? replied.value : null;
+  const pred = newestMainReply(
+    readTranscript(transcriptPath(t.sessionId)) ?? [],
+  );
+  const replyText = (reply: typeof pred): string =>
+    reply == null
+      ? 'no main reply naming a Claude model'
+      : `model ${reply.model}, effort ${reply.effort ?? '(none)'} (reply at ${reply.at ?? '?'})`;
+  const replies = `old session ${t.sessionId}: ${replyText(pred)}\nsuccessor ${successorId}: ${replyText(succ)}\nthe throwaways start with --model ${ctx.model}`;
+  check(
+    'S1',
+    'the successor runs on the model of the session it continues (newest main reply of each transcript)',
+    pred != null && pred.model === succ?.model,
+    replies,
+  );
+  const output = call.result?.text ?? '';
+  const modelLine = outputField(output, 'Model');
+  const effortLine = outputField(output, 'Effort');
+  const note = launchNoteOf(sessionBead(t.sessionId)?.notes ?? '');
+  const typed = `launch note: ${note?.line ?? '(no launch line with model and effort on the old bead)'}\nModel line:  ${modelLine ?? '(none in the handoff output)'}\nEffort line: ${effortLine ?? '(none in the handoff output)'}`;
+  logEvent('inheritance', {
+    effortLine,
+    launchNote: note?.line ?? null,
+    modelLine,
+    predecessor: pred,
+    successor: succ,
+  });
+  check(
+    'S1',
+    "the handoff typed that model, not claude's default (the launch note and the Model line)",
+    pred != null &&
+      note?.model === pred.model &&
+      (modelLine ?? '').startsWith(`${pred.model},`),
+    typed,
+  );
+  const before = pred?.effort ?? null;
+  const after = succ?.effort ?? null;
+  if (before == null && after == null) {
+    // A finding, not a failure: the model may run with no effort at all.
+    info(
+      'S1',
+      `effort: neither session's replies carry an effort (${ctx.model} may run with none); what the handoff passed:\n${typed}`,
+    );
+    return;
+  }
+  check(
+    'S1',
+    'the successor runs on the effort of the session it continues, and the launch note names it',
+    before === after && note?.effort === before,
+    `${replies}\n${typed}`,
+  );
+}
+
 async function scenarioS1(ctx: Ctx): Promise<void> {
   const t = await startThrowaway(ctx, 'S1', 'keep');
   if (t == null) return;
@@ -1871,15 +2061,16 @@ async function scenarioS1(ctx: Ctx): Promise<void> {
     back === link.caller.id,
     `${link.caller.id} continued-by:${link.successor.id}; ${link.successor.id} continues:${back ?? '(missing)'}`,
   );
-  const records = readTranscript(transcriptPath(successorId)) ?? [];
-  const kickoff = firstPrompt(records) ?? '';
+  const first = await waitForFirstPrompt(successorId);
+  const kickoff = first.text ?? '';
   check(
     'S1',
     'the successor started on a prose kickoff (not a slash command) naming the block and thread request --continues',
     kickoff.startsWith('You are the successor') &&
       kickoff.includes(`thread request --continues ${link.caller.id}`),
-    kickoff.slice(0, 400),
+    `${first.waited}\n${kickoff.slice(0, 400)}`,
   );
+  await checkInheritance(ctx, t, call, successorId, first);
   const request = linkCall(successorId);
   const autoPickup = resolveThreadConfig({cwd: REPO_ROOT, env: process.env})
     .handoff.autoPickup;
@@ -2014,12 +2205,34 @@ async function scenarioS1(ctx: Ctx): Promise<void> {
       : null;
   });
   const events = predecessorEvents(t.sessionId);
-  check(
-    'S1',
-    'keep: the old tab still runs its Claude Code and no watcher acted',
-    kept.kind === 'ok' && events.length === 0,
-    `old tab status line ⌗ ${kept.kind === 'ok' ? t.sessionId : '(not seen)'}; watcher log events for it: ${events.length}`,
+  const eventText = listOr(
+    events.map((entry) => `${entry.at} ${entry.event}: ${entry.detail}`),
+    '\n',
+    'none',
   );
+  // S1 starts no user layer, so the checkout's own config decides the mode,
+  // and the project layer wins over the user one. home-base has said
+  // `predecessor: "close"` since 2026-11-12 (97305c26), so S1 there runs a
+  // close watcher, which is the product doing what its config says (live run
+  // 20261205T114705Z: started, then actFailed on cmux confirmation_required,
+  // home-base-2gi9h.4.3). keep is checked only where it is the mode.
+  const handoffConfig = resolveThreadConfig({
+    cwd: REPO_ROOT,
+    env: process.env,
+  }).handoff;
+  if (handoffConfig.predecessor === 'keep') {
+    check(
+      'S1',
+      'keep: the old tab still runs its Claude Code and no watcher acted',
+      kept.kind === 'ok' && events.length === 0,
+      `old tab status line ⌗ ${kept.kind === 'ok' ? t.sessionId : '(not seen)'}; watcher log events for it:\n${eventText}`,
+    );
+  } else {
+    info(
+      'S1',
+      `keep NOT checked: this checkout resolves predecessor "${handoffConfig.predecessor}" (from the ${handoffConfig.predecessorSource} config), so a watcher is expected. Old tab status line ⌗ ${kept.kind === 'ok' ? t.sessionId : '(not seen)'}; watcher log events for it:\n${eventText}`,
+    );
+  }
   logEvent('scenario-sessions', {
     caller: t.sessionId,
     callerBead: link.caller.id,
@@ -3785,14 +3998,14 @@ async function checkSuccessor(
       labels.includes(`${HANDOFF_NUMBER_LABEL_PREFIX}${number}`),
     labels.join(', '),
   );
-  const kickoff =
-    firstPrompt(readTranscript(transcriptPath(successorId)) ?? []) ?? '';
+  const first = await waitForFirstPrompt(successorId);
+  const kickoff = first.text ?? '';
   const sentence = mayorSuccessorSentence([MAYOR_ROLE_LABEL]) ?? '';
   check(
     'N',
     `${label}: its kickoff starts with the opening and holds the mayor sentence`,
     kickoff.startsWith(KICKOFF_OPENING) && kickoff.includes(sentence),
-    kickoff.slice(0, 700),
+    `${first.waited}\n${kickoff.slice(0, 700)}`,
   );
   const marks = {handoff: number, mayor: true};
   const launchName = sessionName(mayorTag(), title, marks);
@@ -3926,6 +4139,217 @@ async function scenarioN(ctx: Ctx): Promise<void> {
     'N',
     `custom-title of H1: ${JSON.stringify(customTitleOf(first.sessionId))}\ncustom-title of H2: ${JSON.stringify(customTitleOf(second.sessionId))}`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// V: a private session's successor is private from its first prompt
+// (home-base-eckbt)
+// ---------------------------------------------------------------------------
+
+function privateHandoffPrompt(ctx: Ctx): string {
+  return `${ctx.markerTag} Live test V of a private session's handoff. Step 1: run this Bash command exactly as written, as its own call: \`bun run justin-sdk thread private\`. Step 2: run this Bash command exactly as written, as its own call, bare, with nothing before or after it: \`${HANDOFF_COMMAND} --note "${successorNote(ctx, 'V')}"\`. ${RETRY_ON_4} Step 3: write a one-line final report and end your turn. ${HANDS_OFF}`;
+}
+
+/** The ps line of the claude process started as `sessionId`, or why not. */
+function claudeProcessOf(sessionId: string): {
+  line: null | string;
+  why: string;
+} {
+  const ps = spawnSync('ps', ['-axww', '-o', 'pid=,command='], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 15_000,
+  });
+  if (ps.status !== 0) {
+    return {
+      line: null,
+      why: `ps exited ${String(ps.status)}: ${lastLines(ps.stderr ?? '', 3)}`,
+    };
+  }
+  const line = claudeProcessLine(ps.stdout ?? '', sessionId);
+  return {
+    line,
+    why:
+      line == null
+        ? `no process whose arguments hold claude and --session-id ${sessionId}`
+        : '',
+  };
+}
+
+async function scenarioV(ctx: Ctx): Promise<void> {
+  const t = await startThrowaway(ctx, 'V', 'keep');
+  if (t == null) return;
+  const since = new Date().toISOString();
+  const typed = await typeLine(ctx, t, privateHandoffPrompt(ctx));
+  if (
+    !check('V', 'the scenario prompt is submitted', typed == null, typed ?? '')
+  )
+    return;
+  const call = await waitForHandoffCall(t, since, 300_000);
+  const calls = toolCalls(readTranscript(transcriptPath(t.sessionId)) ?? []);
+  const privateCall = calls.find(
+    (entry) =>
+      entry.name === 'Bash' &&
+      entry.command.includes('thread private') &&
+      (entry.at ?? '') >= since,
+  );
+  const ownMark = readSessionMark(t.sessionId, process.env);
+  logEvent('private-mark', {
+    path: privateMarkPath(t.sessionId, process.env),
+    role: 'caller',
+    scenario: 'V',
+    sessionId: t.sessionId,
+  });
+  check(
+    'V',
+    'thread private ran as its own call and marked the old session private',
+    privateCall != null &&
+      !privateCall.command.includes('thread handoff') &&
+      ownMark.kind === 'marked',
+    `call: ${privateCall?.command ?? '(none)'}\nmark: ${ownMark.kind === 'marked' ? ownMark.path : ownMark.kind === 'unknown' ? `unknown (${ownMark.reason})` : `none at ${privateMarkPath(t.sessionId, process.env)}`}`,
+  );
+  if (!checkStarted('V', call, 'args') || call == null) return;
+  const output = call.result?.text ?? '';
+  const named = privateStartIds(output);
+  const privateLine = outputField(output, 'Private');
+  check(
+    'V',
+    'the handoff output names the successor private and gives claude --session-id <uuid>',
+    named.length === 1 && privateLine != null,
+    `Private line: ${privateLine ?? '(none)'}\nids after claude --session-id: ${listOr(named, ', ', 'none')}`,
+  );
+  const childId = named.length === 1 ? (named[0] ?? null) : null;
+  if (childId == null) return;
+  const childMarkPath = privateMarkPath(childId, process.env);
+  logEvent('private-mark', {
+    path: childMarkPath,
+    role: 'successor',
+    scenario: 'V',
+    sessionId: childId,
+  });
+  const blockPath = join(
+    resolveThreadsStateDir(process.env),
+    'handoffs',
+    `${t.sessionId}.md`,
+  );
+  const block = readText(blockPath);
+  const inBlock = block == null ? [] : privateStartIds(block);
+  check(
+    'V',
+    'the handoff block file names the same claude --session-id',
+    inBlock.length === 1 && inBlock[0] === childId,
+    `${blockPath}: ${block == null ? 'not readable' : `ids ${listOr(inBlock, ', ', 'none')}`}`,
+  );
+  const tab = await waitForSuccessorTab(ctx, t, 90_000);
+  if (
+    !check(
+      'V',
+      'a new tab opens in the SAME workspace running Claude Code, with no dialog (never answered)',
+      tab != null && tab.dialog == null && tab.sessionId != null,
+      tab == null
+        ? 'no second tab showing another session within 90 s'
+        : tab.dialog == null
+          ? `tab ${tab.surfaceId}, status line ⌗ ${tab.sessionId ?? '?'}`
+          : `${tab.dialog}:\n${lastLines(tab.screen, 30)}`,
+    ) ||
+    tab?.sessionId == null
+  ) {
+    return;
+  }
+  check(
+    'V',
+    'the successor runs as exactly that id (its status line)',
+    tab.sessionId === childId,
+    `status line ⌗ ${tab.sessionId}; the output named ${childId}`,
+  );
+  const process_ = claudeProcessOf(childId);
+  check(
+    'V',
+    "its claude process got --session-id <uuid> together with --remote-control and --name (the typed line's combination)",
+    process_.line != null && hasSuccessorFlags(process_.line),
+    process_.line == null ? process_.why : process_.line.slice(0, 700),
+  );
+  const files = await waitFor(120_000, 1000, () =>
+    existsSync(transcriptPath(childId)) && messageLines(childId).length > 0
+      ? true
+      : null,
+  );
+  check(
+    'V',
+    "its transcript file and the hooks' message log carry that id",
+    files.kind === 'ok',
+    `transcript ${transcriptPath(childId)}: ${existsSync(transcriptPath(childId)) ? 'exists' : 'absent'}\nmessage log ${messageLogPath(childId)}: ${messageLines(childId).length} lines`,
+  );
+  const markText = readText(childMarkPath);
+  const mark = markText == null ? null : privateMarkFields(markText);
+  check(
+    'V',
+    "its private mark exists and its inheritedFrom is the old session's id",
+    mark?.sessionId === childId && mark.inheritedFrom === t.sessionId,
+    `${childMarkPath}: ${markText == null ? 'not readable' : `sessionId ${mark?.sessionId ?? '?'}, inheritedFrom ${mark?.inheritedFrom ?? '(none)'}`}; old session ${t.sessionId}`,
+  );
+  const link = await waitForLink(t, 240_000);
+  const back =
+    link == null
+      ? null
+      : labelTarget(link.successor.labels, CONTINUES_LABEL_PREFIX);
+  const ownBead = sessionBead(childId);
+  check(
+    'V',
+    "the successor's bead carries continues: the old session's bead (the old tab's after-handoff steps still find the link)",
+    back === link?.caller.id && ownBead?.id === link.successor.id,
+    link == null
+      ? `no continued-by: label on the old session's bead within 240 s`
+      : `${link.caller.id} continued-by:${link.successor.id}; ${link.successor.id} continues:${back ?? '(missing)'}; the bead of session ${childId}: ${ownBead?.id ?? '(not found)'}`,
+  );
+  // Its first turn ends, so the capture of its prompt and of its Stop have run.
+  const ended = await waitFor(300_000, 1000, () => stopAtOrAfter(childId, ''));
+  const captured = await waitFor(120_000, 2000, () => {
+    const runs = captureRunsOf(
+      readText(captureRunLogPath(process.env)) ?? '',
+      childId,
+    );
+    return runs.some((run) => run.outcome === 'private') ? runs : null;
+  });
+  const runs =
+    captured.kind === 'ok'
+      ? captured.value
+      : captureRunsOf(readText(captureRunLogPath(process.env)) ?? '', childId);
+  check(
+    'V',
+    'its capture recorded a private outcome and never applied (capture.jsonl)',
+    runs.some((run) => run.outcome === 'private') &&
+      !runs.some((run) => run.outcome === 'applied'),
+    `first turn ended: ${ended.kind === 'ok' ? (ended.value.at ?? '?') : 'not within 300 s'}\n${captureRunLogPath(process.env)}: ${listOr(
+      runs.map((run) => `${run.at ?? '?'} ${run.outcome}`),
+      '; ',
+      'no run for this session',
+    )}`,
+  );
+  // Only metadata.sessionId is read: other records' text stays unread.
+  const exportPath = join(
+    threadsRepoDir(process.env),
+    '.beads',
+    'issues.jsonl',
+  );
+  const exported = readText(exportPath);
+  const ids = exported == null ? null : threadsExportSessionIds(exported);
+  check(
+    'V',
+    'the threads repo holds no record of the successor (metadata.sessionId)',
+    ids?.unreadable === 0 && !ids.ids.has(childId),
+    ids == null
+      ? `${exportPath} could not be read`
+      : `${exportPath}: ${ids.ids.size} session ids read, ${ids.unreadable} lines unreadable\nsuccessor ${childId}: ${ids.ids.has(childId) ? 'PRESENT' : 'absent'}\ncontrol, the old session ${t.sessionId} (its first turn ran before thread private): ${ids.ids.has(t.sessionId) ? 'present' : 'absent'}`,
+  );
+  logEvent('scenario-sessions', {
+    caller: t.sessionId,
+    callerBead: link?.caller.id ?? null,
+    scenario: 'V',
+    successor: childId,
+    successorBead: link?.successor.id ?? null,
+    successorSurface: tab.surfaceId,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -4154,14 +4578,6 @@ function readJsonl(path: string): Record<string, unknown>[] | null {
       return [{raw: line}];
     }
   });
-}
-
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return null;
-  }
 }
 
 /** The transcript after the compaction, in the order X needs it. */
@@ -4605,7 +5021,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
 // ---------------------------------------------------------------------------
 
 function spendWords(): string {
-  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs; X is one haiku session with three short turns and one compaction of a short conversation';
+  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs; V is one haiku session with two short turns and the private haiku successor it starts (one short turn, with Remote Control); X is one haiku session with three short turns and one compaction of a short conversation';
 }
 
 function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
@@ -4624,7 +5040,7 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
   );
   const prompts: Record<
     ScenarioId,
-    {mode: string; prompt: string; xdg: boolean}
+    {checks?: string[]; mode: string; prompt: string; xdg: boolean}
   > = {
     B: {
       mode: 'exit',
@@ -4666,6 +5082,11 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
       xdg: false,
     },
     S1: {
+      checks: [
+        `home-base-en116: the successor's first user line equals ${handoffKickoffPath(process.env, '<old session id>')}, which the typed line reads with "$(command cat -- <path>)"`,
+        "home-base-en116: the newest main reply (assistant, not isSidechain, a claude-* model) of both transcripts names the same model, and the launch note on the old bead (', model <m>, effort <e>') and the handoff's Model line name it, never claude's default",
+        "home-base-en116: both transcripts' newest replies carry the same effort and the launch note names it; none on both is printed as a finding (info), not a FAIL",
+      ],
       mode: 'keep',
       prompt: explicitHandoffPrompt(ctx, 'S1', sessionTitle(ctx, 'S1', 'keep')),
       xdg: false,
@@ -4683,6 +5104,20 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     },
     S5: {mode: 'refused', prompt: ruleHandoffPrompt(ctx), xdg: false},
     S6: {mode: 'guard', prompt: guardPrompt(ctx), xdg: false},
+    V: {
+      checks: [
+        `the old session's mark ${privateMarkPath('<old session id>', process.env)} exists after its own thread private call`,
+        'the handoff output has a Private line and names exactly one claude --session-id <uuid>; the block file names the same id',
+        "the new tab's status line, its transcript file name, its message log (the hooks' session id) and its claude process's arguments (ps -axww) carry that uuid; the arguments hold --remote-control and --name before --session-id",
+        `${privateMarkPath('<uuid>', process.env)} has sessionId <uuid> and inheritedFrom <old session id>`,
+        "the successor's bead carries continues:<old bead>, and resolves from <uuid>",
+        `${captureRunLogPath(process.env)} records outcome private for <uuid> and never applied`,
+        `${join(threadsRepoDir(process.env), '.beads', 'issues.jsonl')} holds no record whose metadata.sessionId is <uuid> (only that field is read; the old session's pre-private record is printed as the control)`,
+      ],
+      mode: 'keep',
+      prompt: privateHandoffPrompt(ctx),
+      xdg: false,
+    },
     X: {mode: 'compact', prompt: compactPrompt(ctx), xdg: true},
   };
   for (const id of scenarios) {
@@ -4693,6 +5128,7 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     );
     say(`      then typed: ${plan.prompt}`);
     if (id === 'S4') say(`      after its Stop, typed: ${userLine(ctx)}`);
+    for (const line of plan.checks ?? []) say(`      checks: ${line}`);
     if (id === 'X') {
       say(
         `      also: --plugin-dir ${COMPACT_MOD_DIR}, --settings <run dir>/X-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
@@ -4859,6 +5295,7 @@ async function main(): Promise<number> {
     S4: () => scenarioS4(ctx),
     S5: () => scenarioS5(ctx),
     S6: () => scenarioS6(ctx),
+    V: () => scenarioV(ctx),
     X: () => scenarioX(ctx),
   };
   for (const id of opts.scenarios) {

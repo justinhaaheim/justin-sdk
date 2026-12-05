@@ -23,6 +23,14 @@ import {dirname} from 'node:path';
 
 import {helpHeader} from '../sdk-identity';
 import {SDK_BIN_BY_PATH, SDK_HANDOFF_CALL} from '../sdk-invocation';
+// Help text and yargs options only: the pricing code is imported by handlers.
+import {
+  BUDGET_ASK_NARRATIVE,
+  BUDGET_DECIDE_NARRATIVE,
+  BUDGET_STATUS_NARRATIVE,
+  budgetStatusOptions,
+  runBudgetStatusFromArgv,
+} from './budget-help';
 
 const HANDOFF_SUMMARY =
   'Hand this session on: label its bead handed-off (the inbox then says 🤝), append a dated "handed off — <note>" to its notes, and print a block for the next session (title, requests with status and stage, open questions, how to resume, and the `thread request --continues` the new session runs first). With componentConfig.thread.handoff.successor on, it also starts that next session in a new tab of this cmux workspace, or refuses and says why. Needs componentConfig.thread.sessionBeads. Exit 0 handed off (and the successor started) · 1 a step failed · 2 nothing written · 3 refused by the handoff gate · 4 deferred: cmux was too slow to decide, or the beads database stayed locked, so run the same command again.';
@@ -49,9 +57,9 @@ ITERATION (home-base-ej8ag.5). With the knob on, every compaction of any session
 `;
 
 const HANDOFF_NARRATIVE = `
-BY COMPACTION (home-base-13h2s.7.9). With componentConfig.thread.handoff.compact on, in a session whose bead carries session-role:mayor, and without --to: no tab opens and no gate runs. It notes "handed off by compaction — <note>" on the bead (no handed-off label: this session continues), prints and saves the block, writes the compaction request the compact-handoff mod acts on when the turn ends, and exits 0 with a summary headed "Handed off by compaction". When the mod has not recorded that it loaded in this session, it files a P0 question asking Justin to type /compact, and the summary says so. --model is refused (exit 2); --dry-run writes nothing.
+BY COMPACTION (home-base-13h2s.7.9). With componentConfig.thread.handoff.compact on, in a session whose bead carries session-role:mayor, and without --to: no tab opens and no gate runs. It notes "handed off by compaction — <note>" on the bead (no handed-off label: this session continues), prints and saves the block, writes the compaction request the compact-handoff mod acts on when the turn ends, and exits 0 with a summary headed "Handed off by compaction". When the mod has not recorded that it loaded in this session, it files a P0 question asking Justin to type /compact, and the summary says so. --model and --effort are refused (exit 2); --dry-run writes nothing.
 
-THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-base-mbnjv D10). OFF: thread handoff labels, notes and prints the block, exactly as before, and starts nothing; --dry-run and --model are refused (exit 2). ON, it also starts the successor, in this order:
+THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-base-mbnjv D10). OFF: thread handoff labels, notes and prints the block, exactly as before, and starts nothing; --dry-run, --model and --effort are refused (exit 2). ON, it also starts the successor, in this order:
 
   1. Refuses (exit 2, nothing written) without a session bead, when this session's checkout is gone, or when --session names a session other than the one it runs in.
 
@@ -59,7 +67,7 @@ THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-bas
 
   3. Finds this tab's pane (cmux tree, read only), hands off, and writes the block to <threads state dir>/handoffs/<session id>.md.
 
-  4. Opens a new tab beside this one, in this workspace and this session's checkout, running claude --permission-mode <componentConfig.thread.handoff.permissionMode> --remote-control <name> --name <name> [--model <m>] '<kickoff>'. <name> is "[TAG][#<n>] <session title>", cut to 80 characters: n is this session's handoff number plus 1, "[#?]" when that number cannot be established, and "[MAYOR]" goes in front when this session is a mayor session, as in "[MAYOR][HOME][#7] <session title>". The kickoff tells the successor to read the block file and to run \`thread request --continues <this session's bead>\` first, which links the two sessions and carries every open request and question over to the new one. This tab stays open.
+  4. Writes the kickoff to <threads state dir>/handoffs/<session id>.kickoff.md and opens a new tab beside this one, in this workspace and this session's checkout, running claude --permission-mode <componentConfig.thread.handoff.permissionMode> --remote-control <name> --name <name> [--model <m>] [--effort <level>] "$(command cat -- <kickoff file>)" (home-base-en116: the kickoff is read from its file, so it does not count toward the typed line's 1,000-byte limit). THE MODEL AND EFFORT (home-base-en116): the successor keeps this session's own. With no --model, the model is the one this session's newest reply ran on, read from its own transcript, so a /model switch is followed; a subagent's or an advisor's model is never taken. With no --effort, the effort is CLAUDE_EFFORT, which Claude Code sets to the current turn's effort, else the newest reply's effort in the transcript. Either one that cannot be read is not passed, so claude's own default applies, and the output's Model or Effort line says so and why; a model name is never guessed. --model or --effort names another one. A context-window variant chosen at launch (a [1m] spelling) is not recorded in the transcript and is not carried. The output, the dry run and the launch record on the session bead name what the successor was started on. <name> is "[TAG][#<n>] <session title>", cut to 80 characters: n is this session's handoff number plus 1, "[#?]" when that number cannot be established, and "[MAYOR]" goes in front when this session is a mayor session, as in "[MAYOR][HOME][#7] <session title>". The kickoff tells the successor to read the block file and to run \`thread request --continues <this session's bead>\` first, which links the two sessions and carries every open request and question over to the new one. This tab stays open.
 
   5. Reads the new tab's screen for up to 20 s. Claude Code's input box with no dialog means it started. A trust or permission dialog is reported with the screen, never answered.
 
@@ -79,9 +87,9 @@ EXIT CODES, and what you do after each.
 
 RUN IT BARE, from the repository root, where node_modules is: ${SDK_HANDOFF_CALL} --note "<what the successor must know>". The sandbox blocks the cmux socket, so the call must run outside it, through Justin's global sandbox exclusion (doctor's HANDOFF_SANDBOX). Three things keep the whole call inside the sandbox even where that exclusion exists: starting it with bun (Claude Code never excludes a \`bun run justin-sdk …\` call, home-base-mbnjv.9), a \`cd X && …\` prefix, and a redirect or a $(…) (home-base-pp1vx.5). A backtick in the note does the same, even inside single quotes (measured, home-base-mbnjv.10); every other character tested is fine. If ${SDK_BIN_BY_PATH} is not in the current directory, run \`cd <repository root>\` as its own Bash call first. If it is missing at the root too (no bun install yet), say so in your final report and stop.
 
---to <session id> means the successor already exists: the two sessions are linked, as before, with no gate and no new tab, whatever the knob says.
+--to <session id> means the successor already exists: the two sessions are linked, as before, with no gate and no new tab, whatever the knob says; --model and --effort are refused with it.
 
---dry-run (knob on) runs the gate and the pane lookup, both read only, and prints the gate's answer, the block path, the full cmux argument array and the kickoff. It writes nothing and opens nothing.`;
+--dry-run (knob on) runs the gate and the pane lookup, both read only, and prints the gate's answer, the block path, the model and effort the successor would get, the full cmux argument array, the kickoff file and the kickoff. It writes nothing and opens nothing.`;
 
 const QUOTA_SUMMARY =
   'Show the spend quota’s numbers for one session, read-only (request home-base-ys9t7.5, D9): the mode and each limit with the config layer that set it, the session’s group (its handoff and spawn chain) with each member’s bead, title and session, the group’s latest typed line, its unattended spend per model family in $ and percent of the week, the project’s last-24-hours spend, the week percent with its source and age, the verdict for a running session and for a handoff, and the time to each spend limit at the group’s average rate. Writes nothing, enforces nothing. Exit 0 printed (an unmeasurable piece is shown as UNKNOWN with why) · 2 no usable session id.';
@@ -118,7 +126,7 @@ WHAT IT DOES, in order.
   3. Refuses (exit 2, nothing written or opened, --dry-run included) when the command it would type is 1,000 bytes or more: a typed line is cut at 1,024 bytes (measured 2026-11-03), and a cut command never runs. The kickoff does not count toward that, because it is never typed. With a chain name to reserve, the check uses the longest name a reservation could give, so a real run never types more than its dry run passed.
   4. Refuses (exit 2) when cmux cannot be reached, and prints the sandbox setting that allows it (see SANDBOX HINT).
   5. With --kickoff or --kickoff-file, writes the kickoff to a file, $XDG_STATE_HOME/justin-sdk/spawn-kickoffs/<stamp>-<random>.md (default ~/.local/state/…), after cmux answered. The file is kept as the record of what the session was asked.
-  6. Opens a new cmux workspace in the directory, without switching to it, running \`claude --permission-mode auto [--model <m>] [--remote-control '<workspace name>'] --name '<workspace name>' ["$(command cat -- <kickoff file>)"]\`. With a kickoff the session starts on it, byte for byte, with no keystroke; without one it opens on an empty prompt. Every spawned session starts in auto mode, whatever the repo's own settings say, like a handoff's successor; nothing turns it off (home-base-v8z8d.3).
+  6. Opens a new cmux workspace in the directory, without switching to it, running \`claude --permission-mode auto [--model <m>] [--effort <level>] [--remote-control '<workspace name>'] --name '<workspace name>' ["$(command cat -- <kickoff file>)"]\`. With a kickoff the session starts on it, byte for byte, with no keystroke; without one it opens on an empty prompt. Without --model or --effort, claude's own defaults apply: a spawn starts new work, so it does not take the calling session's model or effort the way thread handoff does (home-base-en116 D7). --effort takes low, medium, high, xhigh or max; anything else is refused (exit 2). Every spawned session starts in auto mode, whatever the repo's own settings say, like a handoff's successor; nothing turns it off (home-base-v8z8d.3).
   7. Finds the new workspace's tab (cmux tree, read only) and reads its screen for up to 20 s, the same check thread handoff makes of its successor (home-base-edf4y). Claude Code's input box with no dialog means claude started. A dialog, such as a folder-trust prompt, is reported with the screen and never answered: nothing is typed and no key is sent.
   8. Prints the workspace, its cmux id, the directory, the command and its size, the kickoff file, and that claude's input box was seen. With --remote-control it also says how to open the session from your phone. When the handoff gate let an unknown usage reading through, every outcome after the gate, failures included, carries a Usage line: "⚠️ unknown; the usage check let the spawn go on (usage.onUnknown is allow): <why>".
 
@@ -1376,7 +1384,7 @@ export const threadCommand: CommandModule = {
             })
             .option('continues', {
               describe:
-                'Pick up the handoff from that SESSION bead (the handoff block names it): label this session’s bead continues:<id> and that one continued-by:<this>, adopt every open request of that session, carry over its unanswered questions, take its title if this session has none yet, and set the workspace name. Safe to run again. With a title or --bead it also files that request.',
+                'Pick up the handoff from that SESSION bead (the handoff block names it): label this session’s bead continues:<id> and that one continued-by:<this>, adopt every open request of that session, carry over its unanswered questions (the open ones, and those archived without an answer, which stay archived and are listed apart), take its title if this session has none yet, and set the workspace name. Safe to run again. With a title or --bead it also files that request.',
               type: 'string' as const,
             })
             .option('done-when', {
@@ -1452,13 +1460,18 @@ export const threadCommand: CommandModule = {
             })
             .option('model', {
               describe:
-                'Knob on only: the successor’s model (`claude --model`); default: claude’s own default',
+                'Knob on only: the successor’s model (`claude --model`, an alias such as opus or a full name). Default: this session’s own model, read from its transcript; when that cannot be read, none is passed (claude’s own default) and the output says why',
+              type: 'string' as const,
+            })
+            .option('effort', {
+              describe:
+                'Knob on only: the successor’s effort (`claude --effort`): low, medium, high, xhigh or max. Default: this session’s own effort (CLAUDE_EFFORT, else its transcript); when that cannot be read, none is passed and the output says why',
               type: 'string' as const,
             })
             .option('dry-run', {
               default: false,
               describe:
-                'Knob on only: print the gate’s answer, the block path, the cmux argument array and the kickoff; write nothing, open nothing',
+                'Knob on only: print the gate’s answer, the block path, the model and effort, the cmux argument array, the kickoff file and the kickoff; write nothing, open nothing',
               type: 'boolean' as const,
             }),
         async (argv) => {
@@ -1466,6 +1479,7 @@ export const threadCommand: CommandModule = {
           process.exit(
             await runThreadHandoffCommand({
               dryRun: argv['dry-run'] === true,
+              effort: argv.effort ?? null,
               model: argv.model ?? null,
               note: argv.note ?? null,
               sessionId: argv.session ?? null,
@@ -1625,7 +1639,12 @@ export const threadCommand: CommandModule = {
             })
             .option('model', {
               describe:
-                'The new session’s model (`claude --model`); default: claude’s own default',
+                'The new session’s model (`claude --model`); default: claude’s own default. A spawn starts new work, so it does not take this session’s model; thread handoff does',
+              type: 'string' as const,
+            })
+            .option('effort', {
+              describe:
+                'The new session’s effort (`claude --effort`): low, medium, high, xhigh or max; default: claude’s own default',
               type: 'string' as const,
             })
             .option('kickoff', {
@@ -1664,6 +1683,7 @@ export const threadCommand: CommandModule = {
               anyway: argv.anyway === true,
               dir: argv.dir ?? null,
               dryRun: argv['dry-run'] === true,
+              effort: argv.effort ?? null,
               kickoff,
               model: argv.model ?? null,
               name: argv.name ?? null,
@@ -2089,7 +2109,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'item <op> <id>',
-        'Archive a question or a record at its source, or unarchive it (home-base-qzftf.4, home-base-qzftf.6.4). A record is an FYI or an answer that `thread fyi` or `thread reply` filed. archive closes it with the close reason `archived: by <--by>; no answer was given` and adds the label `archived`: for a question, no answer is given, its session must not do what it asked, nothing restarts it, and no default is taken. One already closed is refused, naming how. A P0, a P1 or a risky-default question needs --confirm-blocking; a record never does. unarchive reopens a question or a record closed as archived and removes the label; one closed any other way (an answered question) is refused and stays closed. <id> is a question’s Q id or bead id, or a record’s bead id; any other bead is refused. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead (a record’s bead id too), shownId (null for a record), title, closeReason, labels. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.',
+        'Archive a question or a record at its source, or unarchive it (home-base-qzftf.4, home-base-qzftf.6.4). A record is an FYI or an answer that `thread fyi` or `thread reply` filed. archive closes it with the close reason `archived: by <--by>; no answer was given` and adds the label `archived`: for a question, no answer is given, its session must not do what it asked, nothing restarts it, and no default is taken. One already closed is refused, naming how. A P0, a P1 or a risky-default question needs --confirm-blocking; a record never does. unarchive reopens a question or a record closed as archived and removes the label; one closed any other way (an answered question) is refused and stays closed. For a question, unarchive first adds the sid: label of the newest session of its chain when the question lacks it (home-base-qzftf.10), so that session lists it again; when that session cannot be found it still reopens the question and says, in its output and in reason, that it may not be listed. <id> is a question’s Q id or bead id, or a record’s bead id; any other bead is refused. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead (a record’s bead id too), shownId (null for a record), title, closeReason, labels. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.',
         (yy) =>
           yy
             .positional('op', {
@@ -3817,6 +3837,147 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
               json: argv.json === true,
             }),
           );
+        },
+      )
+      .command(
+        'budget',
+        'Each session chain’s spend against its budget, and the ask for more (home-base-5pvrz.3). Bare, it is `budget status`. Subcommands: status, ask, approve, deny, grant, and the hook (home-base-5pvrz.4); each has its own --help.',
+        (yy) =>
+          budgetStatusOptions(yy)
+            .command(
+              'status',
+              'Every session chain with a request in the last N days: project, title, mayor or not, spent, budget, percent, attended, pending asks; highest percent first. Read-only, apart from the pricing cache. Exit 0 read · 1 a ledger or a ledger line could not be read · 2 bad --days.',
+              (y3) => budgetStatusOptions(y3).epilogue(BUDGET_STATUS_NARRATIVE),
+              async (argv) => {
+                process.exit(await runBudgetStatusFromArgv(argv));
+              },
+            )
+            .command(
+              'ask',
+              'Ask Justin for more budget for this session’s chain. Appends one ask (id B101 and up) to <threads state dir>/budget/asks.jsonl and prints the push text to send. It never stops the session. Exit 0 filed · 1 not in a chain, or not written · 2 refused, nothing written · 3 mode off, nothing written.',
+              (y3) =>
+                y3
+                  .option('usd', {
+                    describe:
+                      'Dollars more you ask for, at list price, subagents included (a positive number)',
+                    type: 'string' as const,
+                  })
+                  .option('why', {
+                    describe:
+                      'What it will build, why it is worth it, and how the estimate was made (required)',
+                    type: 'string' as const,
+                  })
+                  .epilogue(BUDGET_ASK_NARRATIVE),
+              async (argv) => {
+                const {runBudgetAsk, runThreadBudgetCommand} = await import(
+                  './budget-command'
+                );
+                process.exit(
+                  await runThreadBudgetCommand((context) =>
+                    runBudgetAsk(context, {
+                      usd: argv.usd ?? null,
+                      why: argv.why ?? null,
+                    }),
+                  ),
+                );
+              },
+            )
+            .command(
+              'approve <id>',
+              'Justin’s, through /budget: approve a budget ask and grant its amount (or --usd). Refuses unless this session’s latest typed line is a /budget command. Exit 0 approved · 1 not written · 2 no such ask, already decided or a bad --usd · 3 refused, nothing written.',
+              (y3) =>
+                y3
+                  .positional('id', {
+                    describe: 'The ask id, e.g. B101',
+                    type: 'string' as const,
+                  })
+                  .option('usd', {
+                    describe:
+                      'Grant this many dollars instead of the amount asked',
+                    type: 'string' as const,
+                  })
+                  .epilogue(BUDGET_DECIDE_NARRATIVE),
+              async (argv) => {
+                const {runBudgetApprove, runThreadBudgetCommand} = await import(
+                  './budget-command'
+                );
+                process.exit(
+                  await runThreadBudgetCommand((context) =>
+                    runBudgetApprove(context, {
+                      id: argv.id ?? '',
+                      usd: argv.usd ?? null,
+                    }),
+                  ),
+                );
+              },
+            )
+            .command(
+              'deny <id>',
+              'Justin’s, through /budget: deny a budget ask. Refuses unless this session’s latest typed line is a /budget command. Exit 0 denied · 1 not written · 2 no such ask or already decided · 3 refused, nothing written.',
+              (y3) =>
+                y3
+                  .positional('id', {
+                    describe: 'The ask id, e.g. B101',
+                    type: 'string' as const,
+                  })
+                  .epilogue(BUDGET_DECIDE_NARRATIVE),
+              async (argv) => {
+                const {runBudgetDeny, runThreadBudgetCommand} = await import(
+                  './budget-command'
+                );
+                process.exit(
+                  await runThreadBudgetCommand((context) =>
+                    runBudgetDeny(context, {id: argv.id ?? ''}),
+                  ),
+                );
+              },
+            )
+            .command(
+              'grant <target>',
+              'Justin’s, through /budget: give a chain more budget without an ask. The target is a session id, a session bead or a chain root. Refuses unless this session’s latest typed line is a /budget command. Exit 0 granted · 1 the chain could not be walked or not written · 2 bad --usd or no such session or bead · 3 refused, nothing written.',
+              (y3) =>
+                y3
+                  .positional('target', {
+                    describe:
+                      'A session id, a session bead or a chain root bead',
+                    type: 'string' as const,
+                  })
+                  .option('usd', {
+                    describe: 'Dollars to grant (a positive number)',
+                    type: 'string' as const,
+                  })
+                  .option('note', {
+                    describe: 'Why, in a few words (optional)',
+                    type: 'string' as const,
+                  })
+                  .epilogue(BUDGET_DECIDE_NARRATIVE),
+              async (argv) => {
+                const {runBudgetGrant, runThreadBudgetCommand} = await import(
+                  './budget-command'
+                );
+                process.exit(
+                  await runThreadBudgetCommand((context) =>
+                    runBudgetGrant(context, {
+                      note: argv.note ?? null,
+                      target: argv.target ?? '',
+                      usd: argv.usd ?? null,
+                    }),
+                  ),
+                );
+              },
+            )
+            .command(
+              'hook',
+              'Hook (PreToolUse every tool, and PostToolBatch): the chain budget’s heads-ups and brake on a running session (home-base-5pvrz.4). Reads the payload on stdin. PostToolBatch: at componentConfig.thread.budget.warnPercent and at 100 % of the chain’s budget, one heads-up per threshold per budget level, recorded in <threads state dir>/budget/notices/. PreToolUse, mode enforce only: denies (exit 2, reason on stderr) every call but thread budget|status|ask, PushNotification, ToolSearch, SubagentHandback and cd, when the chain is not a mayor chain, is at or over its budget, nobody typed in it for quota.attendedGraceMinutes, and its 100 % heads-up is at least 15 minutes old. Anything it cannot measure allows. Mode off: one config read, then exit 0.',
+              (y3) => y3,
+              async () => {
+                const {runThreadBudgetHook} = await import('./budget-brake');
+                process.exit(await runThreadBudgetHook());
+              },
+            )
+            .epilogue(BUDGET_STATUS_NARRATIVE),
+        async (argv) => {
+          process.exit(await runBudgetStatusFromArgv(argv));
         },
       )
       .command(

@@ -1,13 +1,13 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.86.0",
+  "version": "0.87.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
     "repo-status": "./src/repo-status/repo-status.ts"
   },
   "scripts": {
-    "test": "bun test",
+    "test": "bun test --timeout=60000",
     "test:watch": "bun test --watch",
     "test:timing": "bun scripts/test-timing.ts",
     "test:parallel": "bun scripts/test-parallel.ts",
@@ -18,11 +18,13 @@
     "test:quiet-hook:controls": "bun scripts/quiet-hook-controls.ts",
     "test:ej8ag5:controls": "bun scripts/negative-controls-ej8ag5.ts",
     "refresh:chain-cost-summary": "bun scripts/refresh-chain-cost-summary.ts",
+    "test:budget-brake:controls": "bun scripts/budget-brake-controls.ts",
     "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
     "test:mod-report:controls": "bun scripts/mod-report-controls.ts",
     "time:chain-cost": "bun scripts/time-chain-cost.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",
     "e2e:thread-answer-web": "bun scripts/e2e-thread-answer-web.ts",
+    "live:budget-brake": "bun scripts/live-budget-brake.ts",
     "live:handoff": "bun scripts/live-handoff.ts",
     "measure:br-contract": "bun scripts/measure-br-contract.ts",
     "measure:br-downgrade": "bun scripts/measure-br-downgrade.ts",

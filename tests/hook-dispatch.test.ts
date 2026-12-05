@@ -449,6 +449,10 @@ describe('the real registry, through the real CLI, without running a handler', (
     ]);
     expect(dryRun('PostToolBatch', root).body.handlers).toEqual([
       'usage-check',
+      // home-base-5pvrz.4: started wherever thread-hooks-setup is, like the
+      // drafts hook; it reads componentConfig.thread.budget.mode itself and
+      // returns after that one read when it is off.
+      'thread budget hook',
       'quiet hook',
     ]);
     expect(

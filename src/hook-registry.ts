@@ -90,8 +90,11 @@ export interface HookHandler {
  * `thread.draftsScanHook` is componentConfig.thread.draftsScanHook
  * (home-base-fmf1n D7). `thread.handoff.compact` is
  * componentConfig.thread.handoff.compact (home-base-13h2s.7 D1, D4).
+ * `thread.budget.mode` is componentConfig.thread.budget.mode
+ * (home-base-5pvrz.4): ON means any mode but `off`.
  */
 export type HookHandlerKnob =
+  | 'thread.budget.mode'
   | 'thread.draftsScanHook'
   | 'thread.fullReportCommand'
   | 'thread.handoff.compact'
@@ -175,6 +178,20 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
     ['thread', 'brake'],
     [{event: 'PreToolUse', matcher: NO_MATCHER}],
     'thread.quota.mode',
+  ),
+  // The chain budget (home-base-5pvrz.4, epic B4 and B7): the heads-ups on
+  // PostToolBatch and the brake on PreToolUse, EVERY tool (its null matcher
+  // keeps the PreToolUse dispatcher entry at every tool). Only where
+  // componentConfig.thread.budget.mode is not off; the handler reads the mode
+  // itself and returns after that one read when it is off.
+  handler(
+    'thread-hooks-setup',
+    ['thread', 'budget', 'hook'],
+    [
+      {event: 'PreToolUse', matcher: NO_MATCHER},
+      {event: 'PostToolBatch', matcher: NO_MATCHER},
+    ],
+    'thread.budget.mode',
   ),
   // /full-report (home-base-1rxt0.14): blocks that exact prompt with the full
   // status report as the reason shown to Justin. The dispatcher starts it only

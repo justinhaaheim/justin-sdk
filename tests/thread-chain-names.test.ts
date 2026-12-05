@@ -915,7 +915,8 @@ describe('the lock: racing chains never share a name', () => {
       outcome.name == null ? '' : chainNameText(outcome.name),
     );
     expect([...names].sort()).toEqual(['Ann', 'Ann II', 'Bob', 'Bob II']);
-  }, 15_000);
+    // No timeout of its own: the suite timeout of `bun run test` covers four bun children on a loaded Mac (home-base-2lwge D3).
+  });
 });
 
 describe('the name in a title: [TAG][Name-N]', () => {

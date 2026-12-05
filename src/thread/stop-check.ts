@@ -95,6 +95,7 @@ import {markReportsShown, readTurnEnds} from './report-snapshots';
 import {THREAD_DEFAULT_ENFORCE_MIN_TURN_MINUTES} from './defaults';
 import {findTranscript} from './facts';
 import {readModPending, reportByModMode} from './mod-report-state';
+import {sessionBudgetPaused} from './budget-brake-state';
 import {sessionBraked} from './quota-brake-state';
 import {
   forEachTranscriptLine,
@@ -151,6 +152,7 @@ export function looksLikeStatusReport(text: string | null): boolean {
 export type StopCheckWhy =
   | 'knobOff'
   | 'quotaBraked'
+  | 'budgetPaused'
   | 'subagent'
   | 'stopHookActive'
   | 'markerPresent'
@@ -200,6 +202,12 @@ export interface StopCheckInputs {
    * denied, so a block here would loop it on denials.
    */
   braked?: boolean;
+  /**
+   * The chain budget's brake has this session paused in enforce mode
+   * (budget-brake-state.ts sessionBudgetPaused; home-base-5pvrz.5). Absent
+   * means not paused. Let stop for the same reason as `braked`.
+   */
+  budgetPaused?: boolean;
   /**
    * When this session last archived a report. Three states on purpose — see
    * `ArchiveProbe`.
@@ -306,6 +314,7 @@ export function decideStopCheck(inputs: StopCheckInputs): StopCheckDecision {
   if (!inputs.enforce) return pass('knobOff');
   if (inputs.agentId != null && inputs.agentId !== '') return pass('subagent');
   if (inputs.braked === true) return pass('quotaBraked');
+  if (inputs.budgetPaused === true) return pass('budgetPaused');
   if (inputs.stopHookActive) return pass('stopHookActive');
   if (inputs.markerExists) return pass('markerPresent');
   // K12: in `reportShaped` (the default, and an absent mode) a non-report
@@ -377,6 +386,8 @@ export function describeStopCheck(decision: StopCheckDecision): string {
       return 'pass: componentConfig.thread.enforce is off';
     case 'quotaBraked':
       return 'pass: the spend quota has this session braked (enforce); a block would loop it on denials';
+    case 'budgetPaused':
+      return 'pass: the chain budget has this session paused (enforce); a block would loop it on denials';
     case 'subagent':
       return 'pass: subagent Stop (agent_id present)';
     case 'stopHookActive':
@@ -858,6 +869,12 @@ export function runThreadStopCheck(args?: {
       (enforce || trimGuard) && sessionId != null && sessionId !== ''
         ? sessionBraked(sessionId, env)
         : false;
+    // The chain budget's brake (home-base-5pvrz.5): the same rule, its own
+    // cached decision, one small file read.
+    const budgetPaused =
+      (enforce || trimGuard) && sessionId != null && sessionId !== ''
+        ? sessionBudgetPaused(sessionId, env)
+        : false;
     // home-base-eoesm.3: mod mode, read only where `workTurns` could block a
     // final message with no block (the knob, then the marker). F8: the same
     // rule thread status uses; a Stop hook runs before its turn's
@@ -902,6 +919,7 @@ export function runThreadStopCheck(args?: {
       const gate = {
         agentId,
         braked,
+        budgetPaused,
         lastAssistantMessage,
         sessionId,
         stopHookActive,
@@ -973,6 +991,7 @@ export function runThreadStopCheck(args?: {
       agentId,
       archive: {error: 'not measured yet', kind: 'unknown'},
       braked,
+      budgetPaused,
       enforce,
       lastAssistantMessage,
       lastUserMessageAt: null,
@@ -1031,6 +1050,7 @@ export function runThreadStopCheck(args?: {
       agentId,
       archive,
       braked,
+      budgetPaused,
       enforce,
       lastAssistantMessage,
       lastUserMessageAt: measured.at,

@@ -35,6 +35,7 @@ import {
 import {spawnGate} from '../src/thread/spawn-gate';
 import {
   stepThreadHooks,
+  THREAD_BUDGET_HOOK_COMMAND,
   THREAD_GUARD_HOOK_COMMAND,
 } from '../src/thread-hooks-setup';
 import {initRepo} from './git-fixtures';
@@ -967,6 +968,13 @@ describe('install and doctor follow the knob (AC4)', () => {
   const DISPATCH_ENTRY = {
     hooks: [{command: dispatchCommand('PreToolUse'), type: 'command'}],
   };
+  // The chain budget's hook (home-base-5pvrz.4, no matcher): its knob,
+  // componentConfig.thread.budget.mode, is not off by default, and this
+  // fixture leaves it alone, so a per-handler repo carries its every-tool
+  // entry whatever the successor knob says.
+  const BUDGET_ENTRY = {
+    hooks: [{command: THREAD_BUDGET_HOOK_COMMAND, type: 'command'}],
+  };
 
   test('knob on, dispatch on: the PreToolUse dispatcher entry, every tool; doctor agrees', () => {
     const {env, root} = repo({dispatch: true, successor: true});
@@ -985,6 +993,7 @@ describe('install and doctor follow the knob (AC4)', () => {
         hooks: [{command: THREAD_GUARD_HOOK_COMMAND, type: 'command'}],
         matcher: 'Bash',
       },
+      BUDGET_ENTRY,
     ]);
     expect(doctor(root, env)).toEqual(CLEAN);
     expect(guardRegistration({env, roots: [root]}).kind).toBe('registered');
@@ -993,12 +1002,12 @@ describe('install and doctor follow the knob (AC4)', () => {
   for (const dispatch of [true, false]) {
     const mode = dispatch ? 'on' : 'off';
 
-    test(`knob off, dispatch ${mode}: only the audit hook's PreToolUse entry; doctor agrees`, () => {
+    test(`knob off, dispatch ${mode}: no thread guard entry on PreToolUse, only the audit and budget hooks'; doctor agrees`, () => {
       const {env, root} = repo({dispatch, successor: false});
       install(root, env);
-      expect(preToolUse(root)).toEqual([
-        dispatch ? DISPATCH_ENTRY : AUDIT_ENTRY,
-      ]);
+      expect(preToolUse(root)).toEqual(
+        dispatch ? [DISPATCH_ENTRY] : [AUDIT_ENTRY, BUDGET_ENTRY],
+      );
       expect(doctor(root, env)).toEqual(CLEAN);
     });
   }
@@ -1034,7 +1043,7 @@ describe('install and doctor follow the knob (AC4)', () => {
       `PreToolUse: \`${THREAD_GUARD_HOOK_COMMAND}\` is installed, but componentConfig.thread.handoff.successor is off here`,
     ]);
     const lines = install(root, env);
-    expect(preToolUse(root)).toEqual([AUDIT_ENTRY]);
+    expect(preToolUse(root)).toEqual([AUDIT_ENTRY, BUDGET_ENTRY]);
     expect(lines.join('\n')).toContain(
       `PreToolUse hook (${THREAD_GUARD_HOOK_COMMAND}) — componentConfig.thread.handoff.successor is off here, so thread guard has nothing to do`,
     );

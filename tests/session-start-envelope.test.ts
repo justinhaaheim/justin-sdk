@@ -40,7 +40,8 @@ const ESC = String.fromCharCode(27);
  * the clone alone passed bun's 5 s default. The test is about the envelope,
  * not the network, so it gets room for a slow clone.
  */
-const ENVELOPE_TIMEOUT_MS = 30_000;
+// Raised from 30 s to the suite timeout of `bun run test`, 60 s, so it is never below it (home-base-2lwge D3).
+const ENVELOPE_TIMEOUT_MS = 60_000;
 
 function initRepoAt(root: string): void {
   git(root, ['init', '-q', '-b', 'main']);

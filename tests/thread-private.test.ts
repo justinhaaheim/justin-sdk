@@ -50,6 +50,7 @@ import {runThreadDone} from '../src/thread/done';
 import {drainSpool} from '../src/thread/drain';
 import {appendMessageLine, readMessageLog} from '../src/thread/message-log';
 import {
+  childPrivacy,
   markSessionPrivate,
   ownerOf,
   ownerOfMetadata,
@@ -861,5 +862,104 @@ describe('thread done and thread answer', () => {
     ).note('an answer');
     expect(written.ok).toBe(true);
     expect(writesIn(h)).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-eckbt: a session started by a private session
+// ---------------------------------------------------------------------------
+
+describe('home-base-eckbt: inheriting privacy', () => {
+  const CHILD = 'cccccccc-3333-4333-8333-0000000000a7';
+  const now = new Date('2026-11-13T12:00:00.000Z');
+
+  test('childPrivacy: private parent, public parent, no parent, and a parent that cannot be told', () => {
+    const h = harness();
+    const plan = (sources: (null | string)[], env = h.env) =>
+      childPrivacy({
+        cwd: h.neighbour,
+        env,
+        newSessionId: () => CHILD,
+        sources,
+      });
+    expect(plan([PUBLIC_SESSION]).kind).toBe('public');
+    expect(plan([null, '']).kind).toBe('none');
+    expect(markSessionPrivate(PRIVATE_SESSION, h.env).kind).toBe('marked');
+    expect(plan([PUBLIC_SESSION, PRIVATE_SESSION])).toMatchObject({
+      childSessionId: CHILD,
+      kind: 'private',
+      parentSessionId: PRIVATE_SESSION,
+    });
+    // D3: an unreadable user config means the parent cannot be told.
+    const broken = harness('not-json');
+    expect(plan([PUBLIC_SESSION], broken.env).kind).toBe('private');
+  });
+
+  test('thread private --check in the child names the private session that started it', () => {
+    const h = harness();
+    expect(markSessionPrivate(CHILD, h.env, now, PRIVATE_SESSION).kind).toBe(
+      'marked',
+    );
+    const printed: string[] = [];
+    spies.push(
+      spyOn(console, 'log').mockImplementation((line: unknown) => {
+        printed.push(String(line));
+      }),
+    );
+    const exit = runThreadPrivate({
+      check: true,
+      cwd: h.neighbour,
+      env: h.env,
+      sessionId: CHILD,
+    });
+    expect(exit).toBe(0);
+    expect(printed.join('\n')).toContain(
+      `it was started by private session ${PRIVATE_SESSION}`,
+    );
+  });
+
+  test('D4: a report that continues a private session’s thread is private, and writes nothing', async () => {
+    const h = harness();
+    expect(markSessionPrivate(PRIVATE_SESSION, h.env).kind).toBe('marked');
+    seedIssues(h, [
+      {
+        id: 'jl-t9',
+        metadata: {cwd: h.neighbour, sessionId: PRIVATE_SESSION},
+        status: 'in_progress',
+        title: 'the predecessor',
+        type: 'thread',
+      },
+    ]);
+    const outcome = await writeReportToBd({
+      ctx: bdContext(h.env),
+      facts: factsFor(PUBLIC_SESSION, h.neighbour, now),
+      payload: {...validPayload().payload, continuesFrom: 'jl-t9'},
+      sessionId: PUBLIC_SESSION,
+    });
+    expect(outcome.status).toBe('private');
+    if (outcome.status === 'private') {
+      expect(outcome.reason).toContain('jl-t9');
+    }
+    expect(writesIn(h)).toEqual([]);
+  });
+
+  test('D4 NEGATIVE CONTROL: the same report continuing a public thread is written', async () => {
+    const h = harness();
+    seedIssues(h, [
+      {
+        id: 'jl-t9',
+        metadata: {cwd: h.neighbour, sessionId: PRIVATE_SESSION},
+        status: 'in_progress',
+        title: 'the predecessor',
+        type: 'thread',
+      },
+    ]);
+    const outcome = await writeReportToBd({
+      ctx: bdContext(h.env),
+      facts: factsFor(PUBLIC_SESSION, h.neighbour, now),
+      payload: {...validPayload().payload, continuesFrom: 'jl-t9'},
+      sessionId: PUBLIC_SESSION,
+    });
+    expect(outcome.status).toBe('written');
   });
 });

@@ -153,7 +153,7 @@ function resolveInChild(
   const run = spawnSync(process.execPath, [script], {
     encoding: 'utf8',
     env,
-    timeout: 30_000,
+    timeout: 60_000,
   });
   if (run.status !== 0)
     throw new Error(`child exit ${run.status}: ${run.stderr}`);

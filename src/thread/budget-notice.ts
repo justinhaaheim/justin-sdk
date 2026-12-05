@@ -1,0 +1,190 @@
+/**
+ * THE BUDGET HEADS-UPS (home-base-5pvrz.4, epic home-base-5pvrz B4).
+ *
+ * When a session chain's spend first reaches warnPercent (75) of its budget,
+ * and again when it reaches 100 %, the session gets ONE notice per threshold
+ * per budget level. A grant raises the level, so both thresholds can fire
+ * again. What was sent is recorded in `<threads state dir>/budget/notices/
+ * <chain root>.json`, so a notice is never repeated; the brake reads the same
+ * record to learn when the chain was told (budget-brake.ts, the conductor's
+ * TOLD BEFORE PAUSED rule).
+ *
+ * Justin, 2026-12-05 (Q500): "let's make it clear that this is just a heads
+ * up, not a blocker. We ran into an issue when we starting notifying claude
+ * code of its token usage every 100k tokens that claude started interpreting
+ * that as needing to stop right away, or needing to guess/anticipate a hard
+ * token boundary that didn't exist." So the text is a FIXED template, tested
+ * word for word in tests/thread-budget-brake.test.ts.
+ */
+
+import type {EnvLike} from './paths';
+
+import {randomBytes} from 'node:crypto';
+import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+
+import {budgetDir} from './budget-ledger';
+
+/** Minutes between the 100 % heads-up and the earliest pause (TOLD BEFORE PAUSED). */
+export const TOLD_BEFORE_PAUSE_MINUTES = 15;
+
+export type NoticeThreshold = 'full' | 'warn';
+
+export interface SentNotice {
+  at: string;
+  /** The budget level it was sent at: default plus grants. */
+  budgetUsd: number;
+  /** The percent it fired at: warnPercent, or 100. */
+  percent: number;
+  sessionId: string;
+  spentUsd: number;
+  threshold: NoticeThreshold;
+}
+
+export interface NoticeRecord {
+  chainRoot: string;
+  sent: SentNotice[];
+  version: 1;
+}
+
+export function noticesPath(chainRoot: string, env: EnvLike): string {
+  return join(budgetDir(env), 'notices', `${chainRoot}.json`);
+}
+
+export type NoticeRecordRead =
+  | {kind: 'failed'; reason: string}
+  | {kind: 'none'}
+  | {kind: 'read'; record: NoticeRecord};
+
+function isSentNotice(value: unknown): value is SentNotice {
+  if (value == null || typeof value !== 'object') return false;
+  const one = value as Record<string, unknown>;
+  return (
+    typeof one.at === 'string' &&
+    typeof one.budgetUsd === 'number' &&
+    typeof one.percent === 'number' &&
+    typeof one.sessionId === 'string' &&
+    typeof one.spentUsd === 'number' &&
+    (one.threshold === 'full' || one.threshold === 'warn')
+  );
+}
+
+/** Read a chain's record. A file of the wrong shape is `failed`, never `none`. */
+export function readNoticeRecord(
+  chainRoot: string,
+  env: EnvLike,
+): NoticeRecordRead {
+  const path = noticesPath(chainRoot, env);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as {code?: string}).code === 'ENOENT') return {kind: 'none'};
+    return {kind: 'failed', reason: `${path}: ${String(error)}`};
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<NoticeRecord> | null;
+    if (
+      parsed?.version !== 1 ||
+      parsed.chainRoot !== chainRoot ||
+      !Array.isArray(parsed.sent) ||
+      !parsed.sent.every(isSentNotice)
+    ) {
+      return {kind: 'failed', reason: `${path}: not a notice record`};
+    }
+    return {kind: 'read', record: parsed as NoticeRecord};
+  } catch (error) {
+    return {kind: 'failed', reason: `${path}: ${String(error)}`};
+  }
+}
+
+/** Write by tmp + rename: a reader sees the old record or the new one, whole. */
+export function writeNoticeRecord(record: NoticeRecord, env: EnvLike): void {
+  const path = noticesPath(record.chainRoot, env);
+  mkdirSync(dirname(path), {recursive: true});
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  renameSync(tmp, path);
+}
+
+/** Two budget levels are the same within half a cent. */
+function sameLevel(a: number, b: number): boolean {
+  return Math.abs(a - b) < 0.005;
+}
+
+/** The notice of this threshold sent at this budget level, or null. */
+export function sentNotice(
+  record: NoticeRecord | null,
+  threshold: NoticeThreshold,
+  budgetUsd: number,
+): SentNotice | null {
+  if (record == null) return null;
+  return (
+    record.sent.find(
+      (one) =>
+        one.threshold === threshold && sameLevel(one.budgetUsd, budgetUsd),
+    ) ?? null
+  );
+}
+
+export interface DueNotice {
+  /** Every threshold this notice settles: a chain first seen past 100 % is not told 75 % as well. */
+  marks: NoticeThreshold[];
+  /** The notice to send. */
+  threshold: NoticeThreshold;
+}
+
+/** Which notice is due now, if any (pure). */
+export function dueNotice(input: {
+  budgetUsd: number;
+  percent: number;
+  record: NoticeRecord | null;
+  warnPercent: number;
+}): DueNotice | null {
+  const {budgetUsd, percent, record} = input;
+  const warnSent = sentNotice(record, 'warn', budgetUsd) != null;
+  if (percent >= 100 && sentNotice(record, 'full', budgetUsd) == null) {
+    return {marks: warnSent ? ['full'] : ['full', 'warn'], threshold: 'full'};
+  }
+  if (percent >= input.warnPercent && !warnSent) {
+    return {marks: ['warn'], threshold: 'warn'};
+  }
+  return null;
+}
+
+function money(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/** The command a session runs to ask for more, as every text here spells it. */
+export const BUDGET_ASK_COMMAND =
+  "bun run justin-sdk thread budget ask --usd <N> --why '<what you will build, why it is worth it, how you estimated>'";
+
+/** The heads-up, a fixed template (B4). Tested word for word. */
+export function noticeText(input: {
+  budgetUsd: number;
+  graceMinutes: number;
+  isMayor: boolean;
+  percent: number;
+  spentAtLeast: boolean;
+  spentUsd: number;
+  threshold: NoticeThreshold;
+}): string {
+  const spent = `${input.spentAtLeast ? 'at least ' : ''}${money(input.spentUsd)}`;
+  const lines = [
+    `Budget heads-up: this session chain has spent ${spent} of its ${money(input.budgetUsd)} usage budget (${Math.floor(input.percent)} %).`,
+    '',
+    'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
+    '',
+    `If you expect to need more, run \`${BUDGET_ASK_COMMAND}\`, send the push text it prints with your PushNotification tool, then carry on.`,
+  ];
+  if (input.threshold === 'full') {
+    lines.push(
+      '',
+      input.isMayor
+        ? 'This chain has reached its budget. The mayor is never paused.'
+        : `This chain has reached its budget. If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`,
+    );
+  }
+  return lines.join('\n');
+}

@@ -515,6 +515,48 @@ describe('runThreadStopCheck', () => {
     expect(clear.value.decision.why).toBe('notRecorded');
   });
 
+  test('a session the chain budget has paused is let stop (home-base-5pvrz.5)', () => {
+    // A fresh fixture per case: a blocked Stop leaves state that changes the
+    // next Stop's verdict.
+    const stopWith = (mode: string, paused: boolean) => {
+      const fixture = armedSandbox(true);
+      const dir = join(fixture.state.path, 'budget', 'brake');
+      mkdirSync(dir, {recursive: true});
+      writeFileSync(
+        join(dir, `${SESSION_ID}.json`),
+        JSON.stringify({
+          computedAtMs: 0,
+          mode,
+          paused,
+          sessionId: SESSION_ID,
+          verdict: {kind: 'unknown', reason: 'fixture'},
+          version: 1,
+        }),
+      );
+      return capture(() =>
+        runThreadStopCheck({env: fixture.env, stdin: payload(fixture)}),
+      );
+    };
+    const paused = stopWith('enforce', true);
+    expect(paused.value.exitCode).toBe(0);
+    expect(paused.value.decision.why).toBe('budgetPaused');
+    expect(paused.captured.out).toBe('');
+    // A budget state that is not paused, or not enforce, changes nothing:
+    // the session is blocked as before.
+    for (const [mode, isPaused] of [
+      ['enforce', false],
+      ['notify', true],
+    ] as const) {
+      const other = stopWith(mode, isPaused);
+      expect({exit: other.value.exitCode, isPaused, mode}).toEqual({
+        exit: 2,
+        isPaused,
+        mode,
+      });
+      expect(other.value.decision.why).toBe('notRecorded');
+    }
+  });
+
   test('a subagent Stop is never blocked', () => {
     const fixture = armedSandbox(true);
     const run = capture(() =>

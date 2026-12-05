@@ -81,7 +81,8 @@ afterEach(() => {
  * the suite instead of reading it. The generous number is deliberate: these
  * assertions are about git's behaviour, never about speed.
  */
-const GIT_FIXTURE_TIMEOUT_MS = 30_000;
+// Raised from 30 s to the suite timeout of `bun run test`, 60 s, so it is never below it (home-base-2lwge D3).
+const GIT_FIXTURE_TIMEOUT_MS = 60_000;
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {cwd, encoding: 'utf-8', stdio: 'pipe'});

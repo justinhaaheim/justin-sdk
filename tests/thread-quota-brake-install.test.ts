@@ -27,6 +27,7 @@ import {guardRegistration} from '../src/thread/guard-registration';
 import {
   stepThreadHooks,
   THREAD_BRAKE_HOOK_COMMAND,
+  THREAD_BUDGET_HOOK_COMMAND,
   THREAD_GUARD_HOOK_COMMAND,
 } from '../src/thread-hooks-setup';
 import {createSandbox} from './sandbox';
@@ -166,6 +167,9 @@ describe('install follows componentConfig.thread.quota.mode', () => {
         matcher: 'Bash',
       },
       {hooks: [{command: THREAD_BRAKE_HOOK_COMMAND, type: 'command'}]},
+      // The chain budget's hook (home-base-5pvrz.4): its mode is not off by
+      // default, so a per-handler repo carries its every-tool entry too.
+      {hooks: [{command: THREAD_BUDGET_HOOK_COMMAND, type: 'command'}]},
     ]);
     expect(doctor(root, env)).toEqual(CLEAN);
     expect(guardRegistration({env, roots: [root]}).kind).toBe('registered');

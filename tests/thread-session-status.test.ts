@@ -57,6 +57,7 @@ import {
   renderSessionShow,
   renderThreadStatus,
   routesToLegacyThread,
+  sessionModelOfLoad,
   USER_MESSAGE_CUT,
 } from '../src/thread/session-report';
 import {describeStageOutcome, markStage} from '../src/thread/session-stage';
@@ -2882,5 +2883,48 @@ describe('the CLI', () => {
     const good = cli(w, ['stage', filed.id, 'tested']);
     expect(good.code).toBe(0);
     expect(good.out).toContain('Stage reached: tested (next: built)');
+  });
+});
+
+// home-base-en116 D6 (AC4): `thread show` names the session's model.
+describe('home-base-en116: thread show names the session’s model', () => {
+  test('the model and effort of its newest reply, read from its transcript, after Related epics', async () => {
+    const w = questionOnly();
+    const load = await report(w, false);
+    const out = renderSessionShow(load, {
+      full: false,
+      model: sessionModelOfLoad(load),
+      now: NOW,
+      related: relatedEpicsOf(load),
+      style: PLAIN_STYLE,
+      timeZone: TZ,
+    });
+    expect(out).toContain(
+      `**Model:**\n\nclaude-opus-5, effort not recorded in its transcript (its newest reply, ${at('09:05')})`,
+    );
+    expect(out.indexOf('**Related epics:**')).toBeLessThan(
+      out.indexOf('**Model:**'),
+    );
+    expect(out.indexOf('**Model:**')).toBeLessThan(
+      out.indexOf('**From Claude:**'),
+    );
+  });
+
+  test('no transcript: the model is not known, and it says why', async () => {
+    const w = questionOnly();
+    rmSync(join(w.sb.path, 'projects'), {force: true, recursive: true});
+    const load = await report(w, false);
+    const out = renderSessionShow(load, {
+      full: false,
+      model: sessionModelOfLoad(load),
+      now: NOW,
+      related: relatedEpicsOf(load),
+      style: PLAIN_STYLE,
+      timeZone: TZ,
+    });
+    expect(out).toContain(
+      '**Model:**\n\n⚠️ Not known: its transcript was not found.',
+    );
+    expect(out).not.toContain('claude-opus-5');
   });
 });

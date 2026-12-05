@@ -70,6 +70,14 @@
  *   refusal is not one the mayor retries.
  * - The route b alternative, a persistent `claude remote-control` server, is
  *   home-base-pa2s and is not built here.
+ * - Privacy (home-base-eckbt D1, D2): when the session running it is private
+ *   (privacy.ts's verdict for CLAUDE_CODE_SESSION_ID, unknown counting as
+ *   private), the new session is private too. Its id is chosen here, marked
+ *   private after the ping and before anything is typed, and typed as
+ *   `claude --session-id <uuid>`, so its capture and the backfill find the
+ *   mark from its first prompt. A mark that cannot be written is exit 2 and
+ *   nothing opens. A public launcher, or none, types exactly what it did
+ *   before. --dry-run marks nothing and says what a real run would mark.
  * - Access (home-base-11ya7.9): it refuses with exit 2, before anything else
  *   and with --dry-run too, unless componentConfig.thread.spawn.allowed is on
  *   in the repo it runs in. Only home-base turns it on, for the mayor.
@@ -82,7 +90,7 @@ import type {ChainReaders} from './handoff-chain';
 import type {EnvLike} from './paths';
 import type {SessionMarks} from './session-name';
 
-import {randomBytes} from 'node:crypto';
+import {randomBytes, randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
@@ -114,7 +122,9 @@ import {
   SUCCESSOR_TIMEOUT_MS,
   waitForSuccessor,
 } from './handoff-successor';
+import {childPrivacy, childPrivacyText, markChildPrivate} from './privacy';
 import {
+  kickoffFileWord,
   liveSocketPath,
   socketSettingsJson,
   TYPED_COMMAND_BYTE_LIMIT,
@@ -125,6 +135,7 @@ import {
 import {
   CHAIN_NAME_RESERVATION_ENV,
   CONTINUES_ENV,
+  SID_LABEL_PREFIX,
   SPAWN_KICKOFF_ENV,
   SPAWNED_BY_SESSION_ENV,
 } from './session-bead';
@@ -133,6 +144,7 @@ import {NO_MARKS, SESSION_NAME_LIMIT, sessionName} from './session-name';
 import {sessionIdFrom} from './session-select';
 import {spawnGate, spawnUsageUnknownValue} from './spawn-gate';
 import {checkKickoffHolders, holdersRefusalLines} from './spawn-holders';
+import {EFFORT_LEVELS_TEXT, isEffortLevel} from './transcript-model';
 import {describeNewWorkspaceRecord, recordNewWorkspace} from './workspace-name';
 
 export interface SpawnOptions {
@@ -152,6 +164,8 @@ export interface SpawnOptions {
   /** The directory the new session starts in, as typed (`~` allowed). */
   dir: string | null;
   dryRun: boolean;
+  /** `claude --effort` (home-base-en116 D5); absent or null: claude's own default. */
+  effort?: null | string;
   env?: EnvLike;
   /**
    * The first prompt, handed to `claude` as its positional argument so the
@@ -161,7 +175,10 @@ export interface SpawnOptions {
    * prompt.
    */
   kickoff: string | null;
-  /** `claude --model`; null: claude's own default. */
+  /**
+   * `claude --model`; null: claude's own default. A spawn starts new work, so
+   * unlike a handoff it does not inherit the caller's model (home-base-en116 D7).
+   */
   model: string | null;
   /** The title after the tag and any marks; null: "new session <dir basename>". */
   name: string | null;
@@ -181,6 +198,11 @@ export interface SpawnDeps {
   gate: typeof spawnGate;
   /** The already-held check (home-base-5uu56.2.4), behind its knob. */
   holders: typeof checkKickoffHolders;
+  /**
+   * home-base-eckbt D2: the id a private launcher's new session gets
+   * (randomUUID unless injected).
+   */
+  newSessionId: () => string;
   /** What --continues reads for its marks; the real ones read through br. */
   numberReaders: ChainReaders;
   run: CmuxRunner;
@@ -466,6 +488,59 @@ export function spawnWorkspaceName(
   return sessionName(tag, name ?? `new session ${basename(dir)}`, marks);
 }
 
+/** The br readers `--continues` reads its bead with: the new dir's, then cwd's. */
+export function spawnReaders(input: {
+  cwd: string;
+  dir: string;
+  env: EnvLike;
+}): ChainReaders {
+  const fallbackDbs = [input.dir, input.cwd].flatMap((from) => {
+    const space = findBeadsWorkspace(from);
+    return space.kind === 'found' ? [space.db] : [];
+  });
+  return realHandoffNumberReaders({env: input.env, fallbackDbs});
+}
+
+/**
+ * home-base-eckbt.1 D1, D2: the session a `--continues <bead>` spawn
+ * continues, from that bead's `sid:` label, so its privacy is a source of the
+ * new session's, as the session handed off is for `thread handoff`. A bead
+ * that cannot be read, or that names no session, is `unknown`: the new
+ * session is then private (privacy.ts D3).
+ */
+export type ContinuedSession =
+  | {kind: 'found'; sessionId: string}
+  | {kind: 'unknown'; reason: string};
+
+export function continuedSession(
+  continues: string,
+  readers: ChainReaders,
+): ContinuedSession {
+  const read = readers.showBead(continues);
+  if (read.kind !== 'found') {
+    return {
+      kind: 'unknown',
+      reason: `the bead it continues, ${continues}, could not be read (${read.reason})`,
+    };
+  }
+  const sids = [
+    ...new Set(
+      read.labels
+        .filter((label) => label.startsWith(SID_LABEL_PREFIX))
+        .map((label) => label.slice(SID_LABEL_PREFIX.length))
+        .filter((id) => id !== ''),
+    ),
+  ];
+  const [only] = sids;
+  if (sids.length !== 1 || only == null) {
+    return {
+      kind: 'unknown',
+      reason: `the bead it continues, ${continues}, names ${sids.length === 0 ? 'no session' : `${sids.length} sessions`} (its ${SID_LABEL_PREFIX} labels)`,
+    };
+  }
+  return {kind: 'found', sessionId: only};
+}
+
 /**
  * The marks of a session started with `--continues <bead>`: that bead's number
  * plus 1, and its mayor label (home-base-6n7my.2 D9). A bead that cannot be read
@@ -481,11 +556,7 @@ export function spawnMarks(input: {
 }): SessionMarks {
   const {continues, env} = input;
   if (continues == null) return NO_MARKS;
-  const fallbackDbs = [input.dir, input.cwd].flatMap((from) => {
-    const space = findBeadsWorkspace(from);
-    return space.kind === 'found' ? [space.db] : [];
-  });
-  const readers = input.readers ?? realHandoffNumberReaders({env, fallbackDbs});
+  const readers = input.readers ?? spawnReaders(input);
   const read = readers.showBead(continues);
   if (read.kind !== 'found') return {handoff: 'unknown', mayor: false};
   const {labels} = read;
@@ -556,18 +627,6 @@ export function longestSpawnPlan(
 }
 
 /**
- * The typed word that becomes claude's prompt: the kickoff file's bytes, read
- * by the new pane's shell (home-base-8vywn). Inside double quotes the result
- * is one word, with no splitting, globbing or further expansion. `command`
- * skips any alias or function named cat (a cat aliased to bat would be read
- * instead). Command substitution drops trailing newlines; the kickoff is
- * trimmed before it is written, so it has none to lose.
- */
-export function kickoffFileWord(path: string): string {
-  return `"$(command cat -- ${zshWord(path)})"`;
-}
-
-/**
  * Write the kickoff file: null when written, else why not. `wx`: an existing
  * file is never overwritten, since each one is a record.
  */
@@ -613,11 +672,20 @@ export function spawnCommand(input: {
   chainNameReservation?: string | null;
   /** `--continues <bead>`: typed as JUSTIN_SDK_CONTINUES (home-base-npbse.1.2). */
   continues?: string | null;
+  /** `claude --effort` (home-base-en116 D5); absent or null: not typed. */
+  effort?: null | string;
   /** The file holding the first prompt; null: no kickoff. */
   kickoffFile: string | null;
   model: string | null;
   name: string;
   remoteControl: boolean;
+  /**
+   * home-base-eckbt D2: the new session's pre-assigned id, typed as
+   * `claude --session-id <uuid>`, only when the session running `thread
+   * spawn` is private (its mark is written before this is typed). null: no
+   * --session-id, the command as before.
+   */
+  sessionId?: string | null;
   /** The session running `thread spawn`, or null outside one. */
   spawnedBySession?: string | null;
 }): string {
@@ -639,7 +707,12 @@ export function spawnCommand(input: {
   // home-base-v8z8d.3: always auto mode, first among the flags as in the
   // handoff successor's command (D7 there). No knob: Justin, 2026-11-11.
   const words = ['claude', '--permission-mode', SPAWN_PERMISSION_MODE];
+  // home-base-eckbt: the shared word order with home-base-en116 is
+  // --permission-mode, [--session-id], [--model], [--effort],
+  // [--remote-control], --name, [prompt].
+  if (input.sessionId != null) words.push('--session-id', input.sessionId);
   if (input.model != null) words.push('--model', input.model);
+  if (input.effort != null) words.push('--effort', input.effort);
   if (input.remoteControl) words.push('--remote-control', input.name);
   // home-base-6n7my.2 D9: always, so the title carries the marks with or without
   // Remote Control, the same as a handoff's successor.
@@ -685,6 +758,13 @@ export async function spawnSession(
   if (name === '') return stop(2, '--name needs at least one word');
   const model = options.model == null ? null : options.model.trim();
   if (model === '') return stop(2, '--model needs a model name');
+  const effort = options.effort == null ? null : options.effort.trim();
+  if (effort != null && !isEffortLevel(effort)) {
+    return stop(
+      2,
+      `--effort ${JSON.stringify(effort)} is not a level claude takes: ${EFFORT_LEVELS_TEXT}`,
+    );
+  }
   const kickoff = options.kickoff == null ? null : options.kickoff.trim();
   if (kickoff === '') return stop(2, '--kickoff needs the text of a prompt');
   // home-base-8vywn: no program argument can carry a NUL byte, so claude
@@ -720,17 +800,47 @@ export async function spawnSession(
 
   // ---- the plan: every argument, before cmux is touched ----
   const continues = options.continues ?? null;
+  // One set of readers for the marks and the continued session's privacy.
+  const readers =
+    continues == null
+      ? null
+      : (deps.numberReaders ?? spawnReaders({cwd, dir, env}));
   const marks = spawnMarks({
     continues,
     cwd,
     dir,
     env,
-    ...(deps.numberReaders != null ? {readers: deps.numberReaders} : {}),
+    ...(readers != null ? {readers} : {}),
   });
+  // home-base-eckbt.1 D1: the continued session is a privacy source too.
+  const continued =
+    continues == null || readers == null
+      ? null
+      : continuedSession(continues, readers);
   const {remoteControl} = options;
   // D8: the session running this, so the child links to it (item 3).
   const parent = sessionIdFrom(null, env);
   const spawnedBySession = parent.ok ? parent.id : null;
+  // home-base-eckbt D1, D2: a session started by a private session is private
+  // itself. Its id is chosen here and marked before the command is typed;
+  // a public launcher (or none) types exactly the command it typed before.
+  const privacy = childPrivacy({
+    cwd,
+    env,
+    newSessionId: deps.newSessionId ?? randomUUID,
+    sources: [
+      spawnedBySession,
+      continued?.kind === 'found' ? continued.sessionId : null,
+    ],
+    // home-base-eckbt.1 D2: a continued bead that names no session, or
+    // cannot be read, makes the new session private.
+    unknown:
+      continued?.kind === 'unknown' && continues != null
+        ? {from: continues, reason: continued.reason}
+        : null,
+  });
+  const childSessionId =
+    privacy.kind === 'private' ? privacy.childSessionId : null;
   const now = options.now ?? new Date();
   // One random part names the kickoff file and the chain-name reservation,
   // so the registry line and the kickoff can be traced to one spawn.
@@ -766,10 +876,12 @@ export async function spawnSession(
     const command = spawnCommand({
       chainNameReservation: chain == null ? null : reservationId,
       continues,
+      effort,
       kickoffFile: kickoffPlan?.path ?? null,
       model,
       name: workspaceName,
       remoteControl,
+      sessionId: childSessionId,
       spawnedBySession,
     });
     const spawnArgs = ['new-workspace', '--name', workspaceName];
@@ -784,9 +896,15 @@ export async function spawnSession(
     reservationId == null ? planFor(null) : longestSpawnPlan(planFor);
   const tooLong = typedCommandTooLong(longest.command);
   if (tooLong != null) {
+    // home-base-eckbt: the --session-id of a private launch is never dropped
+    // to fit; the launch is refused instead.
+    const privateWords =
+      childSessionId == null
+        ? ''
+        : ' The --session-id that keeps the new session private counts too, and is never dropped to fit.';
     return stop(
       2,
-      `${tooLong}${reservationId == null ? '' : ' with the longest chain name it could reserve'}. Shorten --model or --name, or XDG_STATE_HOME (the kickoff file's directory); the kickoff's own length does not count, because it is not typed. Nothing was written or opened.`,
+      `${tooLong}${reservationId == null ? '' : ' with the longest chain name it could reserve'}. Shorten --model or --name, or XDG_STATE_HOME (the kickoff file's directory); the kickoff's own length does not count, because it is not typed.${privateWords} Nothing was written or opened.`,
     );
   }
   const sizeValue = (plan: SpawnPlan): string => {
@@ -808,6 +926,16 @@ export async function spawnSession(
       {label: 'Window', value: window.text},
     ];
     if (chain != null) list.push({label: 'Chain name', value: chain});
+    // home-base-eckbt: said only when private, so a public launch's output
+    // is what it was.
+    if (privacy.kind === 'private') {
+      list.push({
+        label: 'Private',
+        value: options.dryRun
+          ? `${childPrivacyText(privacy)}. This dry run marked nothing; a real run picks its own id and marks it before it opens the workspace.`
+          : childPrivacyText(privacy),
+      });
+    }
     if (kickoffPlan != null) {
       list.push({
         label: 'Kickoff file',
@@ -918,6 +1046,21 @@ export async function spawnSession(
     return withUsage(
       stop(2, `cmux cannot be reached: ${ping.reason}\n${hint}`),
     );
+  }
+
+  // ---- 2a. home-base-eckbt D2: the new session's private mark, after the
+  // ping (as the kickoff file, below) and before anything is typed. FAIL
+  // CLOSED: a mark that cannot be written starts nothing. ----
+  if (privacy.kind === 'private') {
+    const marked = markChildPrivate(privacy, env, now);
+    if (marked.kind === 'failed') {
+      return withUsage(
+        stop(
+          2,
+          `the session running this (${privacy.parentSessionId}) is private, so the new session must be marked private before it starts, and its mark ${marked.path} could not be written: ${marked.error}. Nothing was opened.`,
+        ),
+      );
+    }
   }
 
   // ---- 2b. the kickoff file (home-base-8vywn): only now, after the ping,

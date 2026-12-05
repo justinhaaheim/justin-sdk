@@ -14,9 +14,10 @@
  * checkout — see the `no leak` describe at the bottom, which asserts it.
  */
 
-import {afterEach, describe, expect, test} from 'bun:test';
+import {afterAll, afterEach, beforeAll, describe, expect, test} from 'bun:test';
 import {execSync} from 'child_process';
-import {existsSync, readFileSync, writeFileSync} from 'fs';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
+import {tmpdir} from 'os';
 import {join} from 'path';
 
 import {expandTargets, runAdd} from '../src/add';
@@ -26,10 +27,12 @@ import {hookEntriesCheckResult} from '../src/doctor';
 import {type DryRun} from '../src/hook-entries-check';
 import {dispatchCommand, HOOK_HANDLERS} from '../src/hook-registry';
 import {UNGATED_EVENTS, UNGATED_HANDLERS} from '../src/hook-entries';
+import {handlersByKnob} from '../src/hook-knobs';
 import {runInit} from '../src/init';
 import {planInstall, runInstall} from '../src/install';
 import {buildComponentListing, renderComponentListing} from '../src/list';
 import {removeComponent, runRemove} from '../src/remove';
+import {THREAD_BUDGET_HOOK_COMMAND} from '../src/thread-hooks-setup';
 import {TIME_CHECK_HOOK_COMMAND} from '../src/time-check-setup';
 import {createProjectSandbox, createSandbox, type Sandbox} from './sandbox';
 
@@ -933,6 +936,20 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
     );
   }
 
+  // The knobs resolve from the USER config file too (hook-knobs.ts), so install
+  // and doctor read an empty one here: what this repo gets is the defaults and
+  // its own project config, on Justin's machine as anywhere else.
+  const savedXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const emptyXdg = mkdtempSync(join(tmpdir(), 'jsdk-lifecycle-xdg-'));
+  beforeAll(() => {
+    process.env.XDG_CONFIG_HOME = emptyXdg;
+  });
+  afterAll(() => {
+    if (savedXdgConfigHome == null) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = savedXdgConfigHome;
+    rmSync(emptyXdg, {force: true, recursive: true});
+  });
+
   // Five since the file-access audit log (home-base-n1qy7.15.1) gave every
   // repo a PreToolUse entry.
   test('a per-handler repo moves to the five dispatcher entries, and doctor expects them', async () => {
@@ -951,6 +968,12 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
       captureOutput(() =>
         runInstall({projectRoot: sb.path, sdkRepoUrl: sdkRemote()}),
       );
+    // Doctor reads the knobs as `doctor` itself does (doctor.ts HOOK_ENTRIES).
+    const doctor = () =>
+      hookEntriesCheckResult(sb.path, {
+        byKnob: handlersByKnob(sb.path),
+        dryRun: DRY_OK,
+      });
 
     // 1. The repo as an older SDK installed it: one entry per handler.
     expect((await install()).value).toBe(0);
@@ -958,21 +981,32 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
       (h) => h.component === 'base-setup' || components.includes(h.component),
     );
     expect(perHandler).toHaveLength(UNGATED_HANDLERS.length);
-    for (const handler of perHandler) {
+    // Every ungated handler, and the chain budget's hook (home-base-5pvrz.4),
+    // whose componentConfig.thread.budget.mode is not off by default.
+    const written = handlersByKnob(sb.path).enabled.filter(
+      (h) => h.component === 'base-setup' || components.includes(h.component),
+    );
+    expect(written.map((h) => h.command)).toEqual(
+      HOOK_HANDLERS.filter(
+        (h) => h.knob == null || h.command === THREAD_BUDGET_HOOK_COMMAND,
+      ).map((h) => h.command),
+    );
+    for (const handler of written) {
       for (const {event} of handler.events) {
         expect(hookCommands(sb.path)[event]).toContain(handler.command);
       }
     }
-    // 11: quiet mode's session hook (home-base-9uobg.2) adds two.
-    expect(hookEntriesCheckResult(sb.path, {dryRun: DRY_OK})).toEqual({
-      message: 'per-handler: 11 SDK hook entries match what install writes',
+    // 11, and quiet mode's session hook (home-base-9uobg.2) adds two; 13 with
+    // the chain budget's PreToolUse and PostToolBatch entries.
+    expect(doctor()).toEqual({
+      message: 'per-handler: 13 SDK hook entries match what install writes',
       pass: true,
     });
 
     // 2. The new SDK reads a config with no hooks key, as every consumer's is.
     const configPath = join(sb.path, 'justin-sdk.config.json');
     writeFileSync(configPath, JSON.stringify({components}, null, 2) + '\n');
-    const before = hookEntriesCheckResult(sb.path, {dryRun: DRY_OK});
+    const before = doctor();
     expect(before.pass).toBe(false);
     expect(before.message).toContain(
       `with hooks.dispatch on, \`${dispatchCommand('Stop')}\` should run it`,
@@ -990,14 +1024,14 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
         expect(commands).not.toContain(handler.command);
       }
     }
-    for (const handler of perHandler) {
+    for (const handler of written) {
       for (const {event} of handler.events) {
         expect(out).toContain(
           `removed: .claude/settings.json ${event} hook (${handler.command}) — the ${event} dispatcher entry runs it now`,
         );
       }
     }
-    expect(hookEntriesCheckResult(sb.path, {dryRun: DRY_OK})).toEqual({
+    expect(doctor()).toEqual({
       message: 'dispatch: 5 SDK hook entries match what install writes',
       pass: true,
     });

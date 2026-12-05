@@ -431,12 +431,35 @@ export const SPAWN_DEFAULTS = {
 // ---------------------------------------------------------------------------
 
 /**
- * The estimates ledger. `estimates: true` is the default: Justin asked for it,
- * and it only records (feature-knobs rule: land it on). False: `thread
- * estimate` exits 3 and writes nothing; `thread estimates` reads either way.
+ * What the chain budget does (home-base-5pvrz.3, epic B10): `off` refuses
+ * `thread budget ask` (exit 3) and nothing else; `notify` is the heads-ups and
+ * the asks; `enforce` adds the brake (dispatch 4, home-base-5pvrz.4).
+ */
+export const BUDGET_MODES = ['off', 'notify', 'enforce'] as const;
+
+export type BudgetMode = (typeof BUDGET_MODES)[number];
+
+/**
+ * The estimates ledger (home-base-5pvrz.2) and the chain budget
+ * (home-base-5pvrz.3, epic B3 and B10).
+ *
+ * - `estimates: true`: Justin asked for it, and it only records (feature-knobs
+ *   rule: land it on). False: `thread estimate` exits 3 and writes nothing;
+ *   `thread estimates` reads either way.
+ * - `mode: 'enforce'`: heads-ups and the brake. Set 2026-12-05 by dispatch 4
+ *   (home-base-5pvrz.4), whose live test showed a real chain told, paused and unpaused by a grant (B10). 'notify' is heads-ups only.
+ * - `defaultUsd` and `mayorDefaultUsd`: $200 a chain, the mayor's the same
+ *   (Justin, Q500: "a budget for the mayor sessions just like all the other
+ *   ones"). Measured 2026-12-03 over 30 days: $200 covers 209 of 218
+ *   non-mayor chains.
+ * - `warnPercent: 75`: the first heads-up (B4, dispatch 4).
  */
 export const BUDGET_DEFAULTS = {
+  defaultUsd: 200,
   estimates: true,
+  mayorDefaultUsd: 200,
+  mode: 'enforce' as BudgetMode,
+  warnPercent: 75,
 } as const;
 
 // ---------------------------------------------------------------------------

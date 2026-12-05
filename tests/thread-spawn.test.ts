@@ -5,6 +5,7 @@
  */
 
 import type {CmuxCall} from '../src/thread/cmux';
+import type {ChainReaders} from '../src/thread/handoff-chain';
 import type {SpawnOptions} from '../src/thread/spawn';
 import type {Sandbox} from './sandbox';
 
@@ -36,6 +37,11 @@ import {
 import {resolveThreadConfig} from '../src/thread/config';
 import {SPAWN_DEFAULTS} from '../src/thread/defaults';
 import {
+  markSessionPrivate,
+  privateMarkPath,
+  privateSessionsDir,
+} from '../src/thread/privacy';
+import {
   TYPED_COMMAND_BYTE_LIMIT,
   typedCommandBytes,
   typedCommandTooLong,
@@ -56,6 +62,7 @@ import {
   prefixOfBeadId,
 } from '../src/thread/spawn-holders';
 import {resolveSpawnConfig} from '../src/thread/spawn-knob';
+import {childWrites} from './private-child-proof';
 import {createSandbox} from './sandbox';
 
 const SOCK = '/tmp/spawn-test/cmux.sock';
@@ -926,6 +933,59 @@ describe('thread spawn: the command and --remote-control', () => {
       '--name',
       `[SPWN] ${TRICKY}`,
     ]);
+  });
+
+  test('home-base-en116 D5: --effort is typed after --model, as claude --effort <level>', async () => {
+    const w = world();
+    const cmux = fakeCmux();
+    await spawnSession(
+      options(w, {effort: 'xhigh', model: 'opus', remoteControl: true}),
+      cmux,
+    );
+    const command = argAfter(cmux.calls[1], '--command') ?? '';
+    expect(zshWords(command)).toEqual([
+      '--permission-mode',
+      'auto',
+      '--model',
+      'opus',
+      '--effort',
+      'xhigh',
+      '--remote-control',
+      '[SPWN] new session tagged-repo',
+      '--name',
+      '[SPWN] new session tagged-repo',
+    ]);
+  });
+
+  test('home-base-en116 D5: an --effort claude does not take is refused, cmux never called', async () => {
+    const w = world();
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {effort: 'turbo'}), cmux);
+    expect(result.exitCode).toBe(2);
+    expect(result.lines.join('\n')).toContain(
+      'thread spawn: refused: --effort "turbo" is not a level claude takes: low, medium, high, xhigh or max',
+    );
+    expect(cmux.calls).toEqual([]);
+  });
+
+  test('home-base-en116 D7: with no --model or --effort a spawn types neither, even beside a transcript that names both', async () => {
+    const w = world();
+    const sid = '0a000000-1111-4222-8333-0000000000a1';
+    const projects = join(w.root, 'projects', 'p');
+    mkdirSync(projects, {recursive: true});
+    writeFileSync(
+      join(projects, `${sid}.jsonl`),
+      `${JSON.stringify({effort: 'max', message: {model: 'claude-opus-5-5'}, timestamp: '2030-01-01T09:00:00Z', type: 'assistant'})}\n`,
+    );
+    w.env.CLAUDE_CODE_SESSION_ID = sid;
+    w.env.CLAUDE_EFFORT = 'max';
+    w.env.JUSTIN_THREADS_TRANSCRIPTS_ROOT = join(w.root, 'projects');
+    const cmux = fakeCmux();
+    await spawnSession(options(w, {}), cmux);
+    const command = argAfter(cmux.calls[1], '--command') ?? '';
+    expect(command).toContain(`claude --permission-mode auto --name`);
+    expect(command).not.toContain('--model');
+    expect(command).not.toContain('--effort');
   });
 });
 
@@ -1987,5 +2047,250 @@ describe('thread spawn: the chain name from launch (home-base-9fp8c.2)', () => {
     );
     expect(refused.exitCode).toBe(2);
     expect(registryLines(w)).toHaveLength(taken.length + 1);
+  });
+});
+
+describe('thread spawn: a private session starts a private session (home-base-eckbt)', () => {
+  const PARENT = 'aaaaaaaa-1111-4111-8111-0000000000e1';
+  const CHILD = 'cccccccc-3333-4333-8333-0000000000e2';
+  const KICKOFF = 'Carry on with the confidential subject from the parent';
+
+  /** A world whose launching session is PARENT, marked private or not. */
+  function launcher(marked: boolean): World & {stateDir: string} {
+    const w = world();
+    w.env.CLAUDE_CODE_SESSION_ID = PARENT;
+    const stateDir = w.env.JUSTIN_THREADS_STATE_DIR ?? '';
+    if (marked) expect(markSessionPrivate(PARENT, w.env).kind).toBe('marked');
+    return {...w, stateDir};
+  }
+
+  /** The fake cmux, noting whether the child's mark existed when typed. */
+  function watchedCmux(w: World) {
+    const cmux = fakeCmux();
+    const seen: {markWhenTyped: boolean | null} = {markWhenTyped: null};
+    const run: typeof cmux.run = (args) => {
+      if (args[0] === 'new-workspace') {
+        seen.markWhenTyped = existsSync(privateMarkPath(CHILD, w.env));
+      }
+      return cmux.run(args);
+    };
+    return {calls: cmux.calls, newSessionId: () => CHILD, run, seen};
+  }
+
+  function typedCommand(calls: readonly string[][]): string {
+    const call = calls.find((args) => args[0] === 'new-workspace');
+    return argAfter(call, '--command') ?? '';
+  }
+
+  test('the child is marked private, naming its parent, BEFORE its command is typed, and starts as --session-id', async () => {
+    const w = launcher(true);
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(options(w, {kickoff: KICKOFF}), cmux);
+    expect(result.exitCode).toBe(0);
+    expect(cmux.seen.markWhenTyped).toBe(true);
+    const command = typedCommand(cmux.calls);
+    expect(zshWords(command)).toEqual([
+      '--permission-mode',
+      'auto',
+      '--session-id',
+      CHILD,
+      '--name',
+      '[SPWN] new session tagged-repo',
+      KICKOFF,
+    ]);
+    const mark = JSON.parse(
+      readFileSync(privateMarkPath(CHILD, w.env), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(mark).toMatchObject({inheritedFrom: PARENT, sessionId: CHILD});
+    const text = result.lines.join('\n');
+    expect(text).toContain('Private');
+    expect(text).toContain(`(${PARENT}) is private`);
+  });
+
+  test('AC2: the child capture and the backfill find it private, and the threads repo gets none of the parent text', async () => {
+    const w = launcher(true);
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(options(w, {kickoff: KICKOFF}), cmux);
+    expect(result.exitCode).toBe(0);
+    const proof = await childWrites({
+      cwd: w.tagged,
+      firstPrompt: KICKOFF,
+      sessionId: CHILD,
+      stateDir: w.stateDir,
+    });
+    expect(proof.capture).toBe('private');
+    expect(proof.skippedPrivate).toBe(1);
+    expect(proof.created).toBe(0);
+    expect(proof.writes).toEqual([]);
+    expect(proof.log).not.toContain(KICKOFF);
+  });
+
+  test('CONTROL: a public parent types the command it typed before, and its child (unmarked) IS written', async () => {
+    const w = launcher(false);
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(options(w, {kickoff: KICKOFF}), cmux);
+    expect(result.exitCode).toBe(0);
+    const command = typedCommand(cmux.calls);
+    const file = kickoffFileOf(command) ?? '';
+    // AC4: byte for byte the pre-eckbt command (see the D8 tests above).
+    expect(command).toBe(
+      `JUSTIN_SDK_SPAWNED_BY_SESSION=${PARENT} JUSTIN_SDK_SPAWN_KICKOFF=1 claude --permission-mode auto --name '[SPWN] new session tagged-repo' "$(command cat -- ${file})"`,
+    );
+    expect(result.lines.join('\n')).not.toContain('Private');
+    expect(existsSync(privateMarkPath(CHILD, w.env))).toBe(false);
+    // The proof can see a leak: an unmarked child's capture writes its text.
+    const proof = await childWrites({
+      cwd: w.tagged,
+      firstPrompt: KICKOFF,
+      sessionId: CHILD,
+      stateDir: w.stateDir,
+    });
+    expect(proof.capture).toBe('applied');
+    expect(proof.writes.length).toBeGreaterThan(0);
+  });
+
+  test('AC4: a spawn from no session marks nothing and types no --session-id', async () => {
+    const w = world();
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(options(w, {kickoff: KICKOFF}), cmux);
+    expect(result.exitCode).toBe(0);
+    expect(typedCommand(cmux.calls)).not.toContain('--session-id');
+    expect(existsSync(privateSessionsDir(w.env))).toBe(false);
+  });
+
+  test('AC3: a child mark that cannot be written refuses, and nothing is typed or opened', async () => {
+    const w = launcher(false);
+    // A FILE where the marks directory goes: the parent cannot be told
+    // (unknown is private), and the child's mark cannot be written.
+    mkdirSync(w.stateDir, {recursive: true});
+    writeFileSync(privateSessionsDir(w.env), 'not a directory\n');
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(options(w, {kickoff: KICKOFF}), cmux);
+    expect(result.exitCode).toBe(2);
+    expect(result.lines.join('\n')).toContain('could not be written');
+    expect(result.lines.join('\n')).toContain('Nothing was opened');
+    expect(cmux.calls.map((args) => args[0])).toEqual(['ping']);
+    expect(cmux.seen.markWhenTyped).toBeNull();
+  });
+
+  test('--dry-run says the child would be private and why, and marks nothing', async () => {
+    const w = launcher(true);
+    const cmux = watchedCmux(w);
+    const result = await spawnSession(
+      options(w, {dryRun: true, kickoff: KICKOFF}),
+      cmux,
+    );
+    expect(result.exitCode).toBe(0);
+    const text = result.lines.join('\n');
+    expect(text).toContain('This dry run marked nothing');
+    expect(text).toContain(`--session-id ${CHILD}`);
+    expect(existsSync(privateMarkPath(CHILD, w.env))).toBe(false);
+    expect(cmux.calls).toEqual([]);
+  });
+
+  test('a private launch that would pass the typed-line limit is refused; the --session-id is never dropped', async () => {
+    const w = launcher(false);
+    const probe = await spawnSession(
+      options(w, {dryRun: true, model: 'm'}),
+      fakeCmux(),
+    );
+    const bytes = Number(
+      /(\d+) bytes typed/u.exec(probe.lines.join('\n'))?.[1],
+    );
+    expect(bytes).toBeGreaterThan(0);
+    // A model that brings the public command to 990 bytes: under the limit
+    // alone, over it with ' --session-id <uuid>' (50 bytes).
+    const model = 'm'.repeat(1 + (990 - bytes));
+    const publicRun = await spawnSession(
+      options(w, {dryRun: true, model}),
+      fakeCmux(),
+    );
+    expect(publicRun.exitCode).toBe(0);
+    expect(markSessionPrivate(PARENT, w.env).kind).toBe('marked');
+    const privateRun = await spawnSession(
+      options(w, {dryRun: true, model}),
+      watchedCmux(w),
+    );
+    expect(privateRun.exitCode).toBe(2);
+    expect(privateRun.lines.join('\n')).toContain('never dropped to fit');
+  });
+});
+
+describe('thread spawn --continues: the continued session is a privacy source (home-base-eckbt.1)', () => {
+  const SPAWNER = 'bbbbbbbb-2222-4222-8222-0000000000e3';
+  const CONTINUED = 'aaaaaaaa-1111-4111-8111-0000000000e4';
+  const CHILD = 'cccccccc-3333-4333-8333-0000000000e5';
+  const BEAD = 'proj-x1';
+
+  /** Readers for --continues: the bead's labels, or a read that fails. */
+  function readers(
+    read: Awaited<ReturnType<ChainReaders['showBead']>>,
+  ): ChainReaders {
+    return {
+      readLog: () => ({kind: 'missing', path: '/nonexistent/log.jsonl'}),
+      showBead: () => read,
+    };
+  }
+
+  /** A public spawner (SPAWNER, unmarked) in a temp world. */
+  function spawner(): World {
+    const w = world();
+    w.env.CLAUDE_CODE_SESSION_ID = SPAWNER;
+    return w;
+  }
+
+  function typedCommand(calls: readonly string[][]): string {
+    const call = calls.find((args) => args[0] === 'new-workspace');
+    return argAfter(call, '--command') ?? '';
+  }
+
+  test('AC1: a public spawner continuing a private session starts a session marked private, inheriting from the continued one', async () => {
+    const w = spawner();
+    expect(markSessionPrivate(CONTINUED, w.env).kind).toBe('marked');
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {continues: BEAD}), {
+      ...cmux,
+      newSessionId: () => CHILD,
+      numberReaders: readers({kind: 'found', labels: [`sid:${CONTINUED}`]}),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(typedCommand(cmux.calls)).toContain(`--session-id ${CHILD}`);
+    expect(
+      JSON.parse(readFileSync(privateMarkPath(CHILD, w.env), 'utf8')),
+    ).toMatchObject({inheritedFrom: CONTINUED, sessionId: CHILD});
+  });
+
+  test('AC2: a continued bead that cannot be read, or names no session, makes the new session private and says why', async () => {
+    for (const [read, why] of [
+      [{kind: 'notFound', reason: 'no such bead'}, 'could not be read'],
+      [{kind: 'found', labels: ['session']}, 'names no session'],
+    ] as const) {
+      const w = spawner();
+      const cmux = fakeCmux();
+      const result = await spawnSession(options(w, {continues: BEAD}), {
+        ...cmux,
+        newSessionId: () => CHILD,
+        numberReaders: readers(read),
+      });
+      expect(result.exitCode).toBe(0);
+      expect(typedCommand(cmux.calls)).toContain(`--session-id ${CHILD}`);
+      expect(existsSync(privateMarkPath(CHILD, w.env))).toBe(true);
+      expect(result.lines.join('\n')).toContain(why);
+    }
+  });
+
+  test('AC3: a public spawner continuing a public session types the command it typed before', async () => {
+    const w = spawner();
+    const cmux = fakeCmux();
+    const result = await spawnSession(options(w, {continues: BEAD}), {
+      ...cmux,
+      newSessionId: () => CHILD,
+      numberReaders: readers({kind: 'found', labels: [`sid:${CONTINUED}`]}),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(typedCommand(cmux.calls)).toBe(
+      `JUSTIN_SDK_CONTINUES=${BEAD} JUSTIN_SDK_SPAWNED_BY_SESSION=${SPAWNER} claude --permission-mode auto --name '[SPWN][#?] new session tagged-repo'`,
+    );
+    expect(existsSync(privateSessionsDir(w.env))).toBe(false);
   });
 });

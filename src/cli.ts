@@ -105,6 +105,17 @@ if (hookEvent != null) {
   process.exit(await runThreadBrakeHook());
 } else if (
   argv[0] === 'thread' &&
+  argv[1] === 'budget' &&
+  argv[2] === 'hook' &&
+  argv.length === 3
+) {
+  // The chain budget's heads-ups and brake (home-base-5pvrz.4) run on EVERY
+  // tool call and tool batch where the budget is on: exactly `thread budget
+  // hook` must not load the command tree. `--help` goes to cli-main.
+  const {runThreadBudgetHook} = await import('./thread/budget-brake');
+  process.exit(await runThreadBudgetHook());
+} else if (
+  argv[0] === 'thread' &&
   argv[1] === 'nudge' &&
   (argv.length === 2 || explain)
 ) {

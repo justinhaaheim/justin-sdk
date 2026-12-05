@@ -295,7 +295,7 @@ describe('worktree-retire plan', () => {
     expect(changedEntries(before, snapshot(w.sb.path, [state]))).toContain(
       join(w.primary, '.git', 'worktrees', 'done', 'index'),
     );
-  }, 30_000);
+  }, 60_000);
 
   test('a failed process check makes every worktree ineligible, never eligible', async () => {
     const w = world();
@@ -313,7 +313,7 @@ describe('worktree-retire plan', () => {
     expect(out.join('')).toContain(
       'checking for live processes failed: lsof: denied',
     );
-  }, 30_000);
+  }, 60_000);
 
   test('an ignored file that is not a cache makes it ineligible', async () => {
     const w = world();
@@ -323,7 +323,7 @@ describe('worktree-retire plan', () => {
     expect(withFile.out).toContain(
       'ignored files that are not caches: tmp/ (1 file, 0 bytes)',
     );
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('worktree-retire run: refusals', () => {
@@ -351,7 +351,7 @@ describe('worktree-retire run: refusals', () => {
     expect(right.code).toBe(0);
     expect(existsSync(w.wt)).toBe(false);
     expect(branchExists(w, 'done')).toBe(true);
-  }, 30_000);
+  }, 60_000);
 });
 
 /** One change per case, made after the plan and before the run. */
@@ -440,7 +440,7 @@ describe('worktree-retire run: evidence changed since the plan', () => {
       expect(skipped.out).toContain('changed since the plan');
       expect(skipped.out).toContain(testCase.expect);
       expect(existsSync(join(w.sb.path, 'data'))).toBe(false);
-    }, 30_000);
+    }, 60_000);
   }
 });
 
@@ -497,7 +497,7 @@ describe('worktree-retire run: the beads copy', () => {
     );
     expect(log).toContain('"step":"beads-copy"');
     expect(log).toContain('"forced":false');
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('worktree-retire run: --force', () => {
@@ -509,7 +509,7 @@ describe('worktree-retire run: --force', () => {
     expect(result.code).toBe(0);
     expect(existsSync(w.wt)).toBe(false);
     expect(branchExists(w, 'done')).toBe(true);
-  }, 30_000);
+  }, 60_000);
 
   test('without a verified submodule, git refusing is a failure and --force is never tried', async () => {
     const w = world({submodule: true});
@@ -535,7 +535,7 @@ describe('worktree-retire run: --force', () => {
       forced: true,
       ok: true,
     });
-  }, 30_000);
+  }, 60_000);
 
   test('a removal that fails part-way reports what is left', async () => {
     const w = world();
@@ -546,7 +546,7 @@ describe('worktree-retire run: --force', () => {
     expect(existsSync(w.wt)).toBe(true);
     expect(result.out).toContain('git worktree remove failed');
     expect(result.out).toContain('the directory is still there');
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('the process check', () => {
@@ -577,7 +577,7 @@ describe('the process check', () => {
     } finally {
       child.kill();
     }
-  }, 30_000);
+  }, 60_000);
 
   // home-base-pp1vx.1.1.5 F5. Shapes measured 2026-11-21: inside the Claude
   // Code sandbox lsof listed zsh (the parent), bun and lsof, and nothing else.

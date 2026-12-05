@@ -68,6 +68,9 @@ function seedPredecessor(): FakeIssue[] {
       id: OLD_THREAD,
       metadata: {
         askIds: [OLD_ASK],
+        // home-base-eckbt D4: a report checks the privacy of the thread it
+        // continues, and a thread with no directory cannot be told (private).
+        cwd: '/tmp',
         reportCount: 3,
         reportedAt: '2026-09-18T22:00:00.000Z',
         sessionId: OLD_SESSION,

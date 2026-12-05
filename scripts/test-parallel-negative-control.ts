@@ -101,6 +101,11 @@ function runScenario(root: string, name: ScenarioName): boolean {
   const fixture = join(root, `suite-${name}`);
   const out = join(root, `out-${name}`);
   mkdirSync(fixture);
+  // test-parallel runs `bun run test` in --cwd (home-base-2lwge D1), so the fixture suite needs a test script.
+  writeFileSync(
+    join(fixture, 'package.json'),
+    `${JSON.stringify({name: `fixture-${name}`, private: true, scripts: {test: 'bun test'}}, null, 2)}\n`,
+  );
   writeFileSync(
     join(fixture, 'bunfig.toml'),
     `[test]\npreload = [${JSON.stringify(join(PACKAGE_ROOT, 'tests', 'preload-test-env.ts'))}]\n`,

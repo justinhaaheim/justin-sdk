@@ -60,7 +60,8 @@ const SESSION = '9e5711c5-0a19-4c00-8000-000000000001';
  * SIGTERMs the br the test is waiting on and every br after it, so the test
  * also fails on a second, misleading error (runMigration returns 1).
  */
-const REAL_BR_TEST_TIMEOUT_MS = 30_000;
+// Raised from 30 s to the suite timeout of `bun run test`, 60 s, so it is never below it (home-base-2lwge D3).
+const REAL_BR_TEST_TIMEOUT_MS = 60_000;
 
 const BRS = [
   {br: installedBr('0.1.37'), version: '0.1.37'},

@@ -37,6 +37,7 @@ import {
   HANDOFF_NO_TAB_SUMMARY_NEXT,
   HANDOFF_REFUSED_SUMMARY_NEXT,
   HANDOFF_STEP_FAILED_INSTRUCTIONS,
+  handoffKickoffPath,
   parseNewSurface,
   SANDBOXED_CALL_INSTRUCTIONS,
   SUCCESSOR_STARTED_NEXT,
@@ -46,11 +47,22 @@ import {
   threadHandoffCommand,
 } from '../src/thread/handoff-successor';
 import {handoffSummary} from '../src/thread/handoff-summary';
+import {MAYOR_SUCCESSOR_SENTENCE} from '../src/thread/mayor-sentence';
 import {serializeMessageLine} from '../src/thread/message-log';
 import {NO_BREAK_SPACE} from '../src/thread/pane-join';
 import {predecessorWatchSchema} from '../src/thread/predecessor-watch';
+import {
+  markSessionPrivate,
+  privateMarkPath,
+  privateSessionsDir,
+} from '../src/thread/privacy';
 import {fileRequest} from '../src/thread/request';
-import {kickoffText, TYPED_COMMAND_BYTE_LIMIT} from '../src/thread/respawn';
+import {
+  kickoffText,
+  TYPED_COMMAND_BYTE_LIMIT,
+  typedCommandBytes,
+  typedCommandTooLong,
+} from '../src/thread/respawn';
 import {ensureSessionBead, MAYOR_ROLE_LABEL} from '../src/thread/session-bead';
 import {
   describeHandoffOutcome,
@@ -58,9 +70,11 @@ import {
   handoffBlockStatusWords,
   restatedBlock,
 } from '../src/thread/session-handoff';
+import {sessionName} from '../src/thread/session-name';
 import {selectSession} from '../src/thread/session-select';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
+import {childWrites} from './private-child-proof';
 import {createSandbox} from './sandbox';
 
 const OLD = '01d00000-1111-4222-8333-0000000000a1';
@@ -344,6 +358,69 @@ function ttyCommand(w: World, args: string): string {
 
 const handoffsDir = (w: World) => join(w.stateDir, 'handoffs');
 const blockPathOf = (w: World) => join(handoffsDir(w), `${OLD}.md`);
+const kickoffPathOf = (w: World) => join(handoffsDir(w), `${OLD}.kickoff.md`);
+
+/**
+ * home-base-en116: this session's own transcript under the world's
+ * transcripts root, shaped like a real one (records' shapes only): a reply on
+ * sonnet, a /model switch to `model`, an advisor call on fable, a subagent
+ * file on haiku and a `<synthetic>` record last.
+ */
+function writeOwnTranscript(
+  w: World,
+  model: string,
+  effort: null | string = 'xhigh',
+): string {
+  const project = join(w.env.JUSTIN_THREADS_TRANSCRIPTS_ROOT ?? '', 'p');
+  mkdirSync(join(project, OLD, 'subagents'), {recursive: true});
+  const reply = (name: string, at: string, more: object = {}) => ({
+    ...(effort == null ? {} : {effort}),
+    isSidechain: false,
+    message: {content: [{type: 'text'}], model: name, role: 'assistant'},
+    sessionId: OLD,
+    timestamp: at,
+    type: 'assistant',
+    ...more,
+  });
+  const records = [
+    reply('claude-sonnet-5-5', '2030-01-01T09:00:00.000Z', {effort: 'low'}),
+    reply(model, '2030-01-01T09:10:00.000Z'),
+    reply(model, '2030-01-01T09:20:00.000Z', {
+      advisorModel: 'claude-fable-5-2',
+      message: {
+        content: [{type: 'advisor_tool_result'}],
+        model,
+        role: 'assistant',
+        usage: {
+          iterations: [
+            {type: 'message'},
+            {model: 'claude-fable-5-2', type: 'advisor_message'},
+          ],
+        },
+      },
+    }),
+    {
+      isSidechain: false,
+      message: {model: '<synthetic>', role: 'assistant'},
+      sessionId: OLD,
+      timestamp: '2030-01-01T09:30:00.000Z',
+      type: 'assistant',
+    },
+  ];
+  const main = join(project, `${OLD}.jsonl`);
+  writeFileSync(main, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+  writeFileSync(
+    join(project, OLD, 'subagents', 'agent-a1.jsonl'),
+    `${JSON.stringify(reply('claude-haiku-5-5', '2030-01-01T09:40:00.000Z', {isSidechain: true}))}\n`,
+  );
+  return main;
+}
+
+/** The --command new-surface was given. */
+function typedLine(cmux: ReturnType<typeof fakeCmux>): string {
+  const call = cmux.calls.find((args) => args[0] === 'new-surface') ?? [];
+  return call[call.indexOf('--command') + 1] ?? '';
+}
 
 /** Every call that could open, type into or close something: none allowed. */
 function writeCalls(calls: readonly string[][]): string[][] {
@@ -817,10 +894,14 @@ describe('knob on: the gate passes', () => {
       '--working-directory',
       session.checkoutPath,
       '--command',
-      `claude --permission-mode auto --remote-control '[HANDOFF-REPO][#1] migrate the db' --name '[HANDOFF-REPO][#1] migrate the db' --model haiku 'You are the successor of a handed-off Claude Code session. Read ${blockPath}. First run the command under its pick-up section: bun run justin-sdk thread request --continues ${w.beadId}. Every open request and question carries over to this session; the note is the order to take them in, not the whole scope. Then continue the work the block describes, starting from its note.'`,
+      // home-base-en116: the kickoff is read from its file, not typed.
+      `claude --permission-mode auto --remote-control '[HANDOFF-REPO][#1] migrate the db' --name '[HANDOFF-REPO][#1] migrate the db' --model haiku "$(command cat -- ${kickoffPathOf(w)})"`,
       '--focus',
       'false',
     ]);
+    expect(readFileSync(kickoffPathOf(w), 'utf8')).toBe(
+      `You are the successor of a handed-off Claude Code session. Read ${blockPath}. First run the command under its pick-up section: bun run justin-sdk thread request --continues ${w.beadId}. Every open request and question carries over to this session; the note is the order to take them in, not the whole scope. Then continue the work the block describes, starting from its note.`,
+    );
     expect(cmux.calls.slice(2)).toEqual([
       ['read-screen', '--workspace', WS, '--surface', 'surface:306'],
       ['read-screen', '--workspace', WS, '--surface', 'surface:306'],
@@ -993,6 +1074,239 @@ describe('knob on: the gate passes', () => {
     );
     expect(result.exitCode).toBe(1);
     expect(result.lines.join('\n')).toContain('cmux printed ""');
+  });
+});
+
+// home-base-en116: the successor keeps this session's model and effort.
+describe('home-base-en116: the successor keeps the model and effort', () => {
+  test('AC1: with no --model, the successor gets the model and effort of this session’s newest reply', async () => {
+    const w = world(ON);
+    writeOwnTranscript(w, 'claude-opus-5-5');
+    const cmux = fakeCmux();
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    const line = typedLine(cmux);
+    expect(line).toContain(
+      `--model claude-opus-5-5 --effort xhigh "$(command cat -- ${kickoffPathOf(w)})"`,
+    );
+    // Not the subagent's, the advisor's, nor the earlier one.
+    for (const other of [
+      'haiku',
+      'fable',
+      'sonnet',
+      'synthetic',
+      '--effort low',
+    ]) {
+      expect(line).not.toContain(other);
+    }
+    const text = result.lines.join('\n');
+    expect(text).toContain(
+      "claude-opus-5-5, this session's own model (its newest reply, 2030-01-01T09:20:00.000Z)",
+    );
+    expect(text).toContain(
+      "xhigh, this session's own effort (from its transcript)",
+    );
+    // AC3's record on the bead: the launch note names both.
+    expect(bead(w).notes ?? '').toContain(
+      'model claude-opus-5-5, effort xhigh',
+    );
+  });
+
+  test('AC2: --model and --effort still win over this session’s own', async () => {
+    const w = world(ON);
+    writeOwnTranscript(w, 'claude-opus-5-5');
+    const cmux = fakeCmux();
+    const result = await threadHandoffCommand(
+      opts(w, {effort: 'low', model: 'haiku'}),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    const line = typedLine(cmux);
+    expect(line).toContain('--model haiku --effort low "$(command cat');
+    expect(line).not.toContain('claude-opus-5-5');
+    expect(line).not.toContain('xhigh');
+    const text = result.lines.join('\n');
+    expect(text).toContain('haiku, as --model asked');
+    expect(text).toContain('low, as --effort asked');
+  });
+
+  test('AC5: CLAUDE_EFFORT, which Claude Code sets for the current turn, comes before the transcript', async () => {
+    const w = world(ON);
+    writeOwnTranscript(w, 'claude-opus-5-5');
+    w.env.CLAUDE_EFFORT = 'max';
+    const cmux = fakeCmux();
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(typedLine(cmux)).toContain('--model claude-opus-5-5 --effort max ');
+    expect(result.lines.join('\n')).toContain(
+      "max, this session's own effort (from CLAUDE_EFFORT)",
+    );
+  });
+
+  test('AC3: no transcript: no --model and no --effort, and the output says why, never a guessed name', async () => {
+    const w = world(ON);
+    // The root exists and holds no transcript of this session.
+    mkdirSync(w.env.JUSTIN_THREADS_TRANSCRIPTS_ROOT ?? '', {recursive: true});
+    const cmux = fakeCmux();
+    const result = await threadHandoffCommand(
+      opts(w),
+      deps(cmux, gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    const line = typedLine(cmux);
+    expect(line).not.toContain('--model');
+    expect(line).not.toContain('--effort');
+    const root = w.env.JUSTIN_THREADS_TRANSCRIPTS_ROOT ?? '';
+    const text = result.lines.join('\n').replace(/\s+/gu, ' ');
+    expect(text).toContain(
+      `⚠️ none passed: this session's model could not be read (no transcript ${OLD}.jsonl was found under ${root}), so the successor starts on claude's own default model`,
+    );
+    expect(text).toContain(
+      `⚠️ none passed: this session's effort could not be read (CLAUDE_EFFORT is not set, and no transcript ${OLD}.jsonl was found under ${root}), so the successor starts on claude's own default effort`,
+    );
+    expect(bead(w).notes ?? '').toContain(
+      "model claude's default, effort claude's default",
+    );
+  });
+
+  test('AC5: an --effort claude does not take is refused before anything is written', async () => {
+    const w = world(ON);
+    const cmux = fakeCmux();
+    const gate = gateOf(PASS);
+    const result = await threadHandoffCommand(
+      opts(w, {effort: 'turbo'}),
+      deps(cmux, gate),
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.lines.join('\n')).toContain(
+      '--effort "turbo" is not a level claude takes: low, medium, high, xhigh or max',
+    );
+    expect(gate.seen).toEqual([]);
+    expect(cmux.calls).toEqual([]);
+    expect(bead(w).labels).not.toContain('handed-off');
+  });
+
+  test('--effort with the knob off, or with --to, is refused like --model', async () => {
+    const off = world(null);
+    const refused = await threadHandoffCommand(
+      opts(off, {effort: 'high'}),
+      deps(fakeCmux(), gateOf(PASS)),
+    );
+    expect(refused.exitCode).toBe(2);
+    expect(refused.lines.join('\n')).toContain(
+      '--effort needs componentConfig.thread.handoff.successor on',
+    );
+    expect(bead(off).labels).not.toContain('handed-off');
+
+    const on = world(ON);
+    const linked = await threadHandoffCommand(
+      opts(on, {effort: 'high', to: '0e400000-1111-4222-8333-00000000ffff'}),
+      deps(fakeCmux(), gateOf(PASS)),
+    );
+    expect(linked.exitCode).toBe(2);
+    expect(linked.lines.join('\n')).toContain(
+      '--dry-run, --model and --effort do not apply',
+    );
+  });
+
+  test('--dry-run names the model, the effort and the kickoff file, and writes none of them', async () => {
+    const w = world(ON);
+    writeOwnTranscript(w, 'claude-opus-5-5');
+    const result = await threadHandoffCommand(
+      opts(w, {dryRun: true}),
+      deps(fakeCmux(), gateOf(PASS)),
+    );
+    expect(result.exitCode).toBe(0);
+    const text = result.lines.join('\n').replace(/\s+/gu, ' ');
+    expect(text).toContain(
+      "claude-opus-5-5, this session's own model (its newest reply",
+    );
+    expect(text).toContain("xhigh, this session's own effort");
+    expect(text).toContain(`${kickoffPathOf(w)} (not written: dry run)`);
+    expect(text).toContain('--model claude-opus-5-5 --effort xhigh');
+    expect(existsSync(kickoffPathOf(w))).toBe(false);
+  });
+
+  test('zsh hands claude the same words, the kickoff read back from its file', () => {
+    const sb = createSandbox();
+    sandboxes.push(sb);
+    const file = join(sb.path, "it's a kickoff.md");
+    const kickoff = `it's "$HOME" and \`date\` =ls — read the block`;
+    writeFileSync(file, kickoff);
+    const words = successorClaudeWords({
+      effort: 'xhigh',
+      kickoff,
+      model: 'claude-opus-5-5',
+      name: `[R] a 'quoted' $name`,
+      permissionMode: 'auto',
+    });
+    const probe = successorCommand(words, {kickoffFile: file}).replace(
+      /^claude /u,
+      `printf '%s\\n' `,
+    );
+    const printed = execFileSync('zsh', ['-f', '-c', probe], {
+      encoding: 'utf8',
+    });
+    expect(printed).toBe(`${words.slice(1).join('\n')}\n`);
+  });
+
+  test('AC6: the merged worst case stays far under the typed-line limit (it did not, typed inline)', () => {
+    // Realistic worst case, measured 2026-12-05: an 80-character mayor title
+    // in a chain, ordinary words with apostrophes and an em dash, autoPickup
+    // on, the longest model id in use, an effort, and home-base-eckbt's
+    // `--session-id <uuid>` for a private launcher, through the real builder.
+    const uuid = '25a8e23f-8de4-4b22-856e-ff029361fda4';
+    const env = {
+      JUSTIN_THREADS_STATE_DIR: '/Users/someone/.local/state/justin-threads',
+    };
+    const beadId = 'audio-journal-1-abcde';
+    const name = sessionName(
+      'AUDIO-JOURNAL-1',
+      "Make the triage app's list load fast — keep the answer he's typing when it's re-read",
+      {chain: 'Cecil III', handoff: 27, mayor: true},
+    );
+    expect(Array.from(name)).toHaveLength(80);
+    const kickoff = kickoffText(
+      `/Users/someone/.local/state/justin-threads/handoffs/${uuid}.md`,
+      beadId,
+      MAYOR_SUCCESSOR_SENTENCE,
+      {autoPickup: true},
+    );
+    const words = successorClaudeWords({
+      continues: beadId,
+      effort: 'medium',
+      kickoff,
+      model: 'claude-haiku-4-5-20251001',
+      name,
+      permissionMode: 'acceptEdits',
+      sessionId: uuid,
+    });
+    expect(words.slice(-8, -1)).toEqual([
+      name,
+      '--session-id',
+      uuid,
+      '--model',
+      'claude-haiku-4-5-20251001',
+      '--effort',
+      'medium',
+    ]);
+    const merged = words;
+    const typed = successorCommand(merged, {
+      kickoffFile: handoffKickoffPath(env, uuid),
+    });
+    expect(typedCommandTooLong(typed)).toBeNull();
+    expect(typedCommandBytes(typed)).toBeLessThan(600);
+    // The same line with the kickoff typed inline, as before home-base-en116,
+    // is refused: the reason the kickoff moved to its file.
+    expect(typedCommandBytes(successorCommand(merged))).toBeGreaterThanOrEqual(
+      TYPED_COMMAND_BYTE_LIMIT,
+    );
   });
 });
 
@@ -1538,8 +1852,42 @@ describe('thread handoff --help (AC6)', () => {
     expect(flat).toContain('a `cd X && …` prefix');
     expect(flat).toContain('run `cd <repository root>` as its own Bash call');
     expect(flat).not.toContain('bun run justin-sdk thread handoff');
+    // home-base-en116 AC7: the new defaults and the --effort flag.
+    expect(flat).toContain(
+      '--model Knob on only: the successor’s model (`claude --model`, an alias such as opus or a full name). Default: this session’s own model, read from its transcript',
+    );
+    expect(flat).toContain(
+      '--effort Knob on only: the successor’s effort (`claude --effort`): low, medium, high, xhigh or max. Default: this session’s own effort (CLAUDE_EFFORT, else its transcript)',
+    );
+    expect(flat).toContain(
+      "THE MODEL AND EFFORT (home-base-en116): the successor keeps this session's own.",
+    );
+    expect(flat).toContain('"$(command cat -- <kickoff file>)"');
     // --help does nothing else.
     expect(bead(w).labels).not.toContain('handed-off');
+  });
+
+  test('home-base-en116 AC7: thread spawn --help documents --effort and that a spawn does not inherit the model', () => {
+    const w = world(null);
+    const cliEntry = join(import.meta.dirname, '..', 'src', 'cli.ts');
+    const env = Object.fromEntries(
+      Object.entries({...process.env, ...w.env, NO_COLOR: '1'}).filter(
+        (entry): entry is [string, string] => entry[1] != null,
+      ),
+    );
+    const run = Bun.spawnSync(
+      [process.execPath, cliEntry, 'thread', 'spawn', '--help'],
+      {cwd: w.repo, env, stdin: 'ignore'},
+    );
+    expect(run.exitCode).toBe(0);
+    const flat = run.stdout.toString().replace(/\s+/gu, ' ');
+    expect(flat).toContain(
+      '--effort The new session’s effort (`claude --effort`): low, medium, high, xhigh or max; default: claude’s own default',
+    );
+    expect(flat).toContain(
+      'A spawn starts new work, so it does not take this session’s model; thread handoff does',
+    );
+    expect(flat).toContain('[--model <m>] [--effort <level>]');
   });
 });
 
@@ -1895,5 +2243,141 @@ describe('F11 (home-base-mbnjv.8): one successor per session', () => {
       'the launch record could not be written (br is locked), so a second handoff could not be stopped; no successor was started',
     );
     expect(writeCalls(cmux.calls)).toEqual([]);
+  });
+});
+
+describe('home-base-eckbt: a private session hands off to a private session', () => {
+  const CHILD = 'cccccccc-3333-4333-8333-0000000000f1';
+  const START = `claude --session-id ${CHILD}`;
+
+  function privateWorld(handoff: Record<string, unknown> | null): World {
+    const w = world(handoff);
+    expect(markSessionPrivate(OLD, w.env).kind).toBe('marked');
+    return w;
+  }
+
+  /** The cmux fake, noting whether the child's mark existed at new-surface. */
+  function watched(w: World) {
+    const cmux = fakeCmux({screens: [CLAUDE_UP]});
+    const seen: {markAtNewSurface: boolean | null} = {markAtNewSurface: null};
+    const run: typeof cmux.run = (args) => {
+      if (args[0] === 'new-surface') {
+        seen.markAtNewSurface = existsSync(privateMarkPath(CHILD, w.env));
+      }
+      return cmux.run(args);
+    };
+    return {calls: cmux.calls, run, seen};
+  }
+
+  function typed(calls: readonly string[][]): string {
+    const call = calls.find((args) => args[0] === 'new-surface');
+    if (call == null) return '';
+    return call[call.indexOf('--command') + 1] ?? '';
+  }
+
+  test('new tab: the successor id is marked (naming its parent) before the tab opens, and typed after --name', async () => {
+    const w = privateWorld(ON);
+    const cmux = watched(w);
+    const result = await threadHandoffCommand(opts(w), {
+      ...deps(cmux, gateOf(PASS)),
+      newSessionId: () => CHILD,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(cmux.seen.markAtNewSurface).toBe(true);
+    const command = typed(cmux.calls);
+    expect(command).toContain(
+      `--name '[HANDOFF-REPO][#1] migrate the db' --session-id ${CHILD} `,
+    );
+    const mark = JSON.parse(
+      readFileSync(privateMarkPath(CHILD, w.env), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(mark).toMatchObject({inheritedFrom: OLD, sessionId: CHILD});
+    expect(result.lines.join('\n')).toContain('**Private:**');
+
+    // AC2: the successor's capture and the backfill write nothing.
+    const kickoff = kickoffText(blockPathOf(w), w.beadId, null);
+    const proof = await childWrites({
+      cwd: w.repo,
+      firstPrompt: kickoff,
+      sessionId: CHILD,
+      stateDir: w.stateDir,
+    });
+    expect(proof.capture).toBe('private');
+    expect(proof.skippedPrivate).toBe(1);
+    expect(proof.writes).toEqual([]);
+  });
+
+  test('CONTROL: a public session hands off exactly as before, and marks nothing', async () => {
+    const w = world(ON);
+    const cmux = watched(w);
+    const result = await threadHandoffCommand(opts(w), {
+      ...deps(cmux, gateOf(PASS)),
+      newSessionId: () => CHILD,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(typed(cmux.calls)).not.toContain('--session-id');
+    expect(result.lines.join('\n')).not.toContain('Private');
+    expect(readFileSync(blockPathOf(w), 'utf8')).not.toContain('Private');
+    expect(existsSync(privateSessionsDir(w.env))).toBe(false);
+  });
+
+  test('switch off: the block Justin starts by hand names the pre-marked id, and that session writes nothing', async () => {
+    const w = privateWorld(null);
+    const result = await threadHandoffCommand(opts(w), {
+      newSessionId: () => CHILD,
+    });
+    expect(result.exitCode).toBe(0);
+    const block = readFileSync(blockPathOf(w), 'utf8');
+    expect(block).toContain(`\`${START}\``);
+    expect(block.split('\n')[2]).toContain('🔒 **Private:**');
+    expect(result.lines.join('\n')).toContain(`\`${START}\``);
+    expect(
+      JSON.parse(readFileSync(privateMarkPath(CHILD, w.env), 'utf8')),
+    ).toMatchObject({inheritedFrom: OLD});
+
+    // AC2: Justin pastes the block as the first message of that session.
+    const proof = await childWrites({
+      cwd: w.repo,
+      firstPrompt: block,
+      sessionId: CHILD,
+      stateDir: w.stateDir,
+    });
+    expect(proof.capture).toBe('private');
+    expect(proof.skippedPrivate).toBe(1);
+    expect(proof.writes).toEqual([]);
+    expect(proof.log).not.toContain('pick up at step 3');
+  });
+
+  test('gate refused (exit 3): the block names the pre-marked id too', async () => {
+    const w = privateWorld(ON);
+    const cmux = watched(w);
+    const result = await threadHandoffCommand(opts(w), {
+      ...deps(cmux, gateOf(REFUSED)),
+      newSessionId: () => CHILD,
+    });
+    expect(result.exitCode).toBe(3);
+    expect(readFileSync(blockPathOf(w), 'utf8')).toContain(`\`${START}\``);
+    expect(existsSync(privateMarkPath(CHILD, w.env))).toBe(true);
+    expect(writeCalls(cmux.calls)).toEqual([]);
+  });
+
+  test('AC3: a successor mark that cannot be written refuses with nothing written, switch on and off', async () => {
+    for (const handoff of [ON, null]) {
+      const w = world(handoff);
+      // A FILE where the marks directory goes: the session's privacy cannot
+      // be told (unknown is private), and no mark can be written.
+      mkdirSync(w.stateDir, {recursive: true});
+      writeFileSync(privateSessionsDir(w.env), 'not a directory\n');
+      const cmux = watched(w);
+      const result = await threadHandoffCommand(opts(w), {
+        ...deps(cmux, gateOf(PASS)),
+        newSessionId: () => CHILD,
+      });
+      expect(result.exitCode).toBe(2);
+      expect(result.lines.join('\n')).toContain('could not be written');
+      expect(writeCalls(cmux.calls)).toEqual([]);
+      expect(existsSync(blockPathOf(w))).toBe(false);
+      expect(bead(w).labels ?? []).not.toContain('handed-off');
+    }
   });
 });

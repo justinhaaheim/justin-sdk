@@ -971,25 +971,44 @@ describe('the real process list (sandbox off)', () => {
     expect(findOwnClaude(listing, process.pid).kind).toBe('known');
   });
 
+  // home-base-92btj: each zone runs in a child bun process with TZ set in its
+  // own environment, so the `ps` it runs inherits that zone unless
+  // realListProcesses overrides it. This process's zone is never touched:
+  // setting and deleting process.env.TZ here left every later test file in a
+  // serial `bun test` in the machine's zone, where bun test's default is UTC.
+  // Both children read the start time of this test process, which is the same
+  // whatever zone reads it.
   test('[NC-F7-hook] start times do not depend on TZ', () => {
-    const saved = process.env.TZ;
-    const startOfSelf = (zone: string): string | null => {
-      process.env.TZ = zone;
-      const listing = realListProcesses();
-      if (listing.kind === 'failed') throw new Error(listing.why);
-      return (
-        listing.rows.find((row) => row.pid === process.pid)?.startedAt ?? null
-      );
+    const probe = [
+      `import {realListProcesses} from ${JSON.stringify(join(SRC, 'quiet', 'hook.ts'))};`,
+      'const listing = realListProcesses();',
+      "if (listing.kind === 'failed') { console.error(listing.why); process.exit(2); }",
+      'const pid = Number(process.env.QUIET_TZ_PROBE_PID);',
+      'const row = listing.rows.find((r) => r.pid === pid);',
+      'console.log(JSON.stringify(row?.startedAt ?? null));',
+    ].join('\n');
+    const startOfTestProcess = (zone: string): null | string => {
+      const child = spawnSync(process.execPath, ['-e', probe], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          JUSTIN_SDK_HEALTH_NOTICES: 'off',
+          QUIET_TZ_PROBE_PID: String(process.pid),
+          TZ: zone,
+        },
+        timeout: 30_000,
+      });
+      if (child.status !== 0) {
+        throw new Error(
+          `the ${zone} probe exited ${String(child.status)}: ${child.stderr}`,
+        );
+      }
+      return JSON.parse(child.stdout) as null | string;
     };
-    try {
-      const west = startOfSelf('America/Los_Angeles');
-      const east = startOfSelf('Asia/Tokyo');
-      expect(west).not.toBeNull();
-      expect(east).toBe(west);
-    } finally {
-      if (saved == null) delete process.env.TZ;
-      else process.env.TZ = saved;
-    }
+    const west = startOfTestProcess('America/Los_Angeles');
+    const east = startOfTestProcess('Asia/Tokyo');
+    expect(west).not.toBeNull();
+    expect(east).toBe(west);
   });
 });
 
@@ -1021,7 +1040,7 @@ describe('the cli.ts fast path, as a child process', () => {
           ...(preloadOut == null ? {} : {QUIET_HOOK_LOADED_OUT: preloadOut}),
         },
         input: stdin,
-        timeout: 30_000,
+        timeout: 60_000,
       },
     );
   }
@@ -1071,4 +1090,14 @@ describe('the cli.ts fast path, as a child process', () => {
     expect(second.status).toBe(0);
     expect(second.stdout).toBe('');
   });
+});
+
+// home-base-92btj: this file must leave the process's time zone as it found
+// it, so the files after it in a serial `bun test` run in the same zone as
+// they do alone. Keep this test last: bun runs a file's tests in order.
+const ZONE_AT_LOAD = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const TZ_AT_LOAD = process.env.TZ;
+test('leaves the process time zone and process.env.TZ as it found them', () => {
+  expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(ZONE_AT_LOAD);
+  expect(process.env.TZ).toBe(TZ_AT_LOAD);
 });

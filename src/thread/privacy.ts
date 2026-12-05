@@ -33,7 +33,13 @@
 
 import type {EnvLike} from './paths';
 
-import {mkdirSync, realpathSync, statSync, writeFileSync} from 'fs';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import {homedir} from 'os';
 import {isAbsolute, join, resolve, sep} from 'path';
 
@@ -174,11 +180,18 @@ export type MarkOutcome =
   | {kind: 'already'; path: string}
   | {kind: 'marked'; path: string};
 
-/** Record that a session is private. Never throws. */
+/**
+ * Record that a session is private. Never throws.
+ *
+ * `inheritedFrom` (home-base-eckbt D2): the private session that started this
+ * one, written into the mark as `inheritedFrom` so `thread private --check`
+ * can say why. Absent or null: the mark is `{at, sessionId}`, as before.
+ */
 export function markSessionPrivate(
   sessionId: string,
   env: EnvLike = process.env,
   now: Date = new Date(),
+  inheritedFrom: null | string = null,
 ): MarkOutcome {
   const path = SAFE_SESSION_ID.test(sessionId)
     ? privateMarkPath(sessionId, env)
@@ -190,17 +203,47 @@ export function markSessionPrivate(
       path,
     };
   }
+  const mark = {
+    at: now.toISOString(),
+    sessionId,
+    ...(inheritedFrom == null ? {} : {inheritedFrom}),
+  };
   try {
     mkdirSync(privateSessionsDir(env), {recursive: true});
-    writeFileSync(
-      path,
-      `${JSON.stringify({at: now.toISOString(), sessionId})}\n`,
-      {flag: 'wx'},
-    );
+  } catch (error) {
+    // home-base-eckbt: never `already`. A FILE where the directory goes
+    // throws EEXIST here too, and reading that as "the mark exists" would
+    // start a launcher's child unmarked.
+    return {error: errorText(error), kind: 'failed', path};
+  }
+  try {
+    writeFileSync(path, `${JSON.stringify(mark)}\n`, {flag: 'wx'});
     return {kind: 'marked', path};
   } catch (error) {
     if (errorCode(error) === 'EEXIST') return {kind: 'already', path};
     return {error: errorText(error), kind: 'failed', path};
+  }
+}
+
+/**
+ * The private session a mark says started this one (home-base-eckbt D2), or
+ * null when the mark names none or cannot be read. Wording only: whether the
+ * session is private is decided by readSessionMark, never by this.
+ */
+export function readMarkOrigin(
+  sessionId: string,
+  env: EnvLike = process.env,
+): null | string {
+  if (!SAFE_SESSION_ID.test(sessionId)) return null;
+  try {
+    const parsed = JSON.parse(
+      readFileSync(privateMarkPath(sessionId, env), 'utf8'),
+    ) as unknown;
+    if (parsed == null || typeof parsed !== 'object') return null;
+    const origin = (parsed as {inheritedFrom?: unknown}).inheritedFrom;
+    return typeof origin === 'string' && origin !== '' ? origin : null;
+  } catch {
+    return null;
   }
 }
 
@@ -328,6 +371,121 @@ export function ownerOf(
   };
 }
 
+/**
+ * What a launcher does about the privacy of the session it starts
+ * (home-base-eckbt D1, D2). A session started from a private session's text is
+ * private itself, and is marked BEFORE it exists, because this module stops
+ * new writes only and never removes what was written.
+ *
+ *   - `none`: no session launched it (no id at all), so there is nothing to
+ *     inherit and nothing is marked.
+ *   - `public`: every launching session is public; the launch is exactly what
+ *     it was before this change.
+ *   - `private`: a launching session is private, or its privacy cannot be
+ *     told (D3: unknown means private). The new session gets the
+ *     pre-assigned id `childSessionId`, which the launcher marks private
+ *     before it starts anything and passes as `claude --session-id`.
+ */
+export type ChildPrivacy =
+  | {
+      childSessionId: string;
+      kind: 'private';
+      /** The launching session whose verdict made the child private. */
+      parentSessionId: string;
+      /** Why that session counts as private (its sessionPrivacy reason). */
+      reason: string;
+    }
+  | {kind: 'none'}
+  | {kind: 'public'};
+
+/** A ChildPrivacy that is private: the plan every launcher carries. */
+export type PrivateChild = Extract<ChildPrivacy, {kind: 'private'}>;
+
+/**
+ * The command Justin types to start, by hand, the private session a handoff
+ * block names (home-base-eckbt D3): its id is already marked private.
+ */
+export function privateStartCommand(plan: PrivateChild): string {
+  return `claude --session-id ${plan.childSessionId}`;
+}
+
+/**
+ * Decide ChildPrivacy (home-base-eckbt D2). `sources` are the sessions whose
+ * words go into the new session: the one running the launcher
+ * (CLAUDE_CODE_SESSION_ID) and, for a handoff, the session handed off. Each is
+ * judged by sessionPrivacy(ownerOf(<its id>, [cwd])), so its "unknown means
+ * private" reasons count. Empty and repeated ids are dropped; none left is
+ * `none`. Never throws, and writes nothing: the caller marks the child.
+ */
+export function childPrivacy(input: {
+  cwd: string;
+  env: EnvLike;
+  /** The child's id when it must be private (a fresh UUID in real runs). */
+  newSessionId: () => string;
+  sources: readonly (null | string | undefined)[];
+  /**
+   * home-base-eckbt.1 D2: a source whose session could not be found at all
+   * (a `--continues` bead that cannot be read or names no session). Set:
+   * private (D3), its `from` standing in for the parent in the mark and the
+   * output. Absent or null: none.
+   */
+  unknown?: null | {from: string; reason: string};
+}): ChildPrivacy {
+  const ids = [
+    ...new Set(
+      input.sources.filter(
+        (id): id is string => typeof id === 'string' && id.trim() !== '',
+      ),
+    ),
+  ];
+  for (const id of ids) {
+    const verdict = sessionPrivacy(ownerOf(id, [input.cwd]), input.env);
+    if (verdict.kind === 'private') {
+      return {
+        childSessionId: input.newSessionId(),
+        kind: 'private',
+        parentSessionId: id,
+        reason: verdict.reason,
+      };
+    }
+  }
+  const unknown = input.unknown ?? null;
+  if (unknown != null) {
+    return {
+      childSessionId: input.newSessionId(),
+      kind: 'private',
+      parentSessionId: unknown.from,
+      reason: `it cannot be told whether it is private: ${unknown.reason}`,
+    };
+  }
+  return ids.length === 0 ? {kind: 'none'} : {kind: 'public'};
+}
+
+/**
+ * Write the child's mark before it exists (home-base-eckbt D2). The caller
+ * FAILS CLOSED: on `failed` it starts nothing. `already` is a mark that
+ * exists, which is what is needed.
+ */
+export function markChildPrivate(
+  plan: Extract<ChildPrivacy, {kind: 'private'}>,
+  env: EnvLike,
+  now: Date,
+): MarkOutcome {
+  return markSessionPrivate(
+    plan.childSessionId,
+    env,
+    now,
+    plan.parentSessionId,
+  );
+}
+
+/** One line on why the new session is private, for a launcher's output. */
+export function childPrivacyText(
+  plan: Extract<ChildPrivacy, {kind: 'private'}>,
+): string {
+  return `the session that starts it (${plan.parentSessionId}) is private (${plan.reason}), so the new session is private too: its id ${plan.childSessionId} is marked private before it starts and passed as --session-id, so nothing from it is written to the threads repo`;
+}
+
 export interface ThreadPrivateOptions {
   /** Print the verdict for this session and change nothing. */
   check?: boolean;
@@ -360,9 +518,18 @@ export function runThreadPrivate(options: ThreadPrivateOptions = {}): number {
   if (options.check === true) {
     const cwd = options.cwd ?? process.cwd();
     const verdict = sessionPrivacy(ownerOf(sessionId, [cwd]), env);
+    // home-base-eckbt D2: a mark a launcher wrote names the private session
+    // that started this one.
+    const origin = readMarkOrigin(sessionId, env);
+    const why =
+      origin == null
+        ? verdict.kind === 'private'
+          ? verdict.reason
+          : ''
+        : `it was started by private session ${origin}, so it was marked private before it started (${privateMarkPath(sessionId, env)})`;
     console.log(
       verdict.kind === 'private'
-        ? `Session ${sessionId} is PRIVATE: nothing from it is written to the threads repo. Why: ${verdict.reason}.`
+        ? `Session ${sessionId} is PRIVATE: nothing from it is written to the threads repo. Why: ${why}.`
         : `Session ${sessionId} is not private: its messages are written to the threads repo, which is pushed to GitHub. Run this command without --check to mark it private.`,
     );
     return 0;

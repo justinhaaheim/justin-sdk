@@ -66,9 +66,19 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** `{"at","sessionId"}` by write-then-rename. Null when written, else why. */
+/**
+ * `{"at","cwd","sessionId"}` by write-then-rename. Null when written, else why.
+ *
+ * `cwd` is the directory this `thread status` ran in (home-base-eoesm.8). The
+ * runner mod runs `bun run --cwd <cwd> justin-sdk thread mod-report` there, so
+ * the SDK that makes the report is the one that wrote this file, with the same
+ * config, even when the session has moved to another folder or ran `thread
+ * status` with `bun run --cwd`. A pending.json from v0.86.0 has no `cwd`; the
+ * runner then uses the session's current folder, as it did before.
+ */
 export function writeModPending(input: {
   at: Date;
+  cwd: string;
   env: EnvLike;
   sessionId: string;
 }): null | string {
@@ -78,7 +88,7 @@ export function writeModPending(input: {
     mkdirSync(dirname(path), {recursive: true});
     writeFileSync(
       temp,
-      `${JSON.stringify({at: input.at.toISOString(), sessionId: input.sessionId})}\n`,
+      `${JSON.stringify({at: input.at.toISOString(), cwd: input.cwd, sessionId: input.sessionId})}\n`,
     );
     renameSync(temp, path);
     return null;

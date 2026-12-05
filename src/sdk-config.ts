@@ -375,16 +375,44 @@ const componentConfigSchema = z
           ),
         budget: z
           .looseObject({
+            defaultUsd: z
+              .number()
+              .positive()
+              .optional()
+              .describe(
+                'CHAIN BUDGET (home-base-5pvrz.3, epic home-base-5pvrz B3, built 2026-12-05). DEFAULT 200. The dollars at list price, subagents included, that a session chain (a session and the sessions that continue it by handoff; a spawned session is its own chain) may spend over its whole life before it asks for more. Its budget is this plus every grant for its root in <threads state dir>/budget/grants.jsonl. `thread budget status` shows each chain’s spent against it.',
+              ),
             estimates: z
               .boolean()
               .optional()
               .describe(
                 'ESTIMATES LEDGER (home-base-5pvrz.2, epic home-base-5pvrz D6, built 2026-12-03). DEFAULT TRUE. `thread estimate <goal> --usd <N> --basis <text>` appends one line to <threads state dir>/budget/estimates.jsonl, and `thread estimates` shows each goal’s first and latest estimate beside what its sessions really cost, measured from the transcripts when it runs. Observe only: nothing is refused, slowed or warned. False: `thread estimate` exits 3 and writes nothing; `thread estimates` still reads.',
               ),
+            mayorDefaultUsd: z
+              .number()
+              .positive()
+              .optional()
+              .describe(
+                'CHAIN BUDGET of a mayor chain (a member labelled session-role:mayor), home-base-5pvrz.3, epic B3. DEFAULT 200, the same as defaultUsd: Justin, 2026-12-05, "a budget for the mayor sessions just like all the other ones, but for the mayor it’s non-blocking".',
+              ),
+            mode: z
+              .enum(['off', 'notify', 'enforce'])
+              .optional()
+              .describe(
+                'CHAIN BUDGET mode (home-base-5pvrz.3 and .4, epic B4, B7, B10). DEFAULT "enforce" since 2026-12-05, after a live test showed a real chain told, paused and unpaused by a grant. "enforce": the heads-ups at warnPercent and 100 % (one per threshold per budget level), and the brake (`thread budget hook` on PreToolUse) on a chain that is not a mayor chain, is at or over its budget, has had no line typed by Justin for quota.attendedGraceMinutes, and got its 100 % heads-up at least 15 minutes ago: every tool call but thread budget|status|ask, PushNotification, ToolSearch, SubagentHandback and cd is denied until a grant or Justin typing. Anything the brake cannot measure allows. "notify": the heads-ups and `thread budget ask`, nothing refused. "off": no hook runs past one config read, `thread budget ask` exits 3 and writes nothing; `thread budget status`, approve, deny and grant still work.',
+              ),
+            warnPercent: z
+              .number()
+              .positive()
+              .max(100)
+              .optional()
+              .describe(
+                'CHAIN BUDGET first heads-up, in percent of the chain’s budget (home-base-5pvrz.3, epic B4). DEFAULT 75. Read by the heads-up notices (dispatch 4, home-base-5pvrz.4); `thread budget status` marks a chain at or past it.',
+              ),
           })
           .optional()
           .describe(
-            'thread.budget: the expected-against-actual ledger (home-base-5pvrz.2). default ← user file ← project file.',
+            'thread.budget: the expected-against-actual ledger (home-base-5pvrz.2) and the chain budget (home-base-5pvrz.3). Each field: default ← user file ← project file.',
           ),
         capture: z
           .boolean()

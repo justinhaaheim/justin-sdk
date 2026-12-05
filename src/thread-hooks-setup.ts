@@ -209,6 +209,25 @@ export const THREAD_BRAKE_HOOK_FINGERPRINT = sdkScript(THREAD_BRAKE_SUBCOMMAND);
 export const THREAD_BRAKE_HOOK_EVENT = 'PreToolUse';
 
 /**
+ * The chain budget (home-base-5pvrz.4): `thread budget hook` on PreToolUse
+ * (the brake) and PostToolBatch (the heads-ups), NO matcher. Written ONLY
+ * where componentConfig.thread.budget.mode is not off (hook-knobs.ts); with it
+ * off, install takes back the exact entries it wrote.
+ */
+const THREAD_BUDGET_HOOK_SUBCOMMAND = 'thread budget hook';
+
+export const THREAD_BUDGET_HOOK_COMMAND = sdkRun(THREAD_BUDGET_HOOK_SUBCOMMAND);
+
+export const THREAD_BUDGET_HOOK_FINGERPRINT = sdkScript(
+  THREAD_BUDGET_HOOK_SUBCOMMAND,
+);
+
+export const THREAD_BUDGET_HOOK_EVENTS = [
+  'PreToolUse',
+  'PostToolBatch',
+] as const;
+
+/**
  * The /full-report answer (home-base-1rxt0.14): `thread full-report` on
  * UserPromptSubmit, no matcher (the event has none). Written as its own entry
  * ONLY where componentConfig.thread.fullReportCommand is on (hook-knobs.ts),
@@ -374,6 +393,23 @@ export function addThreadDraftsHooks(
   );
 }
 
+/**
+ * Register `thread budget hook` on PreToolUse and PostToolBatch, every tool
+ * (home-base-5pvrz.4). Returns the events it changed.
+ */
+export function addThreadBudgetHooks(
+  settings: Record<string, unknown>,
+): string[] {
+  return THREAD_BUDGET_HOOK_EVENTS.filter((event) =>
+    addHook(settings, {
+      command: THREAD_BUDGET_HOOK_COMMAND,
+      event,
+      matcher: null,
+      subcommand: THREAD_BUDGET_HOOK_SUBCOMMAND,
+    }),
+  );
+}
+
 /** Register `thread compact-guidance --hook` on PreCompact (home-base-13h2s.7). */
 export function addThreadCompactGuidanceHook(
   settings: Record<string, unknown>,
@@ -519,6 +555,10 @@ export function stepThreadHooks(
   const brakeOn = byKnob.enabled.some(
     (h) => h.command === THREAD_BRAKE_HOOK_COMMAND,
   );
+  // The chain budget waits on componentConfig.thread.budget.mode (not off).
+  const budgetOn = byKnob.enabled.some(
+    (h) => h.command === THREAD_BUDGET_HOOK_COMMAND,
+  );
   // The /full-report answer waits on componentConfig.thread.fullReportCommand
   // (home-base-1rxt0.14).
   const fullReportOn = byKnob.enabled.some(
@@ -571,6 +611,7 @@ export function stepThreadHooks(
   const addedNudge = addThreadNudgeHook(settings);
   const addedGuard = guardOn && addThreadGuardHook(settings);
   const addedBrake = brakeOn && addThreadBrakeHook(settings);
+  const addedBudget = budgetOn ? addThreadBudgetHooks(settings) : [];
   const addedFullReport = fullReportOn && addThreadFullReportHook(settings);
   const addedDrafts = draftsOn ? addThreadDraftsHooks(settings) : [];
   const addedCompact = compactOn && addThreadCompactGuidanceHook(settings);
@@ -587,6 +628,7 @@ export function stepThreadHooks(
     addedNudge ||
     addedGuard ||
     addedBrake ||
+    addedBudget.length > 0 ||
     addedFullReport ||
     addedDrafts.length > 0 ||
     addedCompact ||
@@ -616,6 +658,7 @@ export function stepThreadHooks(
     !addedNudge &&
     !addedGuard &&
     !addedBrake &&
+    addedBudget.length === 0 &&
     !addedFullReport &&
     addedDrafts.length === 0 &&
     !addedCompact &&
@@ -638,6 +681,11 @@ export function stepThreadHooks(
   if (addedFullReport) {
     success(
       `Updated .claude/settings.json (${THREAD_FULL_REPORT_HOOK_EVENT} → thread full-report; componentConfig.thread.fullReportCommand is on)`,
+    );
+  }
+  for (const event of addedBudget) {
+    success(
+      `Updated .claude/settings.json (${event} [every tool] → thread budget hook; componentConfig.thread.budget.mode is not off)`,
     );
   }
   if (addedBrake) {

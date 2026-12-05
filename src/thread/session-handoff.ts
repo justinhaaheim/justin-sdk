@@ -1102,6 +1102,24 @@ export function restatedBlock(
   return lines.join('\n');
 }
 
+/**
+ * home-base-eckbt D3: how the next session starts private when Justin starts
+ * it by hand from the block. Built by the launcher once the new id's mark is
+ * written; never built here, so this module keeps privacy.ts (and zod) out
+ * of its import graph.
+ */
+export interface PrivateStart {
+  /** `claude --session-id <uuid>`: that id is already marked private. */
+  command: string;
+  /** The private session the next one inherits its privacy from. */
+  parentSessionId: string;
+}
+
+/** The block's line for a private handoff (home-base-eckbt D3). */
+export function privateStartLine(start: PrivateStart): string {
+  return `🔒 **Private:** session ${start.parentSessionId} is private, so the next session must be too. If you start it by hand, start it with \`${start.command}\`: that id is already marked private, so nothing from it is written to the threads repo. Started any other way it is not private, and the words of this block would be written there.`;
+}
+
 export interface ThreadHandoffOptions {
   /** The block's Status line (dfilh.6 F2); absent: derived from the labels. */
   blockStatus?: HandoffBlockStatus;
@@ -1114,6 +1132,12 @@ export interface ThreadHandoffOptions {
   env?: EnvLike;
   note: string | null;
   now?: Date;
+  /**
+   * home-base-eckbt D3: the session handing off is private, and the next
+   * one's id is already marked: the block says how to start it. Absent or
+   * null: the block is as before.
+   */
+  privateStart?: null | PrivateStart;
   /** D2's reader; tests inject it. Absent: realSuccessorActivity. */
   readSuccessorActivity?: SuccessorActivityReader;
   /** `--session`, else CLAUDE_CODE_SESSION_ID. */
@@ -1254,6 +1278,8 @@ export async function handoffBlock(input: {
    * Absent: componentConfig.thread.handoff.pickupMessages (default false).
    */
   pickupMessages?: boolean;
+  /** home-base-eckbt D3: the private start line; absent or null: none. */
+  privateStart?: null | PrivateStart;
   /**
    * home-base-n1qy7.16 E1, E2: the block tells its successor to read his last
    * 3 sessions' words, whatever the session's role. Absent:
@@ -1371,6 +1397,11 @@ export async function handoffBlock(input: {
     // As a message: a `!` command does not run the capture hook, so the new
     // session would have no bead to link (home-base-nro7d.1).
     '🤝 **HANDOFF** — paste this into the new session as a message, not as a `!` command',
+    // home-base-eckbt D3: first after the heading, so it is read before the
+    // next session is started.
+    ...(input.privateStart == null
+      ? []
+      : [privateStartLine(input.privateStart)]),
     fields,
     ...problems,
     // Two empty lines between sibling requests and questions: Claude pastes
@@ -1515,6 +1546,7 @@ export async function handOff(
     env,
     note,
     now,
+    privateStart: options.privateStart ?? null,
     sessionBeadId: session.bead.id,
     sessionId: session.sessionId,
     timeZone: options.timeZone,

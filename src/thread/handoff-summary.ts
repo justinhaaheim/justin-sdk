@@ -54,7 +54,7 @@ import type {OutputStyle} from '../cli-style';
 import type {FocusCommand, FocusRoot} from './focus-command';
 import type {HandoffDeferralReason, HandoffRefusalReason} from './handoff-gate';
 import type {HandoffNumber} from './handoff-number';
-import type {HandoffRequestCount} from './session-handoff';
+import type {HandoffRequestCount, PrivateStart} from './session-handoff';
 
 import {fieldLines, sectionHeader, stepColumn} from '../cli-style';
 import {focusCommandOf, sdkCommandOf} from './focus-command';
@@ -97,6 +97,11 @@ export interface HandoffSummaryInput {
   focusRoot: FocusRoot;
   /** This session's own number, the one its successor's name adds 1 to. */
   own: HandoffNumber;
+  /**
+   * home-base-eckbt D3: this session is private and the next one's id is
+   * already marked. Absent or null: no Private line, the summary as before.
+   */
+  privateStart?: null | PrivateStart;
   requests: HandoffRequestCount;
   sessionBeadId: string;
   tab: HandoffSummaryTab;
@@ -272,6 +277,29 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
                 text: `the handoff was recorded, then deferred (${input.tab.reason}): ${input.tab.detail}. No tab was opened.`,
               };
   const chain = input.chain ?? null;
+  // home-base-eckbt D3: where no tab opened, the next session is started by
+  // hand, and only the pre-marked id keeps it private.
+  const start = input.privateStart ?? null;
+  const privateField: SummaryField[] =
+    start == null || input.tab.kind === 'compaction'
+      ? []
+      : input.tab.kind === 'opened'
+        ? [
+            {
+              code: null,
+              label: 'Private',
+              text: `this session is private, so the new one was marked private before it started (${start.command}).`,
+            },
+          ]
+        : [
+            {
+              after:
+                '(that id is already marked private; started any other way, the next session is not private)',
+              code: start.command,
+              label: 'Private',
+              text: 'this session is private: start the next session with',
+            },
+          ];
   return [
     ...(chain == null || chain === ''
       ? []
@@ -284,6 +312,7 @@ function summaryFields(input: HandoffSummaryInput): SummaryField[] {
         ]),
     {code: null, label: 'This session', text: thisSessionText(input)},
     tab,
+    ...privateField,
     blockFileField(input.blockFile),
     {code: null, label: 'Requests', text: requestsText(input.requests)},
     {

@@ -2618,9 +2618,8 @@ describe('home-base-ys9t7.9.1 item 2: a successor extends the chain’s summary'
       to: '[NAMED][#?] Build shortcut helper app; iterate on inspect utility',
     });
     expect(renames(cmux.calls)).toEqual([]);
-    // Many real br calls: it passed bun's 5 s default alone and timed out at
-    // 5.1 s in the 2026-11-28 release run, at a load average near 100.
-  }, 20_000);
+    // Many real br calls: it passed bun's 5 s default alone and timed out at 5.1 s in the 2026-11-28 release run, at a load average near 100. The suite timeout of `bun run test` covers it now, so it has no timeout of its own (home-base-2lwge D3).
+  });
 });
 
 describe('home-base-ys9t7.9.1 B1: every Claude Code pane glyph is a generated name', () => {

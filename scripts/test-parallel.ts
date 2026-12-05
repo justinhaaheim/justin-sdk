@@ -4,12 +4,13 @@
  * (home-base-ejsq2.4). Opt-in, for sessions: `sdk:publish` still runs the
  * suite serially (Justin's question home-base-mgexc.1).
  *
- * It runs `bun test --parallel=<N>` in this package under `caffeinate -i`,
- * after the busy check of scripts/test-timing.ts (another `bun test` on this
- * Mac refuses the run). Arguments after `--` go to bun test.
+ * It runs `bun run test --parallel=<N>` in this package (the `test` script,
+ * which carries the suite timeout) under `caffeinate -i`, after the busy check
+ * of scripts/test-timing.ts (another `bun test` on this Mac refuses the run).
+ * Arguments after `--` go to bun test.
  *
  * THE WATCHDOG. Parallel runs have spun for hours: on 2026-11-13 a worker
- * burned 15 hours of CPU in a loop that bun's 5 s per-test limit never
+ * burned 15 hours of CPU in a loop that bun's per-test limit never
  * stopped, because synchronous code never yields to it. When the run passes
  * `--limit` seconds this script:
  *  1. reads the current-test marker (tests/test-marker.ts, turned on for the
@@ -85,7 +86,7 @@ export const DEFAULT_LIMIT_SECONDS = 600;
  * The stall limit by default: 3 minutes without a marker record, or inside one
  * test (home-base-ejsq2.6; kept at 180 when ejsq2.8 widened the check, on
  * these numbers):
- *  - above every explicit timeout in tests/, test or hook (the longest is
+ *  - above every explicit timeout in tests/, test or hook, and above the suite timeout of package.json's test script, 60 s (home-base-2lwge; tests/suite-timeout.test.ts checks it) (the longest is
  *    120 s: `bun scripts/test-stall-evidence.ts timeouts`), so bun ends a slow
  *    async test or hook itself before this fires;
  *  - 15 times the longest gap a worker left between two records, in any
@@ -616,6 +617,27 @@ async function sampleProcess(
   }
 }
 
+/**
+ * The suite's command line: `bun run test`, the `test` script of the package in the run's cwd, so the run carries the suite timeout that script sets (home-base-2lwge D1), never a bare `bun test` at bun's 5 s default. bun run passes every later argument on to bun test and starts it as its own child in the same process group (measured on bun 1.4.5), so the watchdog, the stall check and the busy check, which matches the child's `bun test`, see the run as before. tests/suite-timeout.test.ts guards it.
+ */
+export function parallelCommand(options: {
+  caffeinate: null | string;
+  extra: readonly string[];
+  junitPath: string;
+  workers: number;
+}): string[] {
+  return [
+    ...(options.caffeinate == null ? [] : [options.caffeinate, '-i']),
+    process.execPath,
+    'run',
+    'test',
+    `--parallel=${options.workers}`,
+    '--reporter=junit',
+    `--reporter-outfile=${options.junitPath}`,
+    ...options.extra,
+  ];
+}
+
 async function run(options: RunOptions): Promise<number> {
   const style = outputStyle();
   const busy = otherTestRuns(readPs(), process.pid);
@@ -651,15 +673,12 @@ async function run(options: RunOptions): Promise<number> {
   const consolePath = join(dir, 'console.txt');
 
   const caffeinate = Bun.which('caffeinate');
-  const command = [
-    ...(caffeinate == null ? [] : [caffeinate, '-i']),
-    process.execPath,
-    'test',
-    `--parallel=${options.workers}`,
-    '--reporter=junit',
-    `--reporter-outfile=${junitPath}`,
-    ...options.extra,
-  ];
+  const command = parallelCommand({
+    caffeinate,
+    extra: options.extra,
+    junitPath,
+    workers: options.workers,
+  });
   const env: Record<string, string | undefined> = {
     ...process.env,
     [TEST_MARKER_ENV]: markerDir,
@@ -1026,13 +1045,13 @@ const USAGE = `test-parallel — the justin-sdk suite in parallel workers, with 
 
   bun run test:parallel [--workers N] [--limit SECONDS] [--stall SECONDS] [--out DIR] [-- <bun test args>]
 
-Runs bun test --parallel=N in pkg/justin-sdk under caffeinate -i, with the junit reporter and the current-test marker on. It refuses while another bun test runs on this Mac, and it needs the Claude Code sandbox off (ps and the suite both do).
+Runs bun run test --parallel=N (the package's test script, which carries the suite timeout) in pkg/justin-sdk under caffeinate -i, with the junit reporter and the current-test marker on. It refuses while another bun test runs on this Mac, and it needs the Claude Code sandbox off (ps and the suite both do).
 
 When a worker has written no marker record, or stayed inside one test, for --stall seconds (default ${DEFAULT_STALL_SECONDS}, above every explicit timeout in tests/ and every gap a green run leaves), or the run passes --limit (default ${DEFAULT_LIMIT_SECONDS}), it names the test each worker is in and that worker's child processes, samples each live test process (sample <pid> <seconds>), stops the whole process tree and exits ${EXIT.stalled} or ${EXIT.stopped}. On bun 1.4.2 the stall is bun issue #34069 (Bun.spawnSync spins beside an unreaped child, fixed in bun 1.4.3); bun run test:parallel:symbolize names the frames of a sample.
 
 Exit codes: ${EXIT.green} green; ${EXIT.failed} bun test failed; ${EXIT.refused} refused (another bun test, or ps could not check); ${EXIT.stalled} stopped by the stall check; ${EXIT.stopped} stopped at the limit; ${EXIT.interrupted} interrupted.
 
-The serial run sdk:publish uses is unchanged: bun test.`;
+The serial run sdk:publish uses is unchanged: bun run test.`;
 
 async function main(): Promise<number> {
   let code = EXIT.green as number;
@@ -1069,7 +1088,7 @@ async function main(): Promise<number> {
     })
     .option('cwd', {
       describe:
-        'Run bun test in another directory (the negative control uses a fixture suite)',
+        'Run bun run test in another directory, which needs a package.json with a test script (the negative control uses a fixture suite)',
       type: 'string',
     })
     .option('skip-busy-check', {

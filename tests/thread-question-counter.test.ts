@@ -266,5 +266,6 @@ describe('the lock: racing callers never share a number', () => {
       'reserved',
     ]);
     expect([...numbers].sort((x, y) => x - y)).toEqual([100, 101, 102, 103]);
-  }, 15_000);
+    // No timeout of its own: the suite timeout of `bun run test` covers four bun children on a loaded Mac (home-base-2lwge D3).
+  });
 });

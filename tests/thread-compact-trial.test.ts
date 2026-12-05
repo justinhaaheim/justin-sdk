@@ -241,7 +241,7 @@ describe('thread compact-context --hook', () => {
     const off = run(false);
     expect(off.status).toBe(0);
     expect(off.stdout).toBe('');
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('thread compact-guidance --hook in a trial', () => {

@@ -351,7 +351,7 @@ describe('checkQuestionMoves (home-base-5uu56.2.5)', () => {
       .filter((line) => ` ${line} `.includes(' show '));
     expect(shows).toHaveLength(2);
     // A dozen br writes set this world up: room past bun's 5 s on a busy Mac.
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('thread status prints it in What to mark', () => {
@@ -417,7 +417,7 @@ describe('thread status prints it in What to mark', () => {
       `("Postgres or SQLite?") names ${filed.id}, closed `,
     );
     expect(marks).toContain(`\`br close ${asked.id} --reason "…"\``);
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('toTargetOf', () => {

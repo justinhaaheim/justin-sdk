@@ -21,6 +21,16 @@
  * signalCode null, and kill('SIGKILL') returned false; a sleep killed by
  * SIGTERM read exitCode null, signalCode "SIGTERM", and kill() returned
  * false.
+ *
+ * THE RACE THE CMUX TEST HAD (home-base-giggn, fixed 2026-12-05). The fake cmux wrote its pid file, then set its trap, and the runner's kill came at 200 ms. On a loaded Mac sh can take longer than that to reach the trap line. The runner's SIGTERM then ended sh, execFile reported the kill, and the call settled as "cmux ping timed out after 200 ms" before the deadline could fire: an sdk:publish run on 2026-12-04 failed that way after 204 ms. The runner was not at fault: settleByDeadline sends its SIGKILL and settles in one timer callback, so once the trap holds, execFile's callback cannot slip between them. Now the fake sets its trap first and writes its pid file second, so the file proves the trap held before any SIGTERM could end sh; the kill comes at 2000 ms; and a call that the runner's own kill ended fails on a message naming that precondition, never on a retry or a skip.
+ *
+ * WHY 2000 MS (measured 2026-12-05 on Bun 1.4.5, while why-slow graded memory and CPU both severe: load average 95, 112.6 GB of process memory in 48 GB of RAM, 25.5 of 26.8 GB of swap used). 500 serial spawns of a `#!/bin/sh` that sets the trap and then echoes, each timed from the spawn call to the first byte of its stdout, which is an upper bound on start-to-trap. Four batches (100, 200, 100, and 100 more about 20 minutes later at load average 138): median 16.9, 12.9, 13.1 and 16.6 ms; p99 233.5, 145.7, 161 and 228.8 ms; slowest 233.5 ms, and three starts were past 200 ms. 2000 ms is 8.6 times the slowest start. In the same hour the unchanged test failed one of its two runs, after 239 ms, on the 2026-12-04 reason.
+ *
+ * NEGATIVE CONTROLS for that fix (run 2026-12-05 on Bun 1.4.5, each restored after):
+ * - (a) The old fixture (pid file, then trap, kill at 200 ms) with `sleep 1` before the trap: the cmux test failed on its reason, receiving "cmux ping timed out after 200 ms: Command failed: …/cmux ping" after 217 ms. That is the 2026-12-04 failure, reproduced on purpose.
+ * - (b) The new fixture with `sleep 1` before the trap: all 12 tests passed (7.7 s), so the 2000 ms kill absorbs a one-second start.
+ * - (c) The new fixture with `sleep 3` before the trap, longer than the kill: the cmux test failed on the precondition, "precondition failed: the fake cmux did not reach its SIGTERM trap within killAtMs (2000 ms) … (pid file written: false; settled after 2017 ms; reason: cmux ping timed out after 2000 ms: …)".
+ * - (d) The control above still holds with the new kill: without `settle(input.late())` in the deadline timer, the cmux test passed its precondition and failed on its reason after 7011 ms, receiving "cmux ping timed out after 2000 ms: …" (the deadline's SIGKILL ended the fake, and execFile reported it). The precondition only claims a call that settled BEFORE the deadline could fire, so a broken deadline is never blamed on a slow shell.
  */
 import {afterEach, describe, expect, test} from 'bun:test';
 import {
@@ -251,38 +261,48 @@ describe('the real cmux runner, against a cmux that never exits', () => {
     dirs.push(dir);
     const pidFile = join(dir, 'cmux.pid');
     const fake = join(dir, 'cmux');
-    // Ignores the runner's SIGTERM, and `exec` keeps that for sleep, so no
-    // exit is reported until the deadline's SIGKILL.
+    // Ignores the runner's SIGTERM, and `exec` keeps that for sleep, so no exit is reported until the deadline's SIGKILL. The trap comes BEFORE the pid file: a SIGTERM that lands before the trap ends sh before it can write the file, so the file proves the trap held (home-base-giggn, header).
     writeFileSync(
       fake,
-      `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\ntrap '' TERM\nexec sleep 60\n`,
+      `#!/bin/sh\ntrap '' TERM\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 60\n`,
     );
     chmodSync(fake, 0o755);
     const {CMUX_SOCKET_PATH: _socket, ...env} = process.env;
-    const killAtMs = 200;
+    // 8.6 times the slowest of 500 shell starts measured under severe strain (header).
+    const killAtMs = 2000;
+    const deadlineMs = killAtMs + EXIT_GRACE_MS;
     const started = performance.now();
     const call = await within(
       realCmuxRunner(killAtMs, {...env, CMUX_CLAUDE_HOOK_CMUX_BIN: fake})([
         'ping',
       ]),
-      killAtMs + EXIT_GRACE_MS + 8000,
+      deadlineMs + 8000,
     );
+    const elapsedMs = performance.now() - started;
     expect(call).not.toBe(STILL_WAITING);
     if (call === STILL_WAITING) return;
+    // The precondition: the fake was holding its trap when the runner's own kill came at killAtMs, so only the deadline can end the call. A call the runner's kill ended before the deadline could fire never reached the path under test, and says so here rather than as a reason mismatch. A deadline that fires and still settles on the runner's reason (negative control (d)) is a real failure, and falls through to the reason assertion below.
+    const reason = call.kind === 'failed' ? call.reason : null;
+    const pidWritten = existsSync(pidFile);
+    const endedByRunnerKill =
+      reason != null &&
+      reason.startsWith(`cmux ping timed out after ${killAtMs} ms`) &&
+      elapsedMs < deadlineMs - 50;
+    expect(
+      pidWritten && !endedByRunnerKill,
+      `precondition failed: the fake cmux did not reach its SIGTERM trap within killAtMs (${killAtMs} ms), so the runner's own kill ended it and the deadline path was not exercised (pid file written: ${String(pidWritten)}; settled after ${Math.round(elapsedMs)} ms; reason: ${String(reason)})`,
+    ).toBe(true);
     expect(call.kind).toBe('failed');
     expect(call.kind === 'failed' && call.timedOut).toBe(true);
     expect(call.kind === 'failed' && call.reason).toBe(
-      noExitReason('cmux ping', killAtMs + EXIT_GRACE_MS, killAtMs),
+      noExitReason('cmux ping', deadlineMs, killAtMs),
     );
-    expect(performance.now() - started).toBeGreaterThanOrEqual(
-      killAtMs + EXIT_GRACE_MS - 50,
-    );
-    expect(existsSync(pidFile)).toBe(true);
+    expect(elapsedMs).toBeGreaterThanOrEqual(deadlineMs - 50);
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
     const deadline = Date.now() + 3000;
     while (alive(pid) && Date.now() < deadline) await Bun.sleep(25);
     expect(alive(pid)).toBe(false);
-  }, 30_000);
+  }, 60_000);
 
   test('control: a cmux that answers is unaffected by the deadline', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'exit-deadline-'));

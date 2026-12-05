@@ -66,6 +66,9 @@ import {
   THREAD_BRAKE_HOOK_COMMAND,
   THREAD_BRAKE_HOOK_EVENT,
   THREAD_BRAKE_HOOK_FINGERPRINT,
+  THREAD_BUDGET_HOOK_COMMAND,
+  THREAD_BUDGET_HOOK_EVENTS,
+  THREAD_BUDGET_HOOK_FINGERPRINT,
   THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
   THREAD_COMPACT_GUIDANCE_HOOK_EVENT,
   THREAD_COMPACT_GUIDANCE_HOOK_FINGERPRINT,
@@ -506,6 +509,13 @@ export const COMPONENT_MANIFESTS: Record<ComponentName, ComponentManifest> = {
         event: THREAD_FULL_REPORT_HOOK_EVENT,
         fingerprint: THREAD_FULL_REPORT_HOOK_FINGERPRINT,
       },
+      // The chain budget (home-base-5pvrz.4): PreToolUse and PostToolBatch,
+      // every tool, only where componentConfig.thread.budget.mode is not off.
+      ...THREAD_BUDGET_HOOK_EVENTS.map((event) => ({
+        command: THREAD_BUDGET_HOOK_COMMAND,
+        event,
+        fingerprint: THREAD_BUDGET_HOOK_FINGERPRINT,
+      })),
       // The hourly drafts scan (home-base-fmf1n): UserPromptSubmit and Stop,
       // only where componentConfig.thread.draftsScanHook is on.
       ...THREAD_DRAFTS_HOOK_EVENTS.map((event) => ({

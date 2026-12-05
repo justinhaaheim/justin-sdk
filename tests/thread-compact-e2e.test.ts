@@ -151,7 +151,7 @@ describe('session-start on a compact payload (F3, AC1(b))', () => {
     expect(JSON.parse(real)).toBeTruthy();
     expect(real).toBe(stubbed);
     expect(real).not.toContain('continued by compaction');
-  }, 30_000);
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------

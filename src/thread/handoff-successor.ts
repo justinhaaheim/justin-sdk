@@ -12,7 +12,8 @@
  * ORDER with the knob on. Nothing is written before step 3.
  *   1. Refusals, exit 2: --session naming another session (the tab and the
  *      environment belong to the caller), no session bead, a checkout that is
- *      gone, an empty --model, a claude line of TYPED_COMMAND_BYTE_LIMIT
+ *      gone, an empty --model, an --effort that is not a level claude
+ *      takes (home-base-en116), a claude line of TYPED_COMMAND_BYTE_LIMIT
  *      bytes or more (home-base-8vywn: a typed line is cut at 1,024 bytes).
  *   2. The gate (handoff-gate.ts). Refused: handOff() as today, the block
  *      file, the refusal recorded on the session bead, the block and the
@@ -47,6 +48,15 @@
  *      that acts on the caller's own tab only after the handshake
  *      (handoff-predecessor.ts). keep starts nothing.
  *
+ * PRIVACY (home-base-eckbt D1 to D3). When the session handing off (or the
+ * one running the command) is private, the next session is private too: its
+ * id is chosen before anything is written, marked private right after the
+ * dry-run and sandbox checks (a mark that cannot be written is exit 2 with
+ * nothing written), typed as `--session-id <uuid>` in the new tab, and named
+ * in the block and the summary as `claude --session-id <uuid>` for a session
+ * Justin starts by hand (switch off, exit 1, 3 or 4). A public session's
+ * handoff is exactly what it was.
+ *
  * POST-LAUNCH HOOK POINT (mbnjv.3 tab names, mbnjv.4 the predecessor
  * watcher): `launchSuccessor` returns a SuccessorLaunch with both tabs' ids;
  * a later step belongs in handoffWithSuccessor right after the screen check
@@ -69,10 +79,12 @@ import type {EnvLike} from './paths';
 import type {
   HandoffBlockStatus,
   HandoffRequestCount,
+  PrivateStart,
   SuccessorActivityReader,
 } from './session-handoff';
 import type {FoundSession} from './session-select';
 
+import {randomUUID} from 'node:crypto';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 
@@ -123,6 +135,14 @@ import {handoffSummary} from './handoff-summary';
 import {dialogOnScreen, findInputBox, screenLines} from './pane-join';
 import {threadsStateDir} from './paths';
 import {
+  childPrivacy,
+  childPrivacyText,
+  markChildPrivate,
+  type PrivateChild,
+  privateStartCommand,
+} from './privacy';
+import {
+  kickoffFileWord,
   kickoffText,
   liveSocketPath,
   typedCommandTooLong,
@@ -145,6 +165,14 @@ import {
 } from './session-name';
 import {selectSession, sessionBeadsKnob} from './session-select';
 import {handedOffTabTitle} from './tab-title';
+import {
+  EFFORT_LEVELS_TEXT,
+  type InheritedEffort,
+  inheritedEffort,
+  isEffortLevel,
+  readSessionModel,
+  type SessionModelRead,
+} from './transcript-model';
 import {sessionRepoOf} from './workspace-name-session';
 
 // ---------------------------------------------------------------------------
@@ -309,8 +337,10 @@ export function successorName(
 
 /**
  * D7: `claude --permission-mode <m> --remote-control <name> --name <name>
- * [--model <m>] <kickoff>`. The kickoff is claude's positional prompt, so it
- * goes last; it is prose and never starts with "/" (kickoffText).
+ * [--model <m>] [--effort <level>] <kickoff>`. The kickoff is claude's
+ * positional prompt, so it goes last; it is prose and never starts with "/"
+ * (kickoffText). These are the words claude receives; successorCommand types
+ * the kickoff as a read of its file (home-base-en116).
  */
 export function successorClaudeWords(input: {
   /**
@@ -318,10 +348,18 @@ export function successorClaudeWords(input: {
    * before `claude`; null with componentConfig.thread.handoff.autoPickup off.
    */
   continues?: string | null;
+  /** home-base-en116 D5: `claude --effort`; null: claude's own default. */
+  effort?: string | null;
   kickoff: string;
   model: string | null;
   name: string;
   permissionMode: string;
+  /**
+   * home-base-eckbt D2: the successor's pre-assigned id, typed as
+   * `--session-id <uuid>`, only when the session handing off is private (the
+   * id's mark is written before the tab opens). null: the words as before.
+   */
+  sessionId?: string | null;
 }): string[] {
   const words = [
     ...(input.continues != null ? [`${CONTINUES_ENV}=${input.continues}`] : []),
@@ -330,14 +368,98 @@ export function successorClaudeWords(input: {
     input.permissionMode,
   ];
   words.push('--remote-control', input.name, '--name', input.name);
+  // home-base-eckbt: the shared word order with home-base-en116 is --name,
+  // [--session-id], [--model], [--effort], <kickoff>.
+  if (input.sessionId != null) words.push('--session-id', input.sessionId);
   if (input.model != null) words.push('--model', input.model);
+  if (input.effort != null) words.push('--effort', input.effort);
   words.push(input.kickoff);
   return words;
 }
 
-/** The text new-surface types into the new tab's zsh: every word quoted. */
-export function successorCommand(words: readonly string[]): string {
-  return words.map(zshWord).join(' ');
+/**
+ * The text new-surface types into the new tab's zsh: every word quoted. With
+ * `kickoffFile`, the last word (the kickoff) is typed as a read of that file
+ * (spawn's kickoffFileWord, home-base-8vywn), so the typed line stays short
+ * however long the name, the model and the kickoff are (home-base-en116, the
+ * byte budget in its design field). claude receives the same words.
+ */
+export function successorCommand(
+  words: readonly string[],
+  options: {kickoffFile?: null | string} = {},
+): string {
+  const file = options.kickoffFile ?? null;
+  if (file == null) return words.map(zshWord).join(' ');
+  return [...words.slice(0, -1).map(zshWord), kickoffFileWord(file)].join(' ');
+}
+
+/** home-base-en116: the successor's kickoff, beside the block file. */
+export function handoffKickoffPath(env: EnvLike, sessionId: string): string {
+  return join(threadsStateDir(env), 'handoffs', `${sessionId}.kickoff.md`);
+}
+
+/** Write the kickoff file: null when written, else why not. */
+export function writeHandoffKickoff(
+  path: string,
+  kickoff: string,
+): null | string {
+  try {
+    mkdirSync(dirname(path), {recursive: true});
+    writeFileSync(path, kickoff, 'utf8');
+    return null;
+  } catch (error) {
+    return String(error);
+  }
+}
+
+/** What the successor is started on, and the line that says so (D1 to D5). */
+export interface SuccessorLaunchSetting {
+  /** The output's line. */
+  line: string;
+  /** What is typed after the flag; null: the flag is not typed. */
+  value: null | string;
+}
+
+/**
+ * home-base-en116 D1 to D3: an explicit --model wins; otherwise the model of
+ * the session that runs the handoff, read from its own transcript; otherwise
+ * none, and the line says why (never a guessed name).
+ */
+export function successorModelSetting(
+  asked: null | string,
+  read: () => SessionModelRead,
+): SuccessorLaunchSetting {
+  if (asked != null) return {line: `${asked}, as --model asked`, value: asked};
+  const model = read();
+  if (model.kind === 'read') {
+    return {
+      line: `${model.model}, this session's own model (its newest reply${model.at == null ? '' : `, ${model.at}`})`,
+      value: model.model,
+    };
+  }
+  return {
+    line: `⚠️ none passed: this session's model could not be read (${model.reason}), so the successor starts on claude's own default model`,
+    value: null,
+  };
+}
+
+/** home-base-en116 D5: the same for --effort. */
+export function successorEffortSetting(
+  asked: null | string,
+  inherited: () => InheritedEffort,
+): SuccessorLaunchSetting {
+  if (asked != null) return {line: `${asked}, as --effort asked`, value: asked};
+  const effort = inherited();
+  if (effort.kind === 'read') {
+    return {
+      line: `${effort.effort}, this session's own effort (from ${effort.source})`,
+      value: effort.effort,
+    };
+  }
+  return {
+    line: `⚠️ none passed: this session's effort could not be read (${effort.reason}), so the successor starts on claude's own default effort`,
+    value: null,
+  };
 }
 
 /** C5: the new-surface arguments after the binary and --socket. */
@@ -483,8 +605,16 @@ export interface ThreadHandoffCommandOptions {
   cwd?: string;
   /** --dry-run: knob on only. */
   dryRun: boolean;
+  /**
+   * --effort for the successor: knob on only. Absent or null: this session's
+   * own effort, or none when it cannot be read (home-base-en116 D5).
+   */
+  effort?: null | string;
   env?: EnvLike;
-  /** --model for the successor: knob on only. */
+  /**
+   * --model for the successor: knob on only. Null: this session's own model,
+   * or none when it cannot be read (home-base-en116 D1, D2).
+   */
   model: string | null;
   note: string | null;
   now?: Date;
@@ -513,6 +643,11 @@ export interface HandoffSuccessorDeps {
   clock: () => number;
   gate: HandoffGateRunner;
   handOff: typeof handOff;
+  /**
+   * home-base-eckbt D2: the id a private session's successor gets
+   * (randomUUID unless injected).
+   */
+  newSessionId: () => string;
   /**
    * home-base-1vcgs D2: whether a successor this session already names is
    * working now. Absent: realSuccessorActivity.
@@ -587,6 +722,7 @@ function realDeps(env: EnvLike): HandoffSuccessorDeps {
     clock: () => Date.now(),
     gate: realHandoffGate,
     handOff,
+    newSessionId: randomUUID,
     recordDeferral,
     recordLaunch,
     recordRefusal,
@@ -637,6 +773,31 @@ function beadsLockedDeferral(
   };
 }
 
+/** home-base-eckbt D3: what the block and the summary say for a private plan. */
+function privateStartOf(plan: PrivateChild): PrivateStart {
+  return {
+    command: privateStartCommand(plan),
+    parentSessionId: plan.parentSessionId,
+  };
+}
+
+/**
+ * home-base-eckbt D2: write the next session's private mark, before the
+ * handoff is recorded and before anything starts. FAIL CLOSED: null when
+ * written, else the exit-2 refusal, with nothing written.
+ */
+function markSuccessorOrRefuse(
+  plan: PrivateChild,
+  env: EnvLike,
+  now: Date,
+): null | ThreadHandoffResult {
+  const marked = markChildPrivate(plan, env, now);
+  if (marked.kind !== 'failed') return null;
+  return refuse(
+    `session ${plan.parentSessionId} is private, so the next session must be marked private before it starts, and its mark ${marked.path} could not be written: ${marked.error}. Nothing was written and no session was started.`,
+  );
+}
+
 /**
  * The knob-on path. Exported for tests and for the post-launch steps of
  * mbnjv.3 and mbnjv.4; the CLI reaches it through threadHandoffCommand.
@@ -662,6 +823,12 @@ export async function handoffWithSuccessor(
   }
   const model = options.model == null ? null : options.model.trim();
   if (model === '') return refuse('--model needs a model name');
+  const effortAsked = options.effort == null ? null : options.effort.trim();
+  if (effortAsked != null && !isEffortLevel(effortAsked)) {
+    return refuse(
+      `--effort ${JSON.stringify(effortAsked)} is not a level claude takes: ${EFFORT_LEVELS_TEXT}. Nothing was written.`,
+    );
+  }
   const knob = await sessionBeadsKnob(cwd, env);
   if (!knob.ok) return refuse(knob.reason);
   const selected = selectSession({env, selector: null, sessionIdOption: null});
@@ -711,6 +878,18 @@ export async function handoffWithSuccessor(
   const chain =
     successorMarks(session.bead.labels, numbers.own, chainNames).chain ?? null;
   // home-base-9ihcl.6: the short summary a handing-off session ends with.
+  // home-base-eckbt D1, D2: the successor of a private session is private
+  // itself. Its id is chosen here; the mark is written in step 2a, before
+  // anything else is written, for the new tab and for a block Justin starts
+  // by hand (exit 1, 3 or 4) alike.
+  const privacy = childPrivacy({
+    cwd,
+    env,
+    newSessionId: d.newSessionId,
+    sources: [own, session.sessionId],
+  });
+  const privatePlan = privacy.kind === 'private' ? privacy : null;
+  const privateStart = privatePlan == null ? null : privateStartOf(privatePlan);
   const summaryOf = (
     tab: HandoffSummaryTab,
     requests: HandoffRequestCount,
@@ -722,6 +901,7 @@ export async function handoffWithSuccessor(
         chain,
         focusRoot: focusRootOfCheckout(session.checkoutPath),
         own: numbers.own,
+        privateStart,
         requests,
         sessionBeadId: session.bead.id,
         tab,
@@ -736,28 +916,52 @@ export async function handoffWithSuccessor(
     mayorSuccessorSentence(session.bead.labels),
     {autoPickup},
   );
+  // home-base-en116 D1 to D5: the successor keeps this session's model and
+  // effort unless --model or --effort names another; what cannot be read is
+  // not passed, and the output says why. The session is the one this runs
+  // in (step 1 refused any other), so its transcript and environment are
+  // this session's own.
+  let ownRead: null | SessionModelRead = null;
+  const ownModel = (): SessionModelRead =>
+    (ownRead ??= readSessionModel(session.sessionId, env));
+  const modelSetting = successorModelSetting(model, ownModel);
+  const effortSetting = successorEffortSetting(effortAsked, () =>
+    inheritedEffort(env, ownModel()),
+  );
   const words = successorClaudeWords({
     continues: autoPickup ? session.bead.id : null,
+    effort: effortSetting.value,
     kickoff,
-    model,
+    model: modelSetting.value,
     name,
     permissionMode: options.limits.permissionMode,
+    sessionId: privatePlan?.childSessionId ?? null,
   });
-  const command = successorCommand(words);
+  // home-base-en116: the kickoff is typed as a read of its file, beside the
+  // block file, as `thread spawn` does (home-base-8vywn).
+  const kickoffPath = handoffKickoffPath(env, session.sessionId);
+  const command = successorCommand(words, {kickoffFile: kickoffPath});
   // home-base-8vywn: a typed line is cut at 1,024 bytes and a cut command
-  // never runs. The kickoff here is a short, fixed pointer to the block file,
-  // but the name (typed twice) and --model are not bounded in bytes: measured
-  // with these functions on 2026-11-03, 498 bytes for a typical title, 590 for
-  // an 80-character one, 998 for 80 apostrophes, and no bound with --model.
-  // The scope sentence (home-base-npbse.1.1, 2026-11-06) adds 122 bytes to each,
-  // so the 80-apostrophe title is now refused. Measured 2026-11-06 with the
-  // launch variable and the check-only kickoff: 790 for an 80-character name, 875
-  // with the mayor sentence (home-base-6n7my.2 D8), 899 with --model too.
-  // Refused before the gate, so nothing is written, dry run included.
+  // never runs. The name (typed twice), --model and --effort are typed; the
+  // kickoff is not, since home-base-en116. Measured 2026-12-05 with these
+  // functions, for an 80-character mayor title with autoPickup on, before the
+  // kickoff moved to its file: 892 bytes with no flag, 931 with --model
+  // claude-opus-5-5 --effort xhigh, 981 with home-base-eckbt's --session-id
+  // too, 1,012 (refused) for a title holding an em dash and apostrophes, and
+  // 1,000 (refused) for one of 320 real session titles. With the kickoff in
+  // its file the same cases are 475 to 512 (the design field of
+  // home-base-en116 has every number). Refused before the gate, so nothing is
+  // written, dry run included.
   const tooLong = typedCommandTooLong(command);
   if (tooLong != null) {
+    // home-base-eckbt: a private successor's --session-id is never dropped
+    // to fit; the handoff is refused instead.
+    const privateWords =
+      privatePlan == null
+        ? ''
+        : ' The --session-id that keeps the successor private counts too, and is never dropped to fit.';
     return refuse(
-      `${tooLong}. Use a shorter --model or session title. Nothing was written.`,
+      `${tooLong}. Use a shorter --model or session title.${privateWords} Nothing was written.`,
     );
   }
 
@@ -823,7 +1027,18 @@ export async function handoffWithSuccessor(
       {label: 'Session bead', value: session.bead.id},
       {label: 'Block file', value: blockPath},
       {label: 'Successor name', value: name},
+      {label: 'Model', value: modelSetting.line},
+      {label: 'Effort', value: effortSetting.line},
       {label: 'This tab after', value: oldTabTitle},
+      // home-base-eckbt: only when private, so a public dry run is unchanged.
+      ...(privatePlan == null
+        ? []
+        : [
+            {
+              label: 'Private',
+              value: `${childPrivacyText(privatePlan)}. This dry run marked nothing; a real run picks its own id and marks it before anything is written.`,
+            },
+          ]),
     ];
     const workspaceId = env.CMUX_WORKSPACE_ID ?? '';
     const surfaceId = env.CMUX_SURFACE_ID ?? '';
@@ -861,7 +1076,10 @@ export async function handoffWithSuccessor(
         value: `${oldTabPlanWords(options.limits.predecessor)} (no watcher is started by a dry run)`,
       });
     }
-    fields.push({label: 'Kickoff', value: kickoff});
+    fields.push(
+      {label: 'Kickoff file', value: `${kickoffPath} (not written: dry run)`},
+      {label: 'Kickoff', value: kickoff},
+    );
     return {
       exitCode: 0,
       launch: null,
@@ -891,6 +1109,15 @@ export async function handoffWithSuccessor(
     };
   }
 
+  // ---- 2a'. home-base-eckbt D2: the successor's private mark, before the
+  // handoff is recorded (exit 3 and 4 included: Justin starts that session
+  // by hand from the block, which names this id) and before any tab opens.
+  // FAIL CLOSED: exit 2, nothing written. ----
+  if (privatePlan != null) {
+    const refused = markSuccessorOrRefuse(privatePlan, env, now);
+    if (refused != null) return refused;
+  }
+
   // The handoff is still recorded when nothing opens (C2): the session may
   // have to stop, and then it needs its block.
   const handOffAndRecord = async (input: {
@@ -913,6 +1140,7 @@ export async function handoffWithSuccessor(
       env,
       note: options.note,
       now,
+      privateStart,
       sessionId: null,
       to: null,
     });
@@ -1039,6 +1267,7 @@ export async function handoffWithSuccessor(
     env,
     note: options.note,
     now,
+    privateStart,
     sessionId: null,
     to: null,
   });
@@ -1133,6 +1362,15 @@ export async function handoffWithSuccessor(
       {detail: 'the block file could not be saved', kind: 'notStarted'},
     );
   }
+  // home-base-en116: the kickoff the typed line reads back. Without it the
+  // successor would start on an empty prompt, so no tab opens.
+  const kickoffWritten = writeHandoffKickoff(kickoffPath, kickoff);
+  if (kickoffWritten != null) {
+    return failed(
+      `writing the kickoff file ${kickoffPath} (the session WAS handed off; no successor was started): ${kickoffWritten}`,
+      {detail: 'the kickoff file could not be saved', kind: 'notStarted'},
+    );
+  }
 
   // ---- 4b. F11: the launch record, BEFORE new-surface, so a second
   // handoff from this session is refused (alreadyHandedOff) even when this
@@ -1142,7 +1380,8 @@ export async function handoffWithSuccessor(
     db: session.db,
     env,
     now,
-    text: `from tab ${surfaceId} into pane ${pane.paneId} of workspace ${workspaceId}, successor "${name}"`,
+    // home-base-en116 AC3: what the successor was started on, on the bead.
+    text: `from tab ${surfaceId} into pane ${pane.paneId} of workspace ${workspaceId}, successor "${name}", model ${modelSetting.value ?? "claude's default"}, effort ${effortSetting.value ?? "claude's default"}`,
   });
   if (launched.kind === 'failed' && saysBeadsLocked(launched.reason)) {
     return beadsLockedDeferral(
@@ -1252,6 +1491,8 @@ export async function handoffWithSuccessor(
   const fields: Field[] = [
     {label: 'Block file', value: blockPath},
     {label: 'Successor tab', value: `${refs.surfaceRef} "${name}"`},
+    {label: 'Model', value: modelSetting.line},
+    {label: 'Effort', value: effortSetting.line},
     {
       label: 'This tab',
       value:
@@ -1432,6 +1673,8 @@ function noTabEnding(input: {
   cwd: string;
   env: EnvLike;
   exitCode: number;
+  /** home-base-eckbt D3: the summary's Private line; null: none. */
+  privateStart: null | PrivateStart;
   requests: HandoffRequestCount;
   sessionId: null | string;
   style: OutputStyle;
@@ -1472,6 +1715,7 @@ function noTabEnding(input: {
           successorMarks(session.bead.labels, own, chainNames).chain ?? null,
         focusRoot: focusRootOfCheckout(session.checkoutPath),
         own,
+        privateStart: input.privateStart,
         requests: input.requests,
         sessionBeadId: session.bead.id,
         tab: {kind: 'noTab'},
@@ -1516,9 +1760,10 @@ export async function compactionRoute(input: {
       `--session ${session.sessionId} is not the session this runs in (${own === '' ? 'CLAUDE_CODE_SESSION_ID is not set' : own}). A handoff by compaction compacts the tab it runs in, so it hands off only that session. Nothing was written.`,
     );
   }
-  if (options.model != null) {
+  if (options.model != null || options.effort != null) {
+    const flag = options.model != null ? '--model' : '--effort';
     return refuse(
-      '--model names a successor’s model, and a handoff by compaction starts no successor. Nothing was written.',
+      `${flag} names a successor’s ${flag === '--model' ? 'model' : 'effort'}, and a handoff by compaction starts no successor. Nothing was written.`,
     );
   }
   const compaction = await import('./handoff-compaction');
@@ -1583,8 +1828,12 @@ export async function threadHandoffCommand(
     const problems = config.problems
       .filter((problem) => problem.includes('thread.handoff'))
       .map((problem) => `⚠️ config: ${problem}`);
-    if (options.dryRun || options.model != null) {
-      const flag = options.dryRun ? '--dry-run' : '--model';
+    if (options.dryRun || options.model != null || options.effort != null) {
+      const flag = options.dryRun
+        ? '--dry-run'
+        : options.model != null
+          ? '--model'
+          : '--effort';
       return {
         exitCode: 2,
         launch: null,
@@ -1594,6 +1843,32 @@ export async function threadHandoffCommand(
         ],
       };
     }
+    // home-base-eckbt D3: with the switch off Justin starts the next session
+    // by hand from the block. When the session handing off (or the one
+    // running this) is private, the next one's id is marked now and the block
+    // and the summary say how to start it. `--to` starts nothing: the
+    // successor already exists.
+    const privacy =
+      to === ''
+        ? childPrivacy({
+            cwd,
+            env,
+            newSessionId: deps.newSessionId ?? randomUUID,
+            sources: [env.CLAUDE_CODE_SESSION_ID, options.sessionId],
+          })
+        : ({kind: 'none'} as const);
+    const privateStart =
+      privacy.kind === 'private' ? privateStartOf(privacy) : null;
+    if (privacy.kind === 'private') {
+      const refused = markSuccessorOrRefuse(
+        privacy,
+        env,
+        options.now ?? new Date(),
+      );
+      if (refused != null) {
+        return {...refused, lines: [...problems, ...refused.lines]};
+      }
+    }
     const outcome = await (deps.handOff ?? handOff)({
       // Fix round F2: no tab opens with the switch off. `--to` links a
       // successor that already exists, so it keeps the derived status.
@@ -1602,6 +1877,7 @@ export async function threadHandoffCommand(
       env: options.env,
       note: options.note,
       now: options.now,
+      ...(privateStart == null ? {} : {privateStart}),
       sessionId: options.sessionId,
       to: options.to,
     });
@@ -1626,6 +1902,7 @@ export async function threadHandoffCommand(
           cwd,
           env,
           exitCode: described.exitCode,
+          privateStart,
           requests: outcome.requests,
           sessionId: options.sessionId,
           style: options.style ?? outputStyle(),
@@ -1636,13 +1913,13 @@ export async function threadHandoffCommand(
 
   const problems = config.problems.map((problem) => `⚠️ config: ${problem}`);
   if (to !== '') {
-    if (options.dryRun || options.model != null) {
+    if (options.dryRun || options.model != null || options.effort != null) {
       return {
         exitCode: 2,
         launch: null,
         lines: [
           ...problems,
-          'thread handoff: refused: --to links a successor that already exists, so --dry-run and --model do not apply. Nothing was written.',
+          'thread handoff: refused: --to links a successor that already exists, so --dry-run, --model and --effort do not apply. Nothing was written.',
         ],
       };
     }
