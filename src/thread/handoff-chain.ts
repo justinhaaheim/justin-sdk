@@ -122,6 +122,9 @@ const MACHINE_TEXT: readonly RegExp[] = [
   /^\[Cross-session /u,
   /^# Autonomous loop/u,
   /^\[[^\]\n]*\bsent by\b[^\]\n]*\bsession\b[^\]\n]*\]/u,
+  // home-base-qzftf.42.1: the message the continue-on-answers mod submits
+  // after a Submit in the Triage app (AUTOMATED_LINE in continue-message.ts).
+  /^\[Automated message from the Triage app\./u,
 ];
 
 export type UserLineKind = 'kickoff' | 'machine' | 'typed';

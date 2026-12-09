@@ -44,6 +44,15 @@ interface Control {
 }
 
 const CONTROLS: Control[] = [
+  // home-base-5igc3.54: the changes file must be the pasted block, not the
+  // whole report.
+  {
+    expect: 'a report equals thread status --changes --message --report-file',
+    file: 'src/thread/mod-report.ts',
+    from: 'const blockError = writeWhole(blockFile, `${result.block}\\n`);',
+    name: 'the changes file holds the whole report',
+    to: "const blockError = writeWhole(blockFile, readFileSync(file, 'utf8'));",
+  },
   {
     expect: 'writes pending.json',
     file: 'src/thread/session-report.ts',

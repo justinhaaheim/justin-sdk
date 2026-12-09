@@ -35,9 +35,12 @@
  * its turn).
  *
  * FILES, under <threads state dir>/mod-reports/<session id>/ (mod-report-
- * state.ts): `report-<YYYY-MM-DD-HHMMSS>.md`, then `latest.json` naming it,
- * written through a temporary file and a rename after the report, so a reader
- * never sees half a file.
+ * state.ts): `report-<YYYY-MM-DD-HHMMSS>.md` (the full report, sent to Justin
+ * as a file), `changes-<YYYY-MM-DD-HHMMSS>.md` (the changes-only block a
+ * session would paste, which the view shows after the turn;
+ * home-base-5igc3.54), then `latest.json` naming both (`file`, `block`),
+ * written through a temporary file and a rename after them, so a reader never
+ * sees half a file.
  */
 
 import type {EnvLike} from './paths';
@@ -57,8 +60,10 @@ import {PLAIN_STYLE} from '../cli-style';
 import {isSafeSessionId} from './message-log';
 import {
   type ModPendingRead,
+  modReportChangesFileName,
   modReportFileName,
   modReportLatestPath,
+  modReportLatestText,
   modReportsDir,
   readModPending,
   type ReportByModMode,
@@ -575,6 +580,24 @@ export async function runThreadModReport(
       why: `the report at ${file} could not be read back: ${errorText(error)}`,
     });
   }
+  // home-base-5igc3.54: the changes-only block, the one a session would
+  // paste, beside the report; the view shows it first. A latest.json without
+  // `block` must only ever mean an SDK from before this, so a block that
+  // could not be written is failed, never left out.
+  const blockFile = join(dir, modReportChangesFileName(now));
+  if (result.block == null) {
+    return await emit({
+      kind: 'failed',
+      why: `the report was written to ${file}, but the report path gave no changes block for ${blockFile}`,
+    });
+  }
+  const blockError = writeWhole(blockFile, `${result.block}\n`);
+  if (blockError != null) {
+    return await emit({
+      kind: 'failed',
+      why: `the report was written to ${file}, but its changes block ${blockFile} was not: ${blockError}`,
+    });
+  }
   if (result.snapshot?.kind === 'failed') {
     // The report exists and is whole; only the next report's markers suffer,
     // in the cautious direction. Said, never hidden.
@@ -585,18 +608,15 @@ export async function runThreadModReport(
   const latestPath = modReportLatestPath(sessionId, env);
   const latestError = writeWhole(
     latestPath,
-    `${JSON.stringify(
-      {
-        chars,
-        file,
-        sessionId,
-        turnEnded: turn.endedAt,
-        turnStarted: turn.startedAt,
-        writtenAt: now.toISOString(),
-      },
-      null,
-      2,
-    )}\n`,
+    modReportLatestText({
+      block: blockFile,
+      chars,
+      file,
+      sessionId,
+      turnEnded: turn.endedAt,
+      turnStarted: turn.startedAt,
+      writtenAt: now.toISOString(),
+    }),
   );
   if (latestError != null) {
     return await emit({

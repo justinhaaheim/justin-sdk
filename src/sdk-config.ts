@@ -448,6 +448,12 @@ const componentConfigSchema = z
           .describe(
             'SHORTER REPEAT REPORTS (home-base-1rxt0.4 D3, built 2026-11-12). DEFAULT TRUE. In `thread status`, an open P2 to P4 question that the report at the end of Claude’s previous turn showed with the same content prints as its one first line (number, priority, title, id), and one line after the questions names them and says to ask for the full report. In full every time: P0 and P1 questions, a question that is new or changed since that report, every question in a session’s first report (a successor’s too), and everything under `thread status --full`. 🆕 and 🔄 mark what is new and changed whatever this says. False: every question in full, as before. Set it false in the user file to turn it off everywhere.',
           ),
+        continueOnAnswers: z
+          .boolean()
+          .optional()
+          .describe(
+            "EXPERIMENTAL, OFF (home-base-qzftf.42.1, 2026-12-07). DEFAULT FALSE: `thread continue-request` refuses and writes nothing, and the continue-on-answers mod submits nothing. On: after Justin submits answers in the Triage app, `thread continue-request` writes a request that the mod (home-base mods/continue-on-answers) turns into an automated message starting the session's next turn. ONLY THE USER CONFIG FILE CAN TURN IT ON: `true` in a project justin-sdk.config.json is ignored and named as a config problem, while `false` there still turns it off. To be turned on by default only after Justin has watched one live test (home-base-taxig.2 criterion 10).",
+          ),
         dashboardUi: z
           .enum(['tui', 'web'])
           .optional()

@@ -34,6 +34,10 @@ import {
 import {readUsageCheckLayers, resolveUsageCheckConfig} from '../usage-check';
 import {resolveBudgetConfig, type ResolvedBudgetConfig} from './budget-knob';
 import {
+  resolveContinueOnAnswersConfig,
+  type ResolvedContinueOnAnswersConfig,
+} from './continue-on-answers-knob';
+import {
   THREAD_ANSWER_UIS,
   THREAD_CONFIG_KEY,
   THREAD_DASHBOARD_UIS,
@@ -151,6 +155,12 @@ export interface ResolvedThreadConfig {
   compactQuestions: boolean;
   /** Which layer decided `compactQuestions`. */
   compactQuestionsSource: ThreadConfigSource;
+  /**
+   * `componentConfig.thread.continueOnAnswers` (home-base-qzftf.42.1):
+   * whether `thread continue-request` may write a request. Default off, and
+   * only the user file can turn it on; see continue-on-answers-knob.ts.
+   */
+  continueOnAnswers: ResolvedContinueOnAnswersConfig;
   /**
    * Which dashboard `thread dashboard` opens without --web / --tui
    * (home-base-yukaf.11, D-WEB). Default `tui`; a misspelled value is NAMED
@@ -680,6 +690,16 @@ export function resolveThreadConfig(
     problems,
   );
 
+  // home-base-qzftf.42.1: whether `thread continue-request` may write, the
+  // same way (only the user file can turn it on).
+  const continueOnAnswers = resolveContinueOnAnswersConfig(
+    layers.map((layer) => ({
+      name: layer.name,
+      value: threadSectionIn(layer.config)?.continueOnAnswers,
+    })),
+    problems,
+  );
+
   // home-base-5pvrz.2 (epic D6): the estimates ledger's switch, the same way.
   const budget = resolveBudgetConfig(
     layers.map((layer) => ({
@@ -720,6 +740,7 @@ export function resolveThreadConfig(
     chainNamesSource: chainNames.source,
     compactQuestions: compactQuestions.value,
     compactQuestionsSource: compactQuestions.source,
+    continueOnAnswers,
     dashboardUi,
     dashboardUiSource,
     defaultUsedPrompt: defaultUsedPrompt.value,

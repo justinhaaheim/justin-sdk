@@ -1,8 +1,10 @@
-import {afterEach, describe, expect, test} from 'bun:test';
+import {afterEach, describe, expect, spyOn, test} from 'bun:test';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import * as readline from 'node:readline';
 
+import * as lineReader from '../src/line-reader';
 import {
   canonicalModel,
   type CostPart,
@@ -492,5 +494,126 @@ describe('estimateTranscriptCost with sinceMs', () => {
       'files',
       'unparseableLines',
     ]);
+  });
+});
+
+/**
+ * home-base-d6wh6.8 G1: node:readline stays every caller's reader, and the
+ * chunked reader (line-reader.ts) is used only by a caller that names it. The
+ * spies call through, so each read still happens; they count which function
+ * split the lines.
+ */
+describe('which line reader a transcript read uses', () => {
+  async function readersUsed(
+    options?: Parameters<typeof readTranscriptRequests>[2],
+  ): Promise<{chunked: number; readline: number}> {
+    const dir = mkdtempSync(join(tmpdir(), 'session-cost-reader-'));
+    cleanup.push(dir);
+    const path = join(dir, 'main.jsonl');
+    writeFileSync(path, `${JSON.stringify(assistant({input_tokens: 1}))}\n`);
+    const chunked = spyOn(lineReader, 'forEachLine');
+    const lines = spyOn(readline, 'createInterface');
+    try {
+      const requests = new Map<string, CostRequest>();
+      await readTranscriptRequests(path, requests, options);
+      expect(requests.size).toBe(1);
+      return {
+        chunked: chunked.mock.calls.length,
+        readline: lines.mock.calls.length,
+      };
+    } finally {
+      chunked.mockRestore();
+      lines.mockRestore();
+    }
+  }
+
+  test('no reader named reads with node:readline, as every caller did before', async () => {
+    expect(await readersUsed()).toEqual({chunked: 0, readline: 1});
+    expect(
+      await readersUsed({
+        alsoParse: ['"type":"cost-state"'],
+        onRecord: () => undefined,
+      }),
+    ).toEqual({chunked: 0, readline: 1});
+  });
+
+  test('readline named reads with node:readline', async () => {
+    expect(await readersUsed({lineReader: 'readline'})).toEqual({
+      chunked: 0,
+      readline: 1,
+    });
+  });
+
+  test('chunked named reads with forEachLine, and never opens readline', async () => {
+    expect(await readersUsed({lineReader: 'chunked'})).toEqual({
+      chunked: 1,
+      readline: 0,
+    });
+  });
+
+  test('both readers give the same requests, callbacks, line numbers and stats', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'session-cost-readers-'));
+    cleanup.push(dir);
+    const path = join(dir, 'main.jsonl');
+    const torn = JSON.stringify(
+      assistant({output_tokens: 9}, {id: 'msg_9', requestId: 'req_9'}),
+    ).slice(0, -1);
+    // Longer than one 1 MB read, so the chunked reader gathers it across reads.
+    const long = JSON.stringify({
+      ...assistant(
+        {input_tokens: 5, output_tokens: 5},
+        {id: 'msg_3', requestId: 'req_3'},
+      ),
+      padding: 'x'.repeat(1_200_000),
+    });
+    // Each line with its own break: CRLF, LF, a lone CR, and none at the end.
+    const pieces: [string, string][] = [
+      [JSON.stringify(assistant({input_tokens: 1, output_tokens: 1})), '\r\n'],
+      [JSON.stringify({totalCostUSD: 1, type: 'cost-state'}), '\n'],
+      ['', '\n'],
+      [JSON.stringify(assistant({input_tokens: 1, output_tokens: 3})), '\r'],
+      [torn, '\n'],
+      ['[{"type":"assistant"}]', '\n'],
+      // A raw U+2028 inside a string: both readers break the line there
+      // (home-base-d6wh6.7), so its first half is unparseable to both.
+      ['{"type":"assistant","note":"a b","x":1}', '\r\n'],
+      [long, '\n'],
+      [
+        JSON.stringify(
+          assistant(
+            {input_tokens: 2, output_tokens: 2},
+            {id: 'msg_4', model: 'model-b', requestId: 'req_4'},
+          ),
+        ),
+        '\n',
+      ],
+      [JSON.stringify({totalCostUSD: 2, type: 'cost-state'}), ''],
+    ];
+    writeFileSync(path, pieces.map(([line, end]) => line + end).join(''));
+
+    async function readWith(reader: 'chunked' | 'readline') {
+      const requests = new Map<string, CostRequest>();
+      const assistants: [number, unknown][] = [];
+      const others: [number, unknown][] = [];
+      const stats = await readTranscriptRequests(path, requests, {
+        alsoParse: ['"type":"cost-state"'],
+        lineReader: reader,
+        onAssistant: (record, line) => assistants.push([line, record.message]),
+        onRecord: (record, line) => others.push([line, record]),
+      });
+      return {assistants, others, requests: [...requests.entries()], stats};
+    }
+
+    const viaReadline = await readWith('readline');
+    // Not a vacuous match: the file exercises every branch of the read.
+    expect(viaReadline.stats.unparseableLines).toBe(2);
+    expect(viaReadline.requests.map(([key]) => key).sort()).toEqual([
+      'req_1',
+      'req_3',
+      'req_4',
+    ]);
+    expect(viaReadline.assistants.map(([line]) => line)).toEqual([1, 4, 9, 10]);
+    expect(viaReadline.others.map(([line]) => line)).toEqual([2, 11]);
+    expect(await readWith('chunked')).toEqual(viaReadline);
   });
 });

@@ -27,6 +27,7 @@
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 
+import {forEachLine} from './line-reader';
 import {subagentTranscriptPaths} from './subagent-transcripts';
 
 // ---------------------------------------------------------------------------
@@ -412,6 +413,56 @@ export interface ReadStats {
 }
 
 /**
+ * How `readTranscriptRequests` splits a transcript into lines
+ * (home-base-d6wh6.8 G1):
+ *  - `readline`, the default: `node:readline` over a UTF-8 stream, the reader
+ *    every caller had before 2026-12-05, and still has;
+ *  - `chunked`: line-reader.ts's `forEachLine`, the same lines from 1 MB
+ *    reads, about four times faster (its header has the measurement). Only
+ *    `claude-usage week` asks for it. Whether it becomes the default is
+ *    Justin's decision, not this module's.
+ */
+export type TranscriptLineReader = 'chunked' | 'readline';
+
+/**
+ * `readTranscriptRequests` with `lineReader: 'chunked'`: the same per-line
+ * steps over `forEachLine`'s lines, which are readline's lines exactly
+ * (home-base-d6wh6.6 F1). session-cost.test.ts holds the two paths to the
+ * same requests, callbacks, line numbers and stats.
+ */
+async function readTranscriptRequestsChunked(
+  path: string,
+  into: Map<string, CostRequest>,
+  options: NonNullable<Parameters<typeof readTranscriptRequests>[2]>,
+): Promise<ReadStats> {
+  const stats: ReadStats = {unparseableLines: 0};
+  const also = options.alsoParse ?? [];
+  let lineNo = 0;
+  await forEachLine(path, (line) => {
+    lineNo += 1;
+    // The quoted type cannot match an escaped copy of a record inside a tool result.
+    const assistant = line.includes('"type":"assistant"');
+    if (!assistant && !also.some((marker) => line.includes(marker))) return;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      stats.unparseableLines += 1;
+      return;
+    }
+    if (!isObject(record)) return;
+    if (record.type === 'assistant') {
+      const request = requestFromRecord(record, `${path}:${lineNo}`);
+      if (request != null) addRequest(into, request);
+      options.onAssistant?.(record, lineNo);
+    } else {
+      options.onRecord?.(record, lineNo);
+    }
+  });
+  return stats;
+}
+
+/**
  * Stream one transcript and add each of its requests to `into`. `onRecord`
  * sees every other parsed record whose line contains one of `alsoParse` (e.g.
  * `"type":"cost-state"`), so a caller can collect them in the same pass.
@@ -424,10 +475,16 @@ export async function readTranscriptRequests(
   into: Map<string, CostRequest>,
   options: {
     alsoParse?: readonly string[];
+    /** `readline` when absent (`TranscriptLineReader`). */
+    lineReader?: TranscriptLineReader;
     onAssistant?: (record: Record<string, unknown>, lineNo: number) => void;
     onRecord?: (record: Record<string, unknown>, lineNo: number) => void;
   } = {},
 ): Promise<ReadStats> {
+  // home-base-d6wh6.8 G1: the chunked reader only when a caller asks, so every
+  // other caller reads exactly as before the week chart's speed fix.
+  if (options.lineReader === 'chunked')
+    return await readTranscriptRequestsChunked(path, into, options);
   const stats: ReadStats = {unparseableLines: 0};
   const also = options.alsoParse ?? [];
   const lines = createInterface({

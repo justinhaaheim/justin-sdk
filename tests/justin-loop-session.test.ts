@@ -30,6 +30,7 @@ import {join} from 'path';
 import {HANDOFF_LABEL} from '../src/justin-loop/handoff';
 import {
   type AgentRow,
+  AGENTS_FAILURE_LIMIT,
   appendLedgerRow,
   decideAfterSession,
   DEFAULT_OPTIONS,
@@ -38,6 +39,7 @@ import {
   type HandoffScan,
   isVerifiedGone,
   type JustinLoopOptions,
+  LEDGER_SCHEMA_VERSION,
   type LedgerRow,
   runJustinLoop,
   type RunnerDeps,
@@ -47,6 +49,7 @@ import {
   sessionLabel,
   sessionName,
   slugify,
+  STOP_CONSECUTIVE_ABSENT,
   stopAndVerify,
   type StopDeps,
   type StopOutcome,
@@ -63,6 +66,7 @@ import {
   resumes,
   runLoop,
   spawns,
+  transcriptProbeUnavailable,
 } from './justin-loop-world';
 
 // ---------------------------------------------------------------------------
@@ -817,6 +821,137 @@ describe('AC2: the loop refuses to spawn when it cannot see `claude agents`', ()
     // The beads were never consulted: a session we stopped watching may still
     // be writing them.
     expect(r.brCalls.filter((c) => c[0] === 'list')).toHaveLength(1);
+    // AC3 (home-base-ttjq8): the world's probe says unavailable, so the
+    // listing alone ended it, at the limit, and both signals are named.
+    expect(r.ledger[0]?.lostSight).toEqual({
+      endedBy: 'listing',
+      listing: {
+        failures: AGENTS_FAILURE_LIMIT,
+        reason: 'claude agents --json exited 1',
+      },
+      transcript: {
+        detail:
+          "the session's transcript could not be read: no transcript in this fixture",
+        verdict: 'unavailable',
+      },
+    });
+    expect(r.stdout).toContain(
+      "and the session's transcript could not be read: no transcript in this fixture",
+    );
+  });
+});
+
+describe('the transcript signal in the ledger and the run summary (home-base-ttjq8, D5)', () => {
+  /** Poll 1 reads the row (full id captured), polls 2..lastDark are unreadable. */
+  const darkFrom2 = (lastDark: number) => (poll: number) =>
+    poll === 1 || poll > lastDark;
+
+  test('AC1: an ACTIVE transcript carries the session through the outage; the ledger counts the excused polls', async () => {
+    const r = await runLoop({
+      agentsReadable: darkFrom2(10),
+      opts: {label: 'the-arc', maxSessions: 1},
+      scans: [
+        [],
+        [beadFrom('hoff-1', {disposition: 'done', from: 'the-arc-1'})],
+      ],
+      sessionActivity: (_id, now) => ({
+        at: now - 60_000,
+        kind: 'active',
+        source: 'main',
+      }),
+      sessions: [{worksForPolls: 1}],
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.ledger[0]?.outcome).toBe('done');
+    expect(r.ledger[0]?.listingExcusedPolls).toBe(10 - AGENTS_FAILURE_LIMIT);
+    expect(r.ledger[0]?.lostSight).toBeNull();
+    expect(r.ledger[0]?.schemaVersion).toBe(LEDGER_SCHEMA_VERSION);
+    expect(r.transcriptProbes.length).toBe(10 - AGENTS_FAILURE_LIMIT);
+    expect(r.transcriptProbes[0]?.fullSessionId).toBe('sess-1-full-uuid');
+  });
+
+  test('AC2: a STALE transcript ends it, and the ledger and summary name the transcript', async () => {
+    const r = await runLoop({
+      agentsReadable: darkFrom2(10_000),
+      opts: {label: 'the-arc', maxSessions: 1},
+      sessionActivity: (_id, now) => ({
+        at: now - 16 * 60_000,
+        kind: 'active',
+        source: 'main',
+      }),
+      sessions: [{worksForPolls: 10_000}],
+    });
+    expect(r.exitCode).toBe(2);
+    expect(r.ledger[0]?.outcome).toBe('agents-unreadable');
+    expect(r.ledger[0]?.lostSight?.endedBy).toBe('listing+transcript');
+    expect(r.ledger[0]?.lostSight?.listing.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(r.ledger[0]?.lostSight?.transcript.verdict).toBe('stale');
+    expect(r.ledger[0]?.listingExcusedPolls).toBe(0);
+    expect(r.stdout).toContain('lost sight of session the-arc-1');
+    expect(r.stdout).toContain(
+      "and the session's transcript showed no activity for 16m (grace 15m",
+    );
+  });
+
+  test('AC2: an IDLE transcript ends it, and says the turn ended', async () => {
+    const r = await runLoop({
+      agentsReadable: darkFrom2(10_000),
+      opts: {label: 'the-arc', maxSessions: 1},
+      sessionActivity: () => ({at: null, kind: 'idle'}),
+      sessions: [{worksForPolls: 10_000}],
+    });
+    expect(r.ledger[0]?.lostSight?.endedBy).toBe('listing+transcript');
+    expect(r.ledger[0]?.lostSight?.transcript.verdict).toBe('idle');
+    expect(r.stdout).toContain(
+      "and the session's transcript shows its turn ended, with no subagent in flight",
+    );
+  });
+
+  test('AC4: --transcript-grace-min 0 never asks the transcript, and says the signal is off', async () => {
+    const r = await runLoop({
+      agentsReadable: darkFrom2(10_000),
+      opts: {label: 'the-arc', maxSessions: 1, transcriptGraceMin: 0},
+      sessionActivity: (_id, now) => ({
+        at: now,
+        kind: 'active',
+        source: 'main',
+      }),
+      sessions: [{worksForPolls: 10_000}],
+    });
+    expect(r.transcriptProbes).toHaveLength(0);
+    expect(r.ledger[0]?.outcome).toBe('agents-unreadable');
+    expect(r.ledger[0]?.lostSight?.endedBy).toBe('listing');
+    expect(r.ledger[0]?.lostSight?.listing.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(r.ledger[0]?.lostSight?.transcript.verdict).toBe('off');
+    expect(r.stdout).toContain(
+      'the transcript signal is off (--transcript-grace-min 0)',
+    );
+  });
+
+  test('a DEMANDED turn that loses sight records lostSight too, and its probe uses the known full id', async () => {
+    // Poll 1: the session is done; poll 2: the stop ladder's look before it
+    // stops; then its STOP_CONSECUTIVE_ABSENT confirmations that the row is
+    // gone. No handoff bead, so it is resumed and asked; that turn's listing
+    // is dark from its first poll, so only the known full id can find its
+    // transcript.
+    const r = await runLoop({
+      agentsReadable: (poll) => poll <= 2 + STOP_CONSECUTIVE_ABSENT,
+      opts: {label: 'the-arc', maxSessions: 1},
+      scans: [[], []],
+      sessionActivity: (_id, now) => ({
+        at: now - 30 * 60_000,
+        kind: 'active',
+        source: 'main',
+      }),
+    });
+    expect(resumes(r.dispatches)).toHaveLength(1);
+    expect(r.transcriptProbes[0]?.fullSessionId).toBe('sess-1-full-uuid');
+    expect(r.ledger[0]?.outcome).toBe('agents-unreadable');
+    expect(r.ledger[0]?.lostSight?.endedBy).toBe('listing+transcript');
+    expect(r.stdout).toContain('while demanding a handoff');
+    expect(r.stdout).toContain(
+      "the session's transcript showed no activity for 30m",
+    );
   });
 });
 
@@ -1257,6 +1392,7 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
       readLedgerSessionId: ledgerReaderNeverCalled,
       readUsage: () =>
         Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+      sessionActivity: transcriptProbeUnavailable,
       signalPid: () => true,
       sleep: () => Promise.resolve(),
       stopSession: (_cwd, id) => {
@@ -1283,8 +1419,11 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
     expect(lines).toHaveLength(1);
     const row = JSON.parse(at(lines, 0)) as LedgerRow;
     // 2 since home-base-1r6d.33.3 added `demands`, 3 since 33.12 added
-    // `fullSessionId`.
-    expect(row.schemaVersion).toBe(3);
+    // `fullSessionId`, 4 since home-base-ttjq8 added `lostSight` and
+    // `listingExcusedPolls`.
+    expect(row.schemaVersion).toBe(4);
+    expect(row.lostSight).toBeNull();
+    expect(row.listingExcusedPolls).toBe(0);
     expect(row.demands).toBe(0);
     expect(row.n).toBe(1);
     expect(row.label).toBe('the-arc-1');
@@ -1354,6 +1493,7 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
       readLedgerSessionId: ledgerReaderNeverCalled,
       readUsage: () =>
         Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+      sessionActivity: transcriptProbeUnavailable,
       signalPid: () => true,
       sleep: () => Promise.resolve(),
       stopSession: (_cwd, id) => {
@@ -1442,6 +1582,7 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
       readLedgerSessionId: ledgerReaderNeverCalled,
       readUsage: () =>
         Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+      sessionActivity: transcriptProbeUnavailable,
       signalPid: () => true,
       sleep: () => Promise.resolve(),
       stopSession: (_cwd, id) => {

@@ -46,7 +46,11 @@ import {
   runSession,
   type SessionRun,
 } from '../src/justin-loop/runner';
-import {ledgerReaderNeverCalled} from './justin-loop-world';
+import {type SessionActivity} from '../src/justin-loop/transcript-activity';
+import {
+  ledgerReaderNeverCalled,
+  transcriptProbeUnavailable,
+} from './justin-loop-world';
 import {createSandbox, type Sandbox} from './sandbox';
 
 const sandboxes: Sandbox[] = [];
@@ -90,6 +94,8 @@ interface Sim {
   elapsedMin: number;
   onBlockedCalls: number;
   polls: number;
+  /** Every call of the transcript probe (home-base-ttjq8), in order. */
+  probes: {fullSessionId: string | null; now: number}[];
   run: SessionRun;
 }
 
@@ -101,6 +107,11 @@ interface Sim {
  * than hanging the suite until bun's timeout kills it with no explanation.
  */
 async function simulate(spec: {
+  /**
+   * The transcript probe (home-base-ttjq8, D1), given the full id and the
+   * fake clock. Default: unavailable, the behaviour before the probe existed.
+   */
+  activity?: (fullSessionId: string | null, now: number) => SessionActivity;
   maxPolls?: number;
   opts?: Partial<JustinLoopOptions>;
   /** `'unreadable'` = `claude agents --json` failed on that poll. */
@@ -129,6 +140,7 @@ async function simulate(spec: {
   let polls = 0;
   let onBlockedCalls = 0;
   let args: string[] = [];
+  const probes: {fullSessionId: string | null; now: number}[] = [];
 
   const deps: RunnerDeps = {
     appendLedgerRow: () => ({ok: true, reason: null}),
@@ -162,6 +174,10 @@ async function simulate(spec: {
     readLedgerSessionId: ledgerReaderNeverCalled,
     readUsage: () =>
       Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+    sessionActivity: (_cwd, fullSessionId, now) => {
+      probes.push({fullSessionId, now});
+      return (spec.activity ?? transcriptProbeUnavailable)(fullSessionId, now);
+    },
     signalPid: () => true,
     sleep: (ms: number) => {
       clock += ms;
@@ -182,6 +198,7 @@ async function simulate(spec: {
     elapsedMin: (clock - started) / MINUTE,
     onBlockedCalls,
     polls,
+    probes,
     run,
   };
 }
@@ -448,6 +465,160 @@ describe('an unreadable `claude agents` is neither an ending nor a continuation'
   });
 });
 
+describe('the transcript keeps a working session in view (home-base-ttjq8)', () => {
+  /** The full id the fixture's WORKING row carries. */
+  const FULL_ID = WORKING.sessionId;
+  /** Poll 1 reads WORKING (the full id is captured), then the listing goes dark. */
+  const darkAfterFirstPoll = (lastDark: number) => (poll: number) => {
+    if (poll === 1) return WORKING;
+    if (poll <= lastDark) return 'unreadable' as const;
+    return DONE;
+  };
+  const activeAgo =
+    (ms: number) =>
+    (_id: string | null, now: number): SessionActivity => ({
+      at: now - ms,
+      kind: 'active',
+      source: 'main',
+    });
+
+  test('AC1: an ACTIVE transcript within the grace keeps the session past the limit, and the recovered listing ends it', async () => {
+    // Polls 2..10 unreadable: failures 1..9. The probe is asked from the
+    // failure that reaches the limit (poll 6) on, and excuses each of them.
+    const sim = await simulate({
+      activity: activeAgo(MINUTE),
+      opts: {timeoutMin: 0},
+      rowAt: darkAfterFirstPoll(10),
+    });
+    expect(sim.run.ending.kind).toBe('ended');
+    expect(sim.polls).toBe(11);
+    expect(sim.run.listingExcusedPolls).toBe(10 - AGENTS_FAILURE_LIMIT);
+    expect(sim.probes).toHaveLength(10 - AGENTS_FAILURE_LIMIT);
+    // Asked with the full id read on poll 1, and the run's own clock.
+    expect(sim.probes.every((p) => p.fullSessionId === FULL_ID)).toBe(true);
+    expect(sim.run.fullSessionId).toBe(FULL_ID);
+  });
+
+  test('AC2: a transcript whose newest activity is OLDER than the grace ends it at the first poll past the limit', async () => {
+    const sim = await simulate({
+      activity: activeAgo(16 * MINUTE),
+      opts: {timeoutMin: 0},
+      rowAt: darkAfterFirstPoll(1000),
+    });
+    const ending = sim.run.ending;
+    expect(ending.kind).toBe('agents-unreadable');
+    if (ending.kind !== 'agents-unreadable') return;
+    expect(ending.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(ending.transcript).toMatchObject({
+      ageMin: 16,
+      graceMin: 15,
+      kind: 'stale',
+    });
+    expect(sim.probes).toHaveLength(1);
+    expect(sim.run.listingExcusedPolls).toBe(0);
+  });
+
+  test('AC2: an IDLE transcript ends it at the first poll past the limit', async () => {
+    const sim = await simulate({
+      activity: () => ({at: null, kind: 'idle'}),
+      opts: {timeoutMin: 0},
+      rowAt: darkAfterFirstPoll(1000),
+    });
+    const ending = sim.run.ending;
+    expect(ending.kind).toBe('agents-unreadable');
+    if (ending.kind !== 'agents-unreadable') return;
+    expect(ending.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(ending.transcript).toEqual({at: null, kind: 'idle'});
+  });
+
+  test('a session excused for a while is ended once its activity goes stale, and the streak counts every failure', async () => {
+    // Active 1m ago on the first two probes, then nothing new: the third
+    // probe's activity is past the grace.
+    let probes = 0;
+    const sim = await simulate({
+      activity: (_id, now) => {
+        probes++;
+        return {
+          at: probes <= 2 ? now - MINUTE : now - 20 * MINUTE,
+          kind: 'active',
+          source: 'subagent',
+        };
+      },
+      opts: {timeoutMin: 0},
+      rowAt: darkAfterFirstPoll(1000),
+    });
+    const ending = sim.run.ending;
+    expect(ending.kind).toBe('agents-unreadable');
+    if (ending.kind !== 'agents-unreadable') return;
+    expect(ending.failures).toBe(AGENTS_FAILURE_LIMIT + 2);
+    expect(ending.transcript).toMatchObject({
+      kind: 'stale',
+      source: 'subagent',
+    });
+    expect(sim.run.listingExcusedPolls).toBe(2);
+  });
+
+  test('AC3: an UNAVAILABLE transcript ends it at AGENTS_FAILURE_LIMIT, exactly as before, naming why', async () => {
+    const sim = await simulate({
+      activity: () => ({kind: 'unavailable', reason: 'no transcript x.jsonl'}),
+      opts: {timeoutMin: 0},
+      rowAt: () => 'unreadable',
+    });
+    const ending = sim.run.ending;
+    expect(ending.kind).toBe('agents-unreadable');
+    if (ending.kind !== 'agents-unreadable') return;
+    expect(ending.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(sim.polls).toBe(AGENTS_FAILURE_LIMIT);
+    expect(ending.transcript).toEqual({
+      kind: 'unavailable',
+      reason: 'no transcript x.jsonl',
+    });
+    // The listing was never read, so there was no full id to look up.
+    expect(sim.probes).toEqual([
+      {fullSessionId: null, now: 1_000_000 + AGENTS_FAILURE_LIMIT * MINUTE},
+    ]);
+  });
+
+  test('AC4: --transcript-grace-min 0 with an ACTIVE transcript ends it at the limit and never asks the transcript', async () => {
+    const sim = await simulate({
+      activity: activeAgo(MINUTE),
+      opts: {timeoutMin: 0, transcriptGraceMin: 0},
+      rowAt: darkAfterFirstPoll(1000),
+    });
+    const ending = sim.run.ending;
+    expect(ending.kind).toBe('agents-unreadable');
+    if (ending.kind !== 'agents-unreadable') return;
+    expect(ending.failures).toBe(AGENTS_FAILURE_LIMIT);
+    expect(sim.polls).toBe(1 + AGENTS_FAILURE_LIMIT);
+    expect(ending.transcript).toEqual({kind: 'off'});
+    expect(sim.probes).toHaveLength(0);
+  });
+
+  test('AC5: --timeout-min still ends a session the transcript is excusing, as timeout', async () => {
+    // One poll a minute. The listing goes dark at minute 2 and stays dark;
+    // the transcript stays fresh. The 10-minute deadline must still fire.
+    const sim = await simulate({
+      activity: activeAgo(MINUTE),
+      opts: {timeoutMin: 10},
+      rowAt: darkAfterFirstPoll(1000),
+    });
+    expect(sim.run.ending).toEqual({afterMin: 10, kind: 'timeout'});
+    expect(sim.elapsedMin).toBe(11);
+    expect(sim.run.listingExcusedPolls).toBeGreaterThan(0);
+  });
+
+  test('AC5 control: with no timeout the same excused session is still being watched at minute 60', async () => {
+    const sim = await simulate({
+      activity: activeAgo(MINUTE),
+      opts: {timeoutMin: 0},
+      rowAt: (poll) =>
+        poll === 1 ? WORKING : poll <= 60 ? 'unreadable' : DONE,
+    });
+    expect(sim.run.ending.kind).toBe('ended');
+    expect(sim.elapsedMin).toBe(61);
+  });
+});
+
 describe('dispatch', () => {
   test('an absent row is an ending too — there is nothing left to wait for', async () => {
     const sim = await simulate({rowAt: () => null});
@@ -480,6 +651,7 @@ describe('dispatch', () => {
       readLedgerSessionId: ledgerReaderNeverCalled,
       readUsage: () =>
         Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+      sessionActivity: transcriptProbeUnavailable,
       signalPid: () => true,
       sleep: () => Promise.resolve(),
       stopSession: () => Promise.resolve({detail: 'x', ok: true}),

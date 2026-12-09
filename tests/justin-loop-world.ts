@@ -32,6 +32,7 @@ import {
   type SessionRun,
   type UsageRead,
 } from '../src/justin-loop/runner';
+import {type SessionActivity} from '../src/justin-loop/transcript-activity';
 
 /**
  * A ledger reader that must never be called (33.12).
@@ -50,6 +51,17 @@ export function ledgerReaderNeverCalled(
   throw new Error(
     `readLedgerSessionId(${path}, ${label}) was called in a world that has no ledger`,
   );
+}
+
+/**
+ * The transcript probe every world gets unless a test scripts one
+ * (home-base-ttjq8, D1). `unavailable` reproduces the behaviour before the
+ * second signal existed: a session the listing cannot see is ended at
+ * AGENTS_FAILURE_LIMIT, so every older test keeps its meaning, and no world
+ * ever reads a real transcript.
+ */
+export function transcriptProbeUnavailable(): SessionActivity {
+  return {kind: 'unavailable', reason: 'no transcript in this fixture'};
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +185,11 @@ export interface LoopResult {
   stderr: string;
   stdout: string;
   stopCalls: string[];
+  /**
+   * Every call of the transcript probe (home-base-ttjq8): the full session id
+   * it was asked about and the clock it was given.
+   */
+  transcriptProbes: {fullSessionId: string | null; now: number}[];
   /** How many times the injected `/usage` reader was called (home-base-iqdmz). */
   usageReads: number;
 }
@@ -224,6 +241,14 @@ export async function runLoop(spec: {
   malformedAt?: (poll: number) => number;
   opts?: Partial<JustinLoopOptions>;
   scans?: (BeadSpec[] | 'unavailable')[];
+  /**
+   * What the session's transcript says when the runner asks (home-base-ttjq8,
+   * D1), given the run's clock. Default `transcriptProbeUnavailable`.
+   */
+  sessionActivity?: (
+    fullSessionId: string | null,
+    now: number,
+  ) => SessionActivity;
   sessions?: SessionScript[];
   /**
    * The `/usage` reads, in call order; the last one repeats. Absent: every
@@ -252,6 +277,7 @@ export async function runLoop(spec: {
   let dispatched = 0;
   let polls = 0;
   let usageReads = 0;
+  const transcriptProbes: {fullSessionId: string | null; now: number}[] = [];
   const pollsFor = new Map<string, number>();
 
   let created = 0;
@@ -469,6 +495,13 @@ export async function runLoop(spec: {
       };
       return Promise.resolve(read);
     },
+    sessionActivity: (_cwd, fullSessionId, now) => {
+      transcriptProbes.push({fullSessionId, now});
+      return (spec.sessionActivity ?? transcriptProbeUnavailable)(
+        fullSessionId,
+        now,
+      );
+    },
     signalPid: (pid, sig) => {
       signals.push({pid, sig: String(sig)});
       for (const [id, row] of rows) {
@@ -517,6 +550,7 @@ export async function runLoop(spec: {
     stderr,
     stdout,
     stopCalls,
+    transcriptProbes,
     usageReads,
   };
 }
@@ -628,6 +662,7 @@ export async function simulateSession(spec: {
     readLedgerSessionId: ledgerReaderNeverCalled,
     readUsage: () =>
       Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+    sessionActivity: transcriptProbeUnavailable,
     signalPid: () => true,
     sleep: (ms: number) => {
       clock += ms;

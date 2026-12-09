@@ -824,6 +824,20 @@ void yargs(ARGV)
           }
           return true;
         })
+        .option('transcript-grace-min', {
+          default: LOOP_DEFAULTS.transcriptGraceMin,
+          describe:
+            'A second liveness signal (home-base-ttjq8). After 5 unreadable `claude agents --json` polls in a row, the runner reads the session’s own transcript on each further unreadable poll, and keeps watching while it shows a turn or a subagent in flight whose newest activity is younger than N minutes. Otherwise the session ends as agents-unreadable, as before. --timeout-min still applies. 0 turns the signal off: the transcript is never read. The default 15 is the measured window in which a turn in flight still counts as working.',
+          type: 'number',
+        })
+        .check((argv) => {
+          const grace = argv['transcript-grace-min'];
+          // Negative is not "off" and not "forever" — 0 is how you say off.
+          if (!(grace >= 0)) {
+            throw new Error('--transcript-grace-min must be 0 or greater');
+          }
+          return true;
+        })
         .check((argv) => {
           const retries = argv['handoff-retries'];
           // Negative is not "unlimited" and not "none" — it is a number nobody
@@ -967,6 +981,7 @@ void yargs(ARGV)
         stateDir: argv['state-dir'],
         stopPollSec: argv['stop-poll-sec'],
         timeoutMin: argv['timeout-min'],
+        transcriptGraceMin: argv['transcript-grace-min'],
         // yargs boolean-negation: `--no-usage-gate` sets `usage-gate` false.
         // Declaring the option positively is load-bearing — an option literally
         // NAMED `no-usage-gate` would be negated into `usage-gate: false` while

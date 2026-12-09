@@ -38,6 +38,15 @@ const HANDOFF_SUMMARY =
 const DEFAULT_USED_SUMMARY =
   'Mark a question as unanswered, default used (home-base-qzftf.34): run it when its timer ran out with no answer from Justin and you go ahead on its default. It closes the question at its source with the close reason `default used: <default> (no answer by <deadline>; <session bead> went ahead at <time>)` and adds the label default-used, so it leaves his inbox and `thread defaults-used` lists it. Refused, writing nothing, for a closed question, a P0, a P1, a P4, a do question, a risky-default one, a default-waits one (its default builds nothing until Justin answers, so it is never used: leave it open), one with no default, one whose timer has not run out or cannot be read, and when the session going ahead cannot be told. --dry-run writes nothing; --json prints one object: written, refused, reason, database, repo, questionBead, shownId, title, closeReason, labels, defaultText, deadline, sessionBead, usedAt. Exit 0 written or a clean dry run · 1 refused or not written · 2 usage.';
 
+const CONTINUE_REQUEST_SUMMARY =
+  'EXPERIMENTAL AND OFF (home-base-qzftf.42.1). After Justin submits answers in the Triage app, write a request that the continue-on-answers mod in that session turns into the session’s next turn, with an automated message saying what he answered. Off unless componentConfig.thread.continueOnAnswers is true in the USER config. Exit 0 written or a dry run · 1 not written (a write that failed) · 2 refused, nothing written.';
+
+const CONTINUE_REQUEST_DETAILS = `It refuses, writing nothing, when the switch is off; when the session's Continue mod heartbeat (<threads state dir>/continue-requests/mod/<session id>.json) is missing or older than 3 minutes; when the session's questions cannot be read (the session is not in the sessions index, its questions did not load, an export could not be read or is behind, or a handoff pickup may have left questions out); and when a named question is not a question of that session closed as answered.
+
+A blocking question still open does not refuse: the message lists it and tells the session not to go past it. Blocking: open at P0 or P1 (B1); open with an unknown priority (B2); open with a risky default, or on a P2 or P3 with riskiness unknown and a text default or an ask that does not parse, except a do or default-waits question (B3); archived without an answer at P0, P1, an unknown priority or with a risky default (B4).
+
+The request is <threads state dir>/continue-requests/<session id>.json, written atomically: {version: 1, sessionId, questionIds, text, requestedAt, expiresAt (2 minutes on), by: "triage-app"}. The mod renames it to <session id>.claimed.json before it submits the text, so it is delivered once; a request past expiresAt is renamed to <session id>.stale.json and not delivered.`;
+
 const DEFAULTS_USED_SUMMARY =
   'List every question whose default a session used because Justin did not answer in time (home-base-qzftf.34): the question, the default used, when, the session that went ahead, its request, and his answer when he gave one afterwards. Reads every repo the sessions index knows. --chain keeps one handoff chain’s questions, --request one request’s. Each repo that could not be read is named with why, and "No question has had its default used" prints only when every repo was read; otherwise it says how many were not (home-base-qzftf.34.2 F3). --json prints entries, indexProblem, problems, readRepos and unread (repo, path, reason). Exit 0 listed, or none · 1 a repo or the chain could not be read (named; the list may be incomplete) · 2 usage.';
 
@@ -2199,6 +2208,51 @@ export const threadCommand: CommandModule = {
         },
       )
       .command(
+        'continue-request',
+        CONTINUE_REQUEST_SUMMARY,
+        (yy) =>
+          yy
+            .usage(
+              `${helpHeader('justin-sdk', dirname(import.meta.dirname))}\n\n$0 thread continue-request --session <session id> --answered <Q id or bead id>… [--dry-run] [--json]\n\n${CONTINUE_REQUEST_SUMMARY}\n\n${CONTINUE_REQUEST_DETAILS}`,
+            )
+            .option('session', {
+              describe:
+                'The session to continue: its Claude Code session id. Required; never taken from the environment',
+              type: 'string' as const,
+            })
+            .option('answered', {
+              array: true,
+              describe:
+                'The questions he just answered, by Q id or bead id; each must be a question of that session closed as answered',
+              type: 'string' as const,
+            })
+            .option('dry-run', {
+              default: false,
+              describe: 'Check everything and print the request, write nothing',
+              type: 'boolean' as const,
+            })
+            .option('json', {
+              default: false,
+              describe:
+                'Print one JSON object: {version, outcome, reason, path, text, request, blocking}',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runContinueRequest} = await import('./continue-request');
+          process.exit(
+            await runContinueRequest({
+              answered: (argv.answered ?? []).map(String),
+              cwd: process.cwd(),
+              dryRun: argv.dryRun,
+              env: process.env,
+              json: argv.json,
+              now: new Date(),
+              sessionId: argv.session ?? null,
+            }),
+          );
+        },
+      )
+      .command(
         'defaults-used',
         DEFAULTS_USED_SUMMARY,
         (yy) =>
@@ -4095,6 +4149,48 @@ Exit codes: 0 focused (or --dry-run) · 1 the cmux call failed · 2 usage · 3 r
         'List one handoff chain’s sessions in order, oldest first: each with its name ([Scorpio-12]), session id, session bead, when it started and was last active, its status, and how it ended (handed off, done, archived or open). Read-only. Exit 0 listed · 2 the chain could not be read (an incomplete chain still prints what was read).',
         (yy) =>
           yy
+            .command(
+              // home-base-qzftf.44.1 (P2 of home-base-qzftf.44). The two
+              // positionals are optional in yargs on purpose: a missing one is
+              // bad input, exit 2, which yargs' own usage failure (exit 1)
+              // would not give.
+              'priority [bead] [priority]',
+              'Set, replace or clear a session chain’s priority: the label chain-priority:<0-4> on the chain’s ROOT session bead (its first session, whose id is the chain key `triage items --json` prints). BEAD is the root or any later session bead of the chain; PRIORITY is 0 to 4, or none to clear it. One br write removes any older chain-priority: label and adds the new one. --dry-run does every read and writes nothing; --json prints one object: root, priority, previous, previousReason, written, dryRun, reason. Exit 0 written, nothing to change, or a clean dry run · 1 the bead or its root cannot be found or read, is not a session bead, or br failed · 2 bad input.',
+              (py) =>
+                py
+                  .positional('bead', {
+                    describe:
+                      'The chain’s root session bead, or any session bead of the chain',
+                    type: 'string' as const,
+                  })
+                  .positional('priority', {
+                    describe: '0 to 4, or none to clear the chain’s priority',
+                    type: 'string' as const,
+                  })
+                  .option('dry-run', {
+                    default: false,
+                    describe: 'Check everything, write nothing',
+                    type: 'boolean' as const,
+                  })
+                  .option('json', {
+                    default: false,
+                    describe: 'Print one JSON object',
+                    type: 'boolean' as const,
+                  }),
+              async (argv) => {
+                const {runThreadChainPriority} = await import(
+                  './chain-priority-command'
+                );
+                process.exit(
+                  await runThreadChainPriority({
+                    bead: argv.bead ?? null,
+                    dryRun: argv['dry-run'] === true,
+                    json: argv.json === true,
+                    priority: argv.priority ?? null,
+                  }),
+                );
+              },
+            )
             .epilogue(
               `MEMBER  a chain name (Scorpio, "Scorpio II", Scorpio_II), any session bead in the chain, or a Claude session id (the first 8 or more characters will do when only one session starts with them). Without it: the current session's chain (CLAUDE_CODE_SESSION_ID).
 
@@ -4109,6 +4205,8 @@ COST  With --cost, each session also shows what it cost this usage week: its dol
 SINCE A RESET  When this week had a mid-week usage reset, the --cost summary also shows the chain's dollars since it, and when it happened: two readings in a row, in samples.jsonl and the statusline history merged by time, where the weekly percent fell by 10 points or more while the reset ahead stayed the same. The figure counts from the earlier of the two readings. A reset made while the week read under 10 % is not found. When the readings cannot be read, it says so, never "no reset".
 
 ALL TIME  With --all-time (it implies --cost), each session shows its whole-life dollars instead, then the chain's total and one row per model: every request, whatever its date, subagents included, at the same API list price. It reads no week, so it works when the week cannot be read.
+
+PRIORITY  thread chain priority <bead> <0-4|none> sets the chain's own priority (see thread chain priority --help).
 
 EXAMPLES
   thread chain                 this session's chain

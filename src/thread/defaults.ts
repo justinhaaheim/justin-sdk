@@ -487,6 +487,18 @@ export const RUN_APPROVED_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.continueOnAnswers (home-base-qzftf.42.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Off until Justin has watched one live test (home-base-taxig.2 criterion
+ * 10): `thread continue-request` writes no request and the
+ * continue-on-answers mod submits nothing. His 2026-12-07 words ask for it on
+ * by default; that flip is a later step of home-base-qzftf.42.
+ */
+export const THREAD_DEFAULT_CONTINUE_ON_ANSWERS = false;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.quota (request home-base-ys9t7.5, D5)
 // ---------------------------------------------------------------------------
 

@@ -767,6 +767,12 @@ export interface ModReportRun {
 
 /** home-base-eoesm.3: the core's exit code and what its snapshot save did. */
 export interface ThreadStatusResult {
+  /**
+   * home-base-5igc3.54: on the mod-report path (`modReport` set), the block a
+   * session would paste: Part 1 from the 🛑 line through the ♒ line, changes
+   * only under `changes`. Null on every other path.
+   */
+  block: null | string;
   code: number;
   /** Null when no snapshot was saved (not the session's own run, or none). */
   snapshot: null | SnapshotSaveOutcome;
@@ -1674,7 +1680,11 @@ async function chainFooterOf(
 export async function threadStatusCore(
   options: ThreadStatusOptions,
 ): Promise<ThreadStatusResult> {
-  const done = (code: number): ThreadStatusResult => ({code, snapshot: null});
+  const done = (code: number): ThreadStatusResult => ({
+    block: null,
+    code,
+    snapshot: null,
+  });
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const now = options.now ?? new Date();
@@ -2033,9 +2043,9 @@ export async function threadStatusCore(
   if (modReport != null) {
     if (reportTo != null && reportFileError != null) {
       console.error(reportFileFailedLine(reportTo, reportFileError));
-      return {code: 1, snapshot};
+      return {block: blockText, code: 1, snapshot};
     }
-    return {code: 0, snapshot};
+    return {block: blockText, code: 0, snapshot};
   }
   if (load.trimGuard && own) {
     const saved = saveStatusBlock({
@@ -2074,9 +2084,9 @@ export async function threadStatusCore(
   );
   if (reportTo != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportTo, reportFileError));
-    return {code: 1, snapshot};
+    return {block: null, code: 1, snapshot};
   }
-  return {code: 0, snapshot};
+  return {block: null, code: 0, snapshot};
 }
 
 /** `thread status`: print, return the exit code. */

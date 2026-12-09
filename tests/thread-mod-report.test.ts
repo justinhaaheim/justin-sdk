@@ -1223,6 +1223,19 @@ describe('thread mod-report (item 3)', () => {
         turnEnded: at(6).toISOString(),
         turnStarted: at(1).toISOString(),
       });
+      // home-base-5igc3.54: the changes block beside it is exactly the block
+      // the paste path printed for the same world, and not the full report.
+      const blockPath = (latest as {block?: unknown}).block;
+      expect(typeof blockPath).toBe('string');
+      expect(String(blockPath)).toMatch(
+        /mod-reports\/.+\/changes-\d{4}-\d{2}-\d{2}-\d{6}\.md$/,
+      );
+      const pastedBlock = partOneBlockOf(viaStatus.stdout);
+      expect(pastedBlock).not.toBeNull();
+      const blockText = readFileSync(String(blockPath), 'utf8');
+      expect(blockText).toBe(`${pastedBlock}\n`);
+      expect(blockText).not.toBe(written);
+      expect(blockText).toContain('**Answer:** done.');
       const saved = readReportSnapshots(SESSION, w.env);
       const newest = saved.kind === 'found' ? saved.snapshots.at(-1) : null;
       expect(newest?.shownAt).toBe(at(5).toISOString());

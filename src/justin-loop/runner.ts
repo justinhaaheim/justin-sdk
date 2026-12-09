@@ -43,6 +43,7 @@ import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 
 import {resolveClaudeBin} from '../claude-bin';
+import {WORKING_NOW_WINDOW_MS} from '../thread/transcript-ending';
 import {
   type FailedUsageAttempt,
   parseUsagePanel,
@@ -76,6 +77,11 @@ import {
   rerunCommand,
   slugFromLabel,
 } from './handoff';
+import {
+  type ActivitySource,
+  readSessionActivity,
+  type SessionActivity,
+} from './transcript-activity';
 
 export {HANDOFF_LABEL};
 export {CLAUDE_BIN_ENV, resolveClaudeBin} from '../claude-bin';
@@ -204,6 +210,22 @@ export interface JustinLoopOptions {
    */
   timeoutMin: number;
   /**
+   * `--transcript-grace-min`: the SECOND liveness signal (home-base-ttjq8, D3).
+   *
+   * Once `AGENTS_FAILURE_LIMIT` `claude agents --json` polls in a row could not
+   * be read, each further unreadable poll reads the session's own transcript
+   * (transcript-activity.ts). While it shows a turn in flight, or a subagent in
+   * flight, whose newest activity is younger than this many minutes, the runner
+   * keeps watching instead of ending the session as `agents-unreadable`.
+   *
+   * 15 by default: the measured `WORKING_NOW_WINDOW_MS` (transcript-ending.ts).
+   * Over 3,500 finished turns the p90 longest silence inside a turn was 2.5
+   * minutes and 2% had one of 15 minutes or more; 15 is longer than Bash's
+   * 10-minute cap. 0 turns the signal off and restores the behaviour before it
+   * exactly: the transcript is never read.
+   */
+  transcriptGraceMin: number;
+  /**
    * Read `/usage` before every session and refuse to run when it cannot be read.
    * ON by default, and the default must stay that way: an unreadable quota is
    * UNKNOWN quota, and spending unknown quota is what the gate exists to prevent.
@@ -241,6 +263,13 @@ export const DEFAULT_STATE_DIR = join(
   'justin-loop',
 );
 
+/**
+ * `--transcript-grace-min`'s default (D3): the measured window in which a
+ * session whose turn is in flight still counts as working now. One source, so
+ * the two cannot drift apart.
+ */
+export const DEFAULT_TRANSCRIPT_GRACE_MIN = WORKING_NOW_WINDOW_MS / 60_000;
+
 export const DEFAULT_OPTIONS: JustinLoopOptions = {
   blockedWaitMin: null,
   dryRun: false,
@@ -263,6 +292,9 @@ export const DEFAULT_OPTIONS: JustinLoopOptions = {
   stateDir: DEFAULT_STATE_DIR,
   stopPollSec: 5,
   timeoutMin: 0,
+  // ON (D3, home-base-ttjq8): a session the listing cannot see but whose
+  // transcript shows it working is not abandoned. 0 is the off switch.
+  transcriptGraceMin: DEFAULT_TRANSCRIPT_GRACE_MIN,
   usageGate: true,
   // The attempts after the first, so the default is the sampler's 3 in all.
   usageRetries: USAGE_RETRY_ATTEMPTS - 1,
@@ -1949,14 +1981,47 @@ function sessionPctText(usage: Pick<UsageSnapshot, 'sessionPct'>): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 2 adds `demands` (home-base-1r6d.33.3); 3 adds `fullSessionId` (33.12).
+ * 2 adds `demands` (home-base-1r6d.33.3); 3 adds `fullSessionId` (33.12); 4
+ * adds `lostSight` and `listingExcusedPolls` (home-base-ttjq8, D5).
  *
  * A row written by an older runner simply has no `fullSessionId` key, and
  * `readLedgerSessionId` reports that as its own outcome rather than as a session
  * whose id was never observed — the two are different facts and only one of them
- * is about the session.
+ * is about the session. Nothing reads the schema-4 fields back, so an older row
+ * without them needs no handling.
  */
-export const LEDGER_SCHEMA_VERSION = 3;
+export const LEDGER_SCHEMA_VERSION = 4;
+
+/**
+ * What the session's transcript said at the moment an `agents-unreadable`
+ * ending was decided (home-base-ttjq8, D5). Four facts, never collapsed
+ * (critical rule 7): the signal was off, it could not be read, it was read and
+ * the turn had ended, or it was read and its newest activity was older than the
+ * grace.
+ */
+export type TranscriptVerdict =
+  | {kind: 'off'}
+  | {kind: 'unavailable'; reason: string}
+  | {at: number | null; kind: 'idle'}
+  | {
+      ageMin: number;
+      at: number;
+      graceMin: number;
+      kind: 'stale';
+      source: ActivitySource;
+    };
+
+/** The ledger's account of a session the runner lost sight of (D5). */
+export interface LostSight {
+  /**
+   * `listing` when the transcript signal was off or could not be read, so the
+   * listing alone ended the session; `listing+transcript` when the transcript
+   * was read and showed no life within the grace.
+   */
+  endedBy: 'listing' | 'listing+transcript';
+  listing: {failures: number; reason: string};
+  transcript: {detail: string; verdict: TranscriptVerdict['kind']};
+}
 
 /** Every way a session can end, as the ledger names it. */
 export type LedgerOutcome =
@@ -2018,6 +2083,17 @@ export interface LedgerRow {
   /** The handoff bead this session wrote. null when there was none to read. */
   handoffBead: string | null;
   label: string;
+  /**
+   * How many unreadable `claude agents` polls the transcript EXCUSED during
+   * this session, its demanded turns included (D5). 0 normally; it makes "how
+   * often did the transcript save a run" countable.
+   */
+  listingExcusedPolls: number;
+  /**
+   * null unless the session ended `agents-unreadable` (D5). When set, which
+   * signals ended it and what each said.
+   */
+  lostSight: LostSight | null;
   n: number;
   name: string;
   outcome: LedgerOutcome;
@@ -2455,6 +2531,17 @@ export interface RunnerDeps extends StopDeps {
    */
   readLedgerSessionId: (path: string, label: string) => LedgerSessionIdRead;
   readUsage: (cwd: string) => Promise<UsageRead>;
+  /**
+   * The second liveness signal (home-base-ttjq8, D1): what the session's own
+   * transcript says, read only while the listing cannot be (D2). `now` is the
+   * runner's clock, so a test's fake clock reaches it. Injected like every
+   * other file access here, so no test reads a real transcript.
+   */
+  sessionActivity: (
+    cwd: string,
+    fullSessionId: string | null,
+    now: number,
+  ) => SessionActivity;
   write: (text: string) => void;
   writeErr: (text: string) => void;
 }
@@ -2510,6 +2597,8 @@ export const REAL_DEPS: RunnerDeps = {
   preflight,
   readLedgerSessionId,
   readUsage,
+  sessionActivity: (cwd, fullSessionId, now) =>
+    readSessionActivity(cwd, fullSessionId, {now}),
   signalPid,
   sleep,
   stopSession,
@@ -2536,11 +2625,119 @@ export type SessionEnding =
    * stopped pretending to be watching. Without this the default
    * `--timeout-min 0` would poll a dead daemon forever, and every poll would be
    * an unknown the runner was quietly treating as "keep waiting".
+   *
+   * `transcript` is what the second signal said when the ending was decided
+   * (home-base-ttjq8, D5): the session's transcript did not show it working
+   * within the grace, could not be read, or was not consulted (off).
    */
-  | {failures: number; kind: 'agents-unreadable'; reason: string};
+  | {
+      failures: number;
+      kind: 'agents-unreadable';
+      reason: string;
+      transcript: TranscriptVerdict;
+    };
 
-/** Consecutive unreadable `claude agents` polls before a session is abandoned. */
+/**
+ * Consecutive unreadable `claude agents` polls before the runner stops trusting
+ * the listing alone. From here on each unreadable poll ends the session unless
+ * the transcript excuses it (D2).
+ */
 export const AGENTS_FAILURE_LIMIT = 5;
+
+/**
+ * D2's rule for one unreadable poll past the limit: EXCUSED when the
+ * transcript shows activity younger than the grace (`now - at < grace`, as D2
+ * states it, so a record written between the clock read and the file read,
+ * which is newer than `now`, counts as recent); otherwise the verdict the
+ * `agents-unreadable` ending carries. `activity` null = the probe was not
+ * asked, which happens only when the signal is off.
+ */
+export function judgeTranscript(
+  activity: SessionActivity | null,
+  nowMs: number,
+  graceMin: number,
+):
+  | {ageMs: number; kind: 'excused'; source: ActivitySource}
+  | TranscriptVerdict {
+  if (activity == null || !(graceMin > 0)) return {kind: 'off'};
+  if (activity.kind === 'unavailable') return activity;
+  if (activity.kind === 'idle') return activity;
+  const ageMs = nowMs - activity.at;
+  if (ageMs < graceMin * 60_000) {
+    return {ageMs, kind: 'excused', source: activity.source};
+  }
+  return {
+    ageMin: Math.round(ageMs / 60_000),
+    at: activity.at,
+    graceMin,
+    kind: 'stale',
+    source: activity.source,
+  };
+}
+
+/**
+ * The verdict in words, for the run summary, the demand path and the ledger's
+ * `lostSight.transcript.detail` (D5). Each reads after "…, and ".
+ */
+export function transcriptVerdictText(verdict: TranscriptVerdict): string {
+  switch (verdict.kind) {
+    case 'off':
+      return 'the transcript signal is off (--transcript-grace-min 0)';
+    case 'unavailable':
+      return `the session's transcript could not be read: ${verdict.reason}`;
+    case 'idle':
+      return `the session's transcript shows its turn ended${verdict.at == null ? '' : ` at ${new Date(verdict.at).toISOString()}`}, with no subagent in flight`;
+    case 'stale':
+      return `the session's transcript showed no activity for ${verdict.ageMin}m (grace ${verdict.graceMin}m; newest ${verdict.source === 'main' ? 'in its main transcript' : 'in a subagent'} at ${new Date(verdict.at).toISOString()})`;
+  }
+}
+
+/** The ledger's `lostSight` for an `agents-unreadable` ending (D5). */
+export function lostSightOf(
+  ending: Extract<SessionEnding, {kind: 'agents-unreadable'}>,
+): LostSight {
+  const read =
+    ending.transcript.kind === 'idle' || ending.transcript.kind === 'stale';
+  return {
+    endedBy: read ? 'listing+transcript' : 'listing',
+    listing: {failures: ending.failures, reason: ending.reason},
+    transcript: {
+      detail: transcriptVerdictText(ending.transcript),
+      verdict: ending.transcript.kind,
+    },
+  };
+}
+
+/** The run summary's reason for an `agents-unreadable` ending: both signals (D5). */
+export function lostSightReason(
+  ending: Extract<SessionEnding, {kind: 'agents-unreadable'}>,
+): string {
+  return `\`claude agents --json\` failed ${ending.failures} polls in a row (${ending.reason}), and ${transcriptVerdictText(ending.transcript)}`;
+}
+
+/** How long ago, for the liveness line: seconds under a minute, then minutes. */
+function agoText(ms: number): string {
+  return ms < 60_000
+    ? `${Math.max(0, Math.round(ms / 1000))}s`
+    : `${Math.round(ms / 60_000)}m`;
+}
+
+/** D6: the liveness line's transcript part, on a tick whose probe was asked. */
+function transcriptTickText(
+  activity: SessionActivity,
+  nowMs: number,
+  graceMin: number,
+): string {
+  if (activity.kind === 'unavailable') {
+    return `transcript unavailable: ${activity.reason}`;
+  }
+  if (activity.kind === 'idle') return 'transcript idle';
+  const ageMs = nowMs - activity.at;
+  const where = activity.source === 'subagent' ? ' (a subagent)' : '';
+  return ageMs < graceMin * 60_000
+    ? `transcript active ${agoText(ageMs)} ago${where} (grace ${graceMin}m)`
+    : `transcript active ${agoText(ageMs)} ago${where}, past the ${graceMin}m grace`;
+}
 
 /**
  * How much session time passes between liveness lines while watching (D-a1go).
@@ -2571,6 +2768,11 @@ export interface SessionRun {
   fullSessionId: string | null;
   /** The `claude agents` id. null only when dispatch failed. */
   id: string | null;
+  /**
+   * Unreadable polls past `AGENTS_FAILURE_LIMIT` that the transcript excused
+   * during this watch (D5). 0 when the listing never went dark that long.
+   */
+  listingExcusedPolls: number;
 }
 
 /**
@@ -2594,6 +2796,13 @@ async function watchSession(
   id: string,
   started: number,
   deps: RunnerDeps,
+  /**
+   * The session's full id when the caller already knows it: a demanded turn
+   * (D10) resumes a session whose id was read before the stop. Used only to
+   * find its transcript (home-base-ttjq8, D1) until this watch reads the id
+   * off a row itself; it never becomes the `fullSessionId` this watch reports.
+   */
+  knownFullSessionId: string | null,
 ): Promise<SessionRun> {
   // Mutable: time the session spends BLOCKED is pushed onto the deadline when it
   // starts moving again (D3). A wall-clock timeout is there to catch a session
@@ -2634,6 +2843,11 @@ async function watchSession(
   let handoffSeenAt: number | null = null;
   let handoffBead: string | null = null;
 
+  /** D3: 0 (or less) = the transcript is never read. */
+  const graceMin = opts.transcriptGraceMin;
+  /** D5: unreadable polls past the limit that the transcript excused. */
+  let listingExcusedPolls = 0;
+
   for (;;) {
     await deps.sleep(opts.pollSec * 1000);
     const look = await deps.findAgent(cwd, id);
@@ -2654,6 +2868,21 @@ async function watchSession(
       lastUnreadable = look.reason;
     }
 
+    // D2 (home-base-ttjq8): past the limit, every unreadable poll asks the
+    // transcript, once, BEFORE the liveness tick so the tick can show what it
+    // said (D6). Never asked while the listing reads, nor below the limit, nor
+    // with the signal off (D3: --transcript-grace-min 0 never reads a file).
+    const activity: SessionActivity | null =
+      !look.ok && agentsFailures >= AGENTS_FAILURE_LIMIT && graceMin > 0
+        ? deps.sessionActivity(
+            cwd,
+            fullSessionId ?? knownFullSessionId,
+            deps.now(),
+          )
+        : null;
+
+    // Read after the probe, so a record the session wrote while the probe ran
+    // is never "in the future" of the clock it is judged against.
     const nowMs = deps.now();
     if (nowMs - lastLiveness >= LIVENESS_INTERVAL_MS) {
       lastLiveness = nowMs;
@@ -2732,6 +2961,10 @@ async function watchSession(
           malformed: lastMalformed,
           polls,
           settle,
+          transcript:
+            activity == null
+              ? null
+              : transcriptTickText(activity, nowMs, graceMin),
         }),
       );
 
@@ -2747,6 +2980,7 @@ async function watchSession(
           },
           fullSessionId,
           id,
+          listingExcusedPolls,
         };
       }
     }
@@ -2755,16 +2989,41 @@ async function watchSession(
       // A listing we could not read is NOT an ending and NOT a continuation —
       // it is an unknown. Keep waiting, but boundedly, and then say so.
       if (agentsFailures >= AGENTS_FAILURE_LIMIT) {
-        return {
-          durationMs: deps.now() - started,
-          ending: {
-            failures: agentsFailures,
-            kind: 'agents-unreadable',
-            reason: look.reason,
-          },
-          fullSessionId,
-          id,
-        };
+        const judged = judgeTranscript(activity, nowMs, graceMin);
+        if (judged.kind !== 'excused') {
+          return {
+            durationMs: deps.now() - started,
+            ending: {
+              failures: agentsFailures,
+              kind: 'agents-unreadable',
+              reason: look.reason,
+              transcript: judged,
+            },
+            fullSessionId,
+            id,
+            listingExcusedPolls,
+          };
+        }
+        // EXCUSED (D2): the transcript shows the session working within the
+        // grace, so it is not abandoned. The listing stays the only source of
+        // an ENDED verdict: nothing here can end it as `ended`.
+        listingExcusedPolls++;
+        // D4: the hard bound still holds while the transcript excuses the
+        // listing. Before ttjq8 this branch `continue`d above the deadline
+        // check, which was harmless only because it could not outlive
+        // AGENTS_FAILURE_LIMIT polls. `blockedSince` stays as last seen: time
+        // spent blocked is unknown while the listing is dark, so a stretch
+        // that began blocked is still not charged (the blocked branch skips
+        // the deadline the same way).
+        if (blockedSince == null && deadline != null && nowMs > deadline) {
+          return {
+            durationMs: nowMs - started,
+            ending: {afterMin: opts.timeoutMin, kind: 'timeout'},
+            fullSessionId,
+            id,
+            listingExcusedPolls,
+          };
+        }
       }
       continue;
     }
@@ -2776,6 +3035,7 @@ async function watchSession(
         ending: {kind: 'ended'},
         fullSessionId,
         id,
+        listingExcusedPolls,
       };
     }
 
@@ -2795,6 +3055,7 @@ async function watchSession(
           ending: {kind: 'blocked-timeout', waitingFor: row.waitingFor},
           fullSessionId,
           id,
+          listingExcusedPolls,
         };
       }
       // The timeout must NOT fire while the session waits for a human, so the
@@ -2818,6 +3079,7 @@ async function watchSession(
         ending: {afterMin: opts.timeoutMin, kind: 'timeout'},
         fullSessionId,
         id,
+        listingExcusedPolls,
       };
     }
   }
@@ -2872,6 +3134,7 @@ export async function runSession(
       ending: {banner: banner.trim(), kind: 'dispatch-failed'},
       fullSessionId: null,
       id: null,
+      listingExcusedPolls: 0,
     };
   }
 
@@ -2879,7 +3142,7 @@ export async function runSession(
     `   ${DIM}background ${id} · inspect: claude logs ${id} · step in: claude attach ${id}${RESET}\n`,
   );
 
-  return await watchSession(cwd, opts, n, boot.label, id, started, deps);
+  return await watchSession(cwd, opts, n, boot.label, id, started, deps, null);
 }
 
 /**
@@ -2911,6 +3174,12 @@ function livenessLine(state: {
    * default line is byte-for-byte the one home-base-a1go shipped.
    */
   settle: string | null;
+  /**
+   * What the transcript said on this tick, when the listing was unreadable
+   * past the limit and the probe was asked (home-base-ttjq8, D6). null on
+   * every other tick, so a readable tick's line is byte-for-byte unchanged.
+   */
+  transcript: string | null;
 }): string {
   const minutes = Math.round(state.elapsedMs / 60_000);
   const what = !state.everRead
@@ -2929,7 +3198,8 @@ function livenessLine(state: {
       ? ''
       : ` · ${state.malformed} malformed row${state.malformed === 1 ? '' : 's'}`;
   const settle = state.settle == null ? '' : ` · ${state.settle}`;
-  return `   ${DIM}watching ${minutes}m · ${state.polls} polls · ${what} · ${agents}${malformed}${settle}${RESET}\n`;
+  const transcript = state.transcript == null ? '' : ` · ${state.transcript}`;
+  return `   ${DIM}watching ${minutes}m · ${state.polls} polls · ${what} · ${agents}${malformed}${settle}${transcript}${RESET}\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -3160,7 +3430,13 @@ export interface DemandContext {
  * is "spawn a successor" — that decision belongs to the caller, and only
  * `resolved` can even reach it.
  */
-export type DemandResult =
+export type DemandResult = DemandEnding & {
+  /** Unreadable polls the transcript excused across every demanded turn (D5). */
+  listingExcusedPolls: number;
+};
+
+/** `DemandResult` without the count every member carries. */
+type DemandEnding =
   /** The session answered: this is the re-scan's verdict, whatever it is. */
   | {
       demands: number;
@@ -3184,6 +3460,8 @@ export type DemandResult =
       enforce: EnforceOutcome;
       kind: 'aborted';
       ledgerOutcome: LedgerOutcome;
+      /** Set only when a demanded turn ended `agents-unreadable` (D5). */
+      lostSight: LostSight | null;
       reason: string;
       stop: StopReport;
     };
@@ -3219,6 +3497,8 @@ export async function demandHandoff(
   let enforce = first;
   let stop = firstStop;
   let demands = 0;
+  // D5: summed over every demanded turn's watch, for the session's ledger row.
+  let listingExcusedPolls = 0;
 
   while (demands < ctx.opts.handoffRetries) {
     // NOT SPECIFIED BY THE BEAD, added because .3 creates the hazard: a demand
@@ -3235,6 +3515,8 @@ export async function demandHandoff(
         // `stopOutcome` on the same ledger row says which of kill-failed /
         // no-pid / unverified this was.
         ledgerOutcome: 'kill-failed',
+        listingExcusedPolls,
+        lostSight: null,
         reason: `REFUSING TO DEMAND: session ${ctx.label} could not be confirmed gone from \`claude agents\` (${stop.outcome}), so waking it could be talking to a session that is still running`,
         stop,
       };
@@ -3249,6 +3531,8 @@ export async function demandHandoff(
         enforce,
         kind: 'aborted',
         ledgerOutcome: 'demand-undeliverable',
+        listingExcusedPolls,
+        lostSight: null,
         reason: `cannot demand a handoff from ${ctx.label}: its full session id was never seen in \`claude agents\`, and \`--resume\` with the short id would start a COPY of the session rather than continue it`,
         stop,
       };
@@ -3283,6 +3567,8 @@ export async function demandHandoff(
         enforce,
         kind: 'aborted',
         ledgerOutcome: 'demand-undeliverable',
+        listingExcusedPolls,
+        lostSight: null,
         reason: `could not resume ${ctx.label} to demand a handoff — \`claude --bg --resume\` printed no id: ${JSON.stringify(banner.trim())}`,
         stop,
       };
@@ -3296,7 +3582,11 @@ export async function demandHandoff(
       id,
       started,
       deps,
+      // The resumed session is the same session (measured, D10), so its
+      // transcript is findable before this watch reads a row (ttjq8, D1).
+      fullSessionId,
     );
+    listingExcusedPolls += run.listingExcusedPolls;
 
     // Stop and verify the DEMANDED turn too. A woken session lingers in
     // `claude agents` exactly like any other, and the successor gate downstream
@@ -3312,7 +3602,10 @@ export async function demandHandoff(
         enforce,
         kind: 'aborted',
         ledgerOutcome: 'agents-unreadable',
-        reason: `lost sight of session ${ctx.label} while demanding a handoff: \`claude agents --json\` failed ${run.ending.failures} polls in a row (${run.ending.reason})`,
+        listingExcusedPolls,
+        lostSight: lostSightOf(run.ending),
+        // Both signals, as the run summary names them (D5).
+        reason: `lost sight of session ${ctx.label} while demanding a handoff: ${lostSightReason(run.ending)}`,
         stop,
       };
     }
@@ -3322,6 +3615,8 @@ export async function demandHandoff(
         enforce,
         kind: 'aborted',
         ledgerOutcome: 'blocked',
+        listingExcusedPolls,
+        lostSight: null,
         reason: `session ${ctx.label} blocked while being asked for a handoff ("${run.ending.waitingFor ?? 'a question'}") and waited ${ctx.opts.blockedWaitMin}m with no answer`,
         stop,
       };
@@ -3347,13 +3642,13 @@ export async function demandHandoff(
     if (outcome.kind !== 'br-unavailable')
       renderInvalid(outcome.invalid, deps.write);
     if (outcome.kind !== 'enforce') {
-      return {demands, kind: 'resolved', outcome, stop};
+      return {demands, kind: 'resolved', listingExcusedPolls, outcome, stop};
     }
     deps.write(`   ${YELLOW}!${RESET} still no handoff: ${outcome.reason}\n`);
     enforce = outcome;
   }
 
-  return {demands, enforce, kind: 'exhausted', stop};
+  return {demands, enforce, kind: 'exhausted', listingExcusedPolls, stop};
 }
 
 /** Why the run stopped, and what the process should exit with. */
@@ -3623,6 +3918,11 @@ export async function runJustinLoop(
     // Reset per session, carried into the ledger row so a demanded handoff never
     // reads like a spontaneous one.
     let demands = 0;
+    // D5 (home-base-ttjq8): the polls the transcript excused across this
+    // session's turns, and which signals ended it when it was lost sight of.
+    // Mutable for the same reason as `demands`: a demanded turn adds to both.
+    let listingExcusedPolls = run.listingExcusedPolls;
+    let lostSight: LostSight | null = null;
 
     const ledger = (
       outcome: LedgerOutcome,
@@ -3639,6 +3939,8 @@ export async function runJustinLoop(
         fullSessionId: run.fullSessionId,
         handoffBead,
         label,
+        listingExcusedPolls,
+        lostSight,
         n,
         name,
         outcome,
@@ -3703,10 +4005,13 @@ export async function runJustinLoop(
       // We stopped watching, so we do not know what this session is doing. The
       // only safe move is to stop the run — reading the beads now would act on
       // a session that may still be writing them.
+      lostSight = lostSightOf(run.ending);
       ledger('agents-unreadable', null, stop.outcome, null);
       end = {
         exitCode: 2,
-        reason: `lost sight of session ${label}: \`claude agents --json\` failed ${run.ending.failures} polls in a row (${run.ending.reason}). Nothing is spawned — check the Claude Code daemon.`,
+        // Both signals (D5): what the listing said, and what the transcript
+        // said or why it was not asked.
+        reason: `lost sight of session ${label}: ${lostSightReason(run.ending)}. Nothing is spawned — check the Claude Code daemon.`,
       };
       break;
     }
@@ -3763,8 +4068,10 @@ export async function runJustinLoop(
       );
       demands = demanded.demands;
       stop = demanded.stop;
+      listingExcusedPolls += demanded.listingExcusedPolls;
 
       if (demanded.kind === 'aborted') {
+        lostSight = demanded.lostSight;
         ledger(demanded.ledgerOutcome, null, stop.outcome, null);
         end = {
           exitCode: 2,

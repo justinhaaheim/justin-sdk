@@ -9,7 +9,11 @@
  *    (home-base-eoesm.4, .6 F8). This module owns the path and reads its time.
  *  - `report-<YYYY-MM-DD-HHMMSS>.md`: one full report per work turn, written by
  *    `thread mod-report`.
- *  - `latest.json`: names the newest report file, written after it, by rename.
+ *  - `changes-<YYYY-MM-DD-HHMMSS>.md`: the same turn's changes-only block, the
+ *    one a session would paste (home-base-5igc3.54): what the view shows
+ *    first.
+ *  - `latest.json`: names the newest report file (`file`) and its changes
+ *    block (`block`), written after both, by rename.
  *
  * MOD MODE for a session is `componentConfig.thread.reportByMod` on, that
  * session's `loaded.json` present, AND evidence that the mod was running at
@@ -153,10 +157,52 @@ export function retireModPending(
   }
 }
 
+/**
+ * latest.json's text, the contract the view mod parses (its parseLatest;
+ * home-base-5igc3.54 added `block`). `block` names the changes-only file,
+ * `file` the full report.
+ */
+export function modReportLatestText(input: {
+  block: string;
+  chars: number;
+  file: string;
+  sessionId: string;
+  turnEnded: string;
+  turnStarted: string;
+  writtenAt: string;
+}): string {
+  return `${JSON.stringify(
+    {
+      block: input.block,
+      chars: input.chars,
+      file: input.file,
+      sessionId: input.sessionId,
+      turnEnded: input.turnEnded,
+      turnStarted: input.turnStarted,
+      writtenAt: input.writtenAt,
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+/** `YYYY-MM-DD-HHMMSS`, in this machine's local time. */
+function localStamp(at: Date): string {
+  const two = (value: number): string => String(value).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+}
+
 /** `report-YYYY-MM-DD-HHMMSS.md`, in this machine's local time. */
 export function modReportFileName(at: Date): string {
-  const two = (value: number): string => String(value).padStart(2, '0');
-  return `report-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.md`;
+  return `report-${localStamp(at)}.md`;
+}
+
+/**
+ * `changes-YYYY-MM-DD-HHMMSS.md`, beside the report of the same stamp: the
+ * block a session would paste, new and changed items only (home-base-5igc3.54).
+ */
+export function modReportChangesFileName(at: Date): string {
+  return `changes-${localStamp(at)}.md`;
 }
 
 /**

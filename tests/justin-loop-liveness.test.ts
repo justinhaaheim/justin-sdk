@@ -47,7 +47,12 @@ import {
   stopAndVerify,
   type StopDeps,
 } from '../src/justin-loop/runner';
-import {beadFrom, ledgerReaderNeverCalled, runLoop} from './justin-loop-world';
+import {
+  beadFrom,
+  ledgerReaderNeverCalled,
+  runLoop,
+  transcriptProbeUnavailable,
+} from './justin-loop-world';
 import {createSandbox, type Sandbox} from './sandbox';
 
 const sandboxes: Sandbox[] = [];
@@ -89,6 +94,8 @@ interface Watched {
  * loop's only consumer of time, so poll N happens at exactly `N × pollSec`.
  */
 async function watch(spec: {
+  /** The transcript probe (home-base-ttjq8). Default: unavailable. */
+  activity?: RunnerDeps['sessionActivity'];
   /** Rows the listing at poll N could not read (F7). Default 0. */
   malformedAt?: (poll: number) => number;
   maxPolls?: number;
@@ -138,6 +145,7 @@ async function watch(spec: {
     readLedgerSessionId: ledgerReaderNeverCalled,
     readUsage: () =>
       Promise.resolve({kind: 'failed', reason: 'no /usage in this fixture'}),
+    sessionActivity: spec.activity ?? transcriptProbeUnavailable,
     signalPid: () => true,
     sleep: (ms: number) => {
       clock += ms;
@@ -275,6 +283,65 @@ describe('liveness: a quiet session never looks like a wedged runner', () => {
     });
     expect(w.stdout).toContain(
       'watching 1m · 3 polls · blocked: Which approach do you want? · agents ok',
+    );
+  });
+});
+
+describe('liveness: the transcript state on unreadable ticks (home-base-ttjq8, D6)', () => {
+  /** One poll a minute, so every poll is a tick. Poll 1 reads the row. */
+  const dark = (poll: number) =>
+    poll === 1 ? WORKING : poll <= 7 ? ('unreadable' as const) : DONE;
+
+  test('an excused tick names the transcript activity and the grace', async () => {
+    const w = await watch({
+      activity: (_cwd, _id, now) => ({
+        at: now - 2 * 60_000,
+        kind: 'active',
+        source: 'main',
+      }),
+      pollSec: 60,
+      rowAt: dark,
+    });
+    expect(w.stdout).toContain(
+      'agents unreadable ×5: claude agents --json exited 1 · transcript active 2m ago (grace 15m)',
+    );
+    expect(w.stdout).toContain(
+      'agents unreadable ×6: claude agents --json exited 1 · transcript active 2m ago (grace 15m)',
+    );
+    // Below the limit the probe is not asked, so the tick says nothing of it.
+    expect(w.stdout).toContain(
+      'agents unreadable ×4: claude agents --json exited 1\x1b',
+    );
+    // A readable tick's line is unchanged.
+    expect(w.stdout).toContain(
+      'watching 1m · 1 polls · working/idle · agents ok\x1b',
+    );
+  });
+
+  test('a tick past the grace, an idle one and an unavailable one say so', async () => {
+    const stale = await watch({
+      activity: (_cwd, _id, now) => ({
+        at: now - 20 * 60_000,
+        kind: 'active',
+        source: 'subagent',
+      }),
+      pollSec: 60,
+      rowAt: dark,
+    });
+    expect(stale.stdout).toContain(
+      '· transcript active 20m ago (a subagent), past the 15m grace',
+    );
+    const idle = await watch({
+      activity: () => ({at: null, kind: 'idle'}),
+      pollSec: 60,
+      rowAt: dark,
+    });
+    expect(idle.stdout).toContain(
+      '×5: claude agents --json exited 1 · transcript idle',
+    );
+    const unavailable = await watch({pollSec: 60, rowAt: dark});
+    expect(unavailable.stdout).toContain(
+      '· transcript unavailable: no transcript in this fixture',
     );
   });
 });
