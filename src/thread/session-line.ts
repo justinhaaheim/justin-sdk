@@ -35,6 +35,7 @@
  * takes `extras`, so that is an added part, not a rewrite.
  */
 
+import type {ThreadSessionLineForm} from './defaults';
 import type {EnvLike} from './paths';
 import type {HandoffLabelState} from './session-bead';
 
@@ -94,12 +95,30 @@ function lineTail(options: LineOptions): string[] {
   return [
     REQUEST_HINT,
     YIELD_HINT,
-    ...(options.rulesInstalled === true ? [RULES_CLAUSE] : []),
+    // The short form never names the rules file (home-base-jj6lf.6).
+    ...(options.rulesInstalled === true && options.form !== 'short'
+      ? [RULES_CLAUSE]
+      : []),
   ];
 }
 
-/** Facts about the repo, not the session, that change how the line ends. */
+/**
+ * Facts about the repo, not the session, that change how the line ends, and
+ * which form the line takes.
+ */
 export interface LineOptions {
+  /**
+   * `componentConfig.thread.sessionLine` (home-base-jj6lf.6, epic
+   * home-base-jj6lf D2, D4). `full`, the default, is the line as it was before
+   * the knob, byte for byte. `short` drops the session bead id, the title (or
+   * its "title unknown" note) and the rules clause, and keeps everything else:
+   * the request counts, both commands, the answers, every extra part and the
+   * handoff warning line. The short line still opens with `[thread] session`,
+   * because home-base context-audit recognises the line by that prefix
+   * (classify.ts, filing.ts) and the request-filing measure must count both
+   * forms.
+   */
+  form?: ThreadSessionLineForm;
   /** `.claude/rules/justin-sdk/status-report-format.md` exists in the repo. */
   rulesInstalled?: boolean;
 }
@@ -236,13 +255,16 @@ export function composeSessionLine(
   if (parts.answersProblem != null) {
     answerParts.push(`answers: unknown (${oneLine(parts.answersProblem)})`);
   }
-  return [
-    `${SESSION_LINE_PREFIX} session ${parts.beadId} ${title}`,
-    `requests: ${describeCounts(parts.requests)}`,
-    ...answerParts,
-    ...extras,
-    ...tail,
-  ].join(' · ');
+  const head =
+    options.form === 'short'
+      ? [
+          `${SESSION_LINE_PREFIX} session requests: ${describeCounts(parts.requests)}`,
+        ]
+      : [
+          `${SESSION_LINE_PREFIX} session ${parts.beadId} ${title}`,
+          `requests: ${describeCounts(parts.requests)}`,
+        ];
+  return [...head, ...answerParts, ...extras, ...tail].join(' · ');
 }
 
 /**
@@ -564,11 +586,18 @@ export function sessionLineParts(input: {
 export function sessionContextLine(input: {
   cwd: string | null;
   env: EnvLike;
+  /**
+   * `componentConfig.thread.sessionLine`, which the capture hook has already
+   * resolved (home-base-jj6lf.6): passed in, so the knob costs no new read on
+   * the prompt path. Absent: `full`.
+   */
+  form?: ThreadSessionLineForm;
   sessionId: string;
 }): string | null {
   const parts = sessionLineParts(input);
   if (parts == null) return null;
   const context = composeSessionContext(parts, {
+    form: input.form ?? 'full',
     rulesInstalled: threadRulesInstalledNear(input.cwd),
   });
   // R1: the answers in this context are now delivered to Claude. A marker that

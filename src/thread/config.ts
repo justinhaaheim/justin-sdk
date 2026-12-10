@@ -65,15 +65,18 @@ import {
   THREAD_DEFAULT_REPORT_BY_MOD,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
+  THREAD_DEFAULT_SESSION_LINE,
   THREAD_DEFAULT_STAGES,
   THREAD_DEFAULT_TAB_RECORD,
   THREAD_DEFAULT_TITLE_SUMMARY,
   THREAD_DEFAULT_TRIM_GUARD,
   THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
   THREAD_ENFORCE_MODES,
+  THREAD_SESSION_LINE_FORMS,
   type ThreadAnswerUi,
   type ThreadDashboardUi,
   type ThreadEnforceMode,
+  type ThreadSessionLineForm,
 } from './defaults';
 import {type ResolvedHandoffConfig, resolveHandoffConfig} from './handoff-knob';
 import {parseSince} from './open-filters';
@@ -97,6 +100,15 @@ function isThreadEnforceMode(value: unknown): value is ThreadEnforceMode {
   return (
     typeof value === 'string' &&
     (THREAD_ENFORCE_MODES as readonly string[]).includes(value)
+  );
+}
+
+function isThreadSessionLineForm(
+  value: unknown,
+): value is ThreadSessionLineForm {
+  return (
+    typeof value === 'string' &&
+    (THREAD_SESSION_LINE_FORMS as readonly string[]).includes(value)
   );
 }
 
@@ -312,6 +324,14 @@ export interface ResolvedThreadConfig {
   sessionBeads: boolean;
   /** Which layer decided `sessionBeads`. */
   sessionBeadsSource: ThreadConfigSource;
+  /**
+   * home-base-jj6lf.6: how the per-prompt `[thread]` line is spelled, `full`
+   * (default, the line as before) or `short`. A misspelled value is NAMED in
+   * `problems` and ignored.
+   */
+  sessionLine: ThreadSessionLineForm;
+  /** Which layer decided `sessionLine`. */
+  sessionLineSource: ThreadConfigSource;
   /** Which layer decided `enabled`. */
   source: ThreadConfigSource;
   /**
@@ -551,6 +571,23 @@ export function resolveThreadConfig(
     dashboardUiSource = layer.name;
   }
 
+  // home-base-jj6lf.6: named and ignored when misspelled, like dashboardUi, so
+  // a typo never silently changes what every prompt sends Claude.
+  let sessionLine: ThreadSessionLineForm = THREAD_DEFAULT_SESSION_LINE;
+  let sessionLineSource: ThreadConfigSource = 'default';
+  for (const layer of layers) {
+    const value = threadSectionIn(layer.config)?.sessionLine;
+    if (value === undefined) continue;
+    if (!isThreadSessionLineForm(value)) {
+      problems.push(
+        `componentConfig.thread.sessionLine in the ${layer.name} config is ${JSON.stringify(value)}, which is not one of ${THREAD_SESSION_LINE_FORMS.join(', ')} — ignoring it and using ${sessionLine}.`,
+      );
+      continue;
+    }
+    sessionLine = value;
+    sessionLineSource = layer.name;
+  }
+
   // The stage ladder (home-base-vzwbj.4.3). A malformed list is NAMED and
   // ignored like answerUi: a ladder that silently fell back would refuse every
   // stage Justin configured, with nothing saying why.
@@ -784,6 +821,8 @@ export function resolveThreadConfig(
     runApproved,
     sessionBeads: sessionBeads.value,
     sessionBeadsSource: sessionBeads.source,
+    sessionLine,
+    sessionLineSource,
     source: enabled.source,
     spawn,
     stages,

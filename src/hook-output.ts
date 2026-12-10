@@ -43,13 +43,165 @@
  * Code renders colour codes there was never tested; now that doctor's coloured
  * report goes there, plain text is the choice that cannot print `[32m` at
  * Justin.
+ *
+ * THE ONE-LINE MIRROR (home-base-jj6lf.4 Part A; epic home-base-jj6lf D2, D6),
+ * behind `componentConfig["hook-output"].oneLineMirror`, DEFAULT OFF. Justin,
+ * 2026-12-09: "on mobile, it prefaces every system message with user prompt
+ * submit says : ... it prefaces every line of every message with that ...
+ * just concatenate all the separate lines that are going to a system message
+ * into just one line, so that I only hear the user prompt submit once." With
+ * the knob on, a `systemMessage` of up to ONE_LINE_MIRROR_MAX_LINES non-empty
+ * lines becomes one line, its lines joined by ONE_LINE_MIRROR_SEPARATOR; a
+ * longer one keeps its lines. Only Justin's copy changes: `additionalContext`
+ * (what Claude reads) is never touched. Off, every output is byte for byte
+ * what it was before (tests/hook-output.test.ts pins it). Applied in three
+ * places, all in this file: `emitHookOutput` and `stopBlockJson` (a handler's
+ * own output), and `mergeHandlerOutputs` (the dispatcher's one output, so the
+ * time check and the [thread] line of one prompt land on one line too). The
+ * knob is read only when joining would change the message, so a one-line or a
+ * long message costs no file read. usage-check reads its own notices back from
+ * the joined form too (`noticeCarriesWrapUp` treats the separator as a line
+ * break).
  */
+
+import {readFileSync} from 'fs';
+import {homedir} from 'os';
+import {isAbsolute, join} from 'path';
 
 import {stripAnsi} from './check-runner';
 import {writeStdoutSync} from './write-stdout';
 
 /** Mirror at most this many lines of a Claude-bound payload (M3: "about 40"). */
 export const MIRROR_MAX_LINES = 40;
+
+/**
+ * The one-line mirror joins a message of at most this many non-empty lines
+ * (home-base-jj6lf.4). 12 covers every per-prompt and per-batch message the SDK
+ * sends (the time check, the [thread] line, a usage notice, the commit nudge,
+ * a budget or quiet notice, several of them merged on one event), while the
+ * SessionStart block and a long rules or doctor report, which run past it, keep
+ * their lines on the Mac, where a dozen facts on one line would be unreadable.
+ */
+export const ONE_LINE_MIRROR_MAX_LINES = 12;
+
+/**
+ * What stands between two joined lines. usage-check imports it: its transcript
+ * scan reads the separator as the line break it replaced.
+ */
+export const ONE_LINE_MIRROR_SEPARATOR = ' · ';
+
+/** The key under `componentConfig` that holds `oneLineMirror`. */
+export const HOOK_OUTPUT_CONFIG_KEY = 'hook-output';
+
+/** `componentConfig["hook-output"].oneLineMirror` when no file sets it (D2: off). */
+export const ONE_LINE_MIRROR_DEFAULT = false;
+
+/**
+ * `on` or `off` forces the one-line mirror for one process and its children,
+ * over both config files. The SDK's test preload sets `off`, so no test's
+ * expected output depends on the knob in Justin's real config files.
+ */
+export const ONE_LINE_MIRROR_ENV = 'JUSTIN_SDK_ONE_LINE_MIRROR';
+
+type KnobEnv = Readonly<Record<string, string | undefined>>;
+
+/** One file's `componentConfig["hook-output"].oneLineMirror`, or null. */
+function oneLineKnobIn(path: string): boolean | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    // Absent or unreadable: this file says nothing, and the next layer (or
+    // the default, today's output) decides.
+    return null;
+  }
+  const value = (
+    (
+      (parsed as {componentConfig?: unknown} | null)?.componentConfig as
+        | Record<string, unknown>
+        | undefined
+    )?.[HOOK_OUTPUT_CONFIG_KEY] as {oneLineMirror?: unknown} | undefined
+  )?.oneLineMirror;
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** The user config file: the same join as sdk-config's `userConfigPath`. */
+function userConfigPathOf(env: KnobEnv): string {
+  const xdg = env.XDG_CONFIG_HOME;
+  const home = env.HOME;
+  const base =
+    xdg != null && xdg !== '' && isAbsolute(xdg)
+      ? xdg
+      : join(home != null && home !== '' ? home : homedir(), '.config');
+  return join(base, 'justin-sdk', 'config.json');
+}
+
+/**
+ * Is the one-line mirror on here? ONE_LINE_MIRROR_ENV wins when it says `on`
+ * or `off`; then a boolean in the repo's justin-sdk.config.json; then one in
+ * the user file (`~/.config/justin-sdk/config.json`); then the default, off.
+ * Read by hand, never through sdk-config's zod schema: this runs on every hook
+ * that prints. Any file that cannot be read leaves today's output.
+ */
+export function oneLineMirrorEnabled(args: {
+  env: KnobEnv;
+  projectRoot: null | string;
+}): boolean {
+  const forced = args.env[ONE_LINE_MIRROR_ENV]?.trim();
+  if (forced === 'on') return true;
+  if (forced === 'off') return false;
+  if (args.projectRoot != null && args.projectRoot !== '') {
+    const repo = oneLineKnobIn(
+      join(args.projectRoot, 'justin-sdk.config.json'),
+    );
+    if (repo != null) return repo;
+  }
+  return oneLineKnobIn(userConfigPathOf(args.env)) ?? ONE_LINE_MIRROR_DEFAULT;
+}
+
+/** The knob as this hook process sees it: CLAUDE_PROJECT_DIR, else the cwd. */
+function processOneLineMirrorEnabled(): boolean {
+  const projectDir = process.env.CLAUDE_PROJECT_DIR;
+  return oneLineMirrorEnabled({
+    env: process.env,
+    projectRoot:
+      projectDir != null && projectDir !== '' ? projectDir : process.cwd(),
+  });
+}
+
+/**
+ * `text` as one line, its non-empty lines trimmed and joined by
+ * ONE_LINE_MIRROR_SEPARATOR, when it has 2 to ONE_LINE_MIRROR_MAX_LINES of
+ * them; otherwise `text` itself, unchanged. Pure.
+ */
+export function joinMirrorLines(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  if (lines.length < 2 || lines.length > ONE_LINE_MIRROR_MAX_LINES) {
+    return text;
+  }
+  return lines.join(ONE_LINE_MIRROR_SEPARATOR);
+}
+
+/** On, off, or "read the knob only if it would matter". */
+export type OneLineSetting = (() => boolean) | boolean;
+
+/**
+ * The message Justin sees under the one-line mirror setting. The setting is
+ * asked only when joining would change the message, so a one-line or a long
+ * message never costs the knob's file reads.
+ */
+export function applyOneLineMirror(
+  systemMessage: string,
+  setting: OneLineSetting,
+): string {
+  const joined = joinMirrorLines(systemMessage);
+  if (joined === systemMessage) return systemMessage;
+  const on = typeof setting === 'function' ? setting() : setting;
+  return on ? joined : systemMessage;
+}
 
 /** Claude Code's per-field hook text cap, from the hooks reference. */
 export const CLAUDE_CODE_HOOK_TEXT_CAP = 10_000;
@@ -147,7 +299,10 @@ export function mirrorForJustin(
  * Claude also received; when the whole message IS the mirror, no marker is
  * added and the mirror is the message, byte for byte.
  */
-export function hookOutputJson(message: HookMessage): HookOutputJson | null {
+export function hookOutputJson(
+  message: HookMessage,
+  options: {oneLine?: OneLineSetting} = {},
+): HookOutputJson | null {
   // Claude's text is passed through untouched apart from the colour codes:
   // time-check and usage-check find their own earlier output in the transcript
   // by its exact text, so this module must not reformat it.
@@ -156,12 +311,15 @@ export function hookOutputJson(message: HookMessage): HookOutputJson | null {
   const forJustin = stripAnsi(message.forJustin ?? '').trimEnd();
   const mirror = mirrorForJustin(forClaude, message.fullTextCommand ?? null);
 
-  const systemMessage =
+  const systemMessage = applyOneLineMirror(
     forJustin !== '' && mirror !== ''
       ? `${forJustin}\n\n↓ also sent to Claude (${lineCount(forClaude.trimEnd())} lines):\n${mirror}`
       : forJustin !== ''
         ? forJustin
-        : mirror;
+        : mirror,
+    // Pure unless the caller says otherwise: emitHookOutput reads the knob.
+    options.oneLine ?? false,
+  );
 
   const sessionTitle = message.sessionTitle?.trim() ?? '';
 
@@ -183,8 +341,11 @@ export function hookOutputJson(message: HookMessage): HookOutputJson | null {
 }
 
 /** The hook's stdout: one JSON object and a newline, or '' when silent. */
-export function renderHookOutput(message: HookMessage): string {
-  const json = hookOutputJson(message);
+export function renderHookOutput(
+  message: HookMessage,
+  options: {oneLine?: OneLineSetting} = {},
+): string {
+  const json = hookOutputJson(message, options);
   return json == null ? '' : `${JSON.stringify(json)}\n`;
 }
 
@@ -194,22 +355,37 @@ export function renderHookOutput(message: HookMessage): string {
  * Through the helper because injected rule text can pass a pipe's 64 KiB, and a
  * `console.log` that gets cut there is invalid JSON (see write-stdout.ts).
  * Tests read this with tests/capture-stdout.ts.
+ *
+ * The one-line mirror follows the knob (oneLineMirrorEnabled) unless the
+ * caller passes `oneLine`.
  */
-export function emitHookOutput(message: HookMessage): void {
-  const json = hookOutputJson(message);
+export function emitHookOutput(
+  message: HookMessage,
+  options: {oneLine?: OneLineSetting} = {},
+): void {
+  const json = hookOutputJson(message, {
+    oneLine: options.oneLine ?? processOneLineMirrorEnabled,
+  });
   if (json != null) writeStdoutSync(`${JSON.stringify(json)}\n`);
 }
 
 /**
  * A blocking Stop decision. The `reason` is what Claude is told; it is mirrored
  * into `systemMessage` under the same rule as everything else, so Justin sees
- * exactly why the turn was taken back.
+ * exactly why the turn was taken back. The one-line mirror follows the knob
+ * unless the caller passes `oneLine`; `reason` is never joined.
  */
-export function stopBlockJson(reason: string): StopBlockJson {
+export function stopBlockJson(
+  reason: string,
+  options: {oneLine?: OneLineSetting} = {},
+): StopBlockJson {
   return {
     decision: 'block',
     reason,
-    systemMessage: mirrorForJustin(stripAnsi(reason)),
+    systemMessage: applyOneLineMirror(
+      mirrorForJustin(stripAnsi(reason)),
+      options.oneLine ?? processOneLineMirrorEnabled,
+    ),
   };
 }
 
@@ -325,6 +501,11 @@ function parseOneObject(stdout: string): Record<string, unknown> | null {
 export function mergeHandlerOutputs(
   event: string,
   runs: readonly HandlerRunResult[],
+  /**
+   * The one-line mirror for the merged message (home-base-jj6lf.4). Default
+   * off, so this stays pure; the dispatcher passes the knob for its repo.
+   */
+  options: {oneLine?: OneLineSetting} = {},
 ): MergedHookOutput {
   const messages: string[] = [];
   const contexts: string[] = [];
@@ -425,7 +606,10 @@ export function mergeHandlerOutputs(
   const failureLines = failures.map(
     (failure) => `⚠️ justin-sdk hook ${event}: ${failure}`,
   );
-  const systemMessage = [...messages, ...failureLines].join('\n\n');
+  const systemMessage = applyOneLineMirror(
+    [...messages, ...failureLines].join('\n\n'),
+    options.oneLine ?? false,
+  );
 
   const output: Record<string, unknown> = {};
   if (stopContinuing) {

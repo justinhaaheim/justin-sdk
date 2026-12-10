@@ -50,6 +50,30 @@ export const CMUX_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
+ * home-base-qzftf.55: `new-workspace --name <name> [--cwd <dir>] --command
+ * <text>`, the argv after `cmux` that opens a closed session again in a NEW
+ * workspace. The one builder of that command, with two callers: the threads
+ * dashboard's `o` on a session with no live pane (src/threads-dash/state.ts
+ * `openCommand`) and `triage reopen-check`, whose argv the Triage app runs
+ * by cmux's path. `--cwd` is left out only when `cwd` is null: the dashboard
+ * then runs a resume line that carries its own `cd`.
+ */
+export function newWorkspaceArgs(input: {
+  command: string;
+  cwd: null | string;
+  name: string;
+}): string[] {
+  return [
+    'new-workspace',
+    '--name',
+    input.name,
+    ...(input.cwd == null ? [] : ['--cwd', input.cwd]),
+    '--command',
+    input.command,
+  ];
+}
+
+/**
  * `new-surface --type terminal --workspace <uuid> --command <text> --focus
  * true|false`: the argv after `cmux`. Null when the workspace is not a uuid
  * (cmux's --workspace defaults to the CALLER's workspace, so it is never left

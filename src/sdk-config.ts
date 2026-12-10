@@ -33,6 +33,7 @@ import {
   xdgConfigHome,
 } from './health-notices';
 import {HOOK_DISPATCH_DEFAULT} from './hook-entries';
+import {ONE_LINE_MIRROR_DEFAULT} from './hook-output';
 import {
   FULL_TS_CHECK_EVERY_HOURS_DEFAULT,
   TS_CHECK_IN_HOOK_DEFAULT,
@@ -73,11 +74,13 @@ import {
   THREAD_DEFAULT_REPORT_BY_MOD,
   THREAD_DEFAULT_REQUEST_MESSAGE,
   THREAD_DEFAULT_SESSION_BEADS,
+  THREAD_DEFAULT_SESSION_LINE,
   THREAD_DEFAULT_STAGES,
   THREAD_DEFAULT_TAB_RECORD,
   THREAD_DEFAULT_TITLE_SUMMARY,
   THREAD_DEFAULT_TRIM_GUARD,
   THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
+  THREAD_SESSION_LINE_FORMS,
 } from './thread/defaults';
 import {readTextMemoized} from './thread/file-memo';
 import {TIME_CHECK_DEFAULTS} from './time-check';
@@ -246,6 +249,20 @@ const componentConfigSchema = z
       })
       .optional()
       .describe('file-audit: the audit log of file access outside ~/Dev.'),
+    // home-base-jj6lf.4 Part A: the one-line hook mirror. Read by hand by
+    // hook-output.ts (oneLineMirrorEnabled), never through this schema: it
+    // runs on every hook that prints.
+    'hook-output': z
+      .looseObject({
+        oneLineMirror: z
+          .boolean()
+          .optional()
+          .describe(
+            'Whether the copy of a hook\'s message that Justin sees (`systemMessage`, the mirror of what Claude is sent) is joined into ONE line when it has 2 to 12 non-empty lines, its lines separated by " · " (home-base-jj6lf.4). Claude Code draws a systemMessage as "<Event> says: <line>", and the Claude iPhone app repeats that prefix on every line; joined, it is read once. A longer message (the SessionStart block, a long report) keeps its lines. What Claude reads (`additionalContext`, a Stop block\'s `reason`) never changes. Absent or false (DEFAULT): every hook message keeps its lines, exactly as before. true in the USER file (`~/.config/justin-sdk/config.json`) turns it on in every repo; a boolean in a repo\'s justin-sdk.config.json wins over the user file in that repo. `JUSTIN_SDK_ONE_LINE_MIRROR=on` or `=off` forces it for one process and its children. Read by every hook at every run, so a change applies at once.',
+          ),
+      })
+      .optional()
+      .describe('hook-output: how hook messages are shown to Justin.'),
     // home-base-pp1vx.1.2. Plain string/number, not an enum: gate.ts checks the
     // values and falls back to type-checking every commit, because a schema
     // violation here would drop the whole file, thread knobs included.
@@ -786,6 +803,12 @@ const componentConfigSchema = z
           .describe(
             'STATUS REPORT V4 (home-base-vzwbj.4 D6, built 2026-10-11 by home-base-vzwbj.4.1). DEFAULT FALSE. With it on, the `thread capture` hook ALSO files a `session` bead (in_progress, labels session / sid:<id> / auto-title, plus cmux-surface: / cmux-workspace: when known) in the repo’s OWN beads workspace on a session’s first captured prompt, records which DB holds it in ~/.local/state/justin-threads/sessions.jsonl, and injects one `[thread] session …` line into Claude’s context on every prompt (mirrored to you). `thread request` and `thread title` need it. A repo with no br workspace gets no bead and no line. Off: none of that happens anywhere, and the ~/Dev/threads thread bead is written exactly as before either way. Rides on capture, so `enabled` and `capture` must be on too.',
           ),
+        sessionLine: z
+          .enum(THREAD_SESSION_LINE_FORMS)
+          .optional()
+          .describe(
+            'SHORTER [thread] LINE (home-base-jj6lf.6, built 2026-12-10). DEFAULT "full": the `[thread] session …` line that `sessionBeads` sends Claude on every prompt is exactly as before (session bead id, title, request counts, the two commands, the rules path). "short": the line drops the session bead id, the title and the rules path, and keeps the request counts, both commands in full, and every extra part (new answers from Justin and their bullets, the handoff and pickup warnings, an unreadable-count note): `[thread] session requests: 3 open, 1 done · new work → bun run justin-sdk thread request "…" · before you yield: bun run justin-sdk thread status`. It still starts with `[thread] session`, so context-audit counts it as the same line. Any other value is named as a config problem, like a misspelled dashboardUi.',
+          ),
         spawn: z
           .looseObject({
             allowed: z
@@ -880,6 +903,12 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'Read from the project file only. false switches the hook off in this repo. In the user file this key is not read: the user file supplies knob values to every repo whose own file has a usage-check block, and never switches the hook on or off.',
+          ),
+        fyiToModel: z
+          .boolean()
+          .optional()
+          .describe(
+            'FYI NOTICES TO JUSTIN ONLY (home-base-jj6lf.6, built 2026-12-10). DEFAULT TRUE: every notice goes into the model’s context and is mirrored to you, as before. False: a top-level session’s FYI notice (the one sent every 100,000 tokens) goes to you only, as a system message, and the model never sees it. The wind-down notice, the catch-up wind-down for a session already past wrapUpAt, and every subagent’s notice still go to the model. Read from the project file, then the user file.',
           ),
         reArmDropFraction: z
           .number()
@@ -1159,6 +1188,7 @@ export interface ResolvedHealthNoticesConfig {
  */
 export const DEFAULT_COMPONENT_CONFIG = {
   'file-audit': {enabled: FILE_AUDIT_ENABLED_DEFAULT},
+  'hook-output': {oneLineMirror: ONE_LINE_MIRROR_DEFAULT},
   husky: {
     fullTsCheckEveryHours: FULL_TS_CHECK_EVERY_HOURS_DEFAULT,
     tsCheckInHook: TS_CHECK_IN_HOOK_DEFAULT,
@@ -1196,6 +1226,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     reportByMod: THREAD_DEFAULT_REPORT_BY_MOD,
     requestMessage: THREAD_DEFAULT_REQUEST_MESSAGE,
     sessionBeads: THREAD_DEFAULT_SESSION_BEADS,
+    sessionLine: THREAD_DEFAULT_SESSION_LINE,
     spawn: SPAWN_DEFAULTS,
     stages: THREAD_DEFAULT_STAGES,
     tabRecord: THREAD_DEFAULT_TAB_RECORD,
@@ -1212,6 +1243,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
   },
   'usage-check': {
     enabled: USAGE_CHECK_DEFAULTS.enabled,
+    fyiToModel: USAGE_CHECK_DEFAULTS.fyiToModel,
     reArmDropFraction: USAGE_CHECK_DEFAULTS.reArmDropFraction,
     // `roles.player` has no default of its own: absent means "inherit the
     // top-level value", so printing one would document a value that does not

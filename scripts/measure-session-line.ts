@@ -25,7 +25,15 @@
  * and files its session beads in the temp repo. Nothing touches ~/Dev/threads
  * or ~/.local/state. Spends no tokens.
  *
+ * home-base-jj6lf.6 adds the `short` world (componentConfig.thread.sessionLine
+ * "short", otherwise the `session` world), and `--preview <session id>`, which
+ * prints both forms of the line for a REAL session and measures nothing. The
+ * preview reads the real sessions index and beads export and writes nothing:
+ * it composes the line from sessionLineParts, never sessionContextLine, which
+ * would mark that session's new answers as delivered.
+ *
  *   bun run measure:session-line [--runs 30] [--export <issues.jsonl>] [--json]
+ *   bun run measure:session-line --preview <session id> [--cwd <checkout>]
  */
 
 import type {ApplyRequest, SpawnOutcome} from '../src/thread/capture';
@@ -49,15 +57,27 @@ import {messageLogPath} from '../src/thread/archive';
 import {runThreadCaptureHook} from '../src/thread/capture';
 import {serializeMessageLine} from '../src/thread/message-log';
 import {appendSessionSighting} from '../src/thread/session-index';
+import {
+  composeSessionContext,
+  composeSessionLine,
+  sessionLineParts,
+  threadRulesInstalledNear,
+} from '../src/thread/session-line';
 
 const HELP = `measure-session-line — what the status report v4 context line costs the capture hook
 
 Usage: bun run measure:session-line [--runs N] [--export <path>] [--json]
+       bun run measure:session-line --preview <session id> [--cwd <checkout>]
 
   --runs N         in-process runs per world (default 30; the CLI runs use N/3, at least 5)
   --export <path>  a beads issues.jsonl to scale the scan against
                    (default: <repo>/.beads/issues.jsonl)
   --json           print the numbers as JSON
+  --preview <id>   print the full and the short line for this real session,
+                   from the real sessions index and beads export; measures
+                   nothing and writes nothing
+  --cwd <path>     the checkout the preview's session works in (default: the
+                   current directory)
   --help           print this and do nothing else
 
 Writes only under a fresh directory in $TMPDIR. Spends no tokens.`;
@@ -65,6 +85,7 @@ Writes only under a fresh directory in $TMPDIR. Spends no tokens.`;
 interface Options {
   exportPath: string;
   json: boolean;
+  preview: {cwd: string; sessionId: string} | null;
   runs: number;
 }
 
@@ -75,14 +96,51 @@ function parseArgs(argv: string[]): Options | null {
     return index === -1 ? null : (argv[index + 1] ?? null);
   };
   const runs = Number(valueOf('--runs') ?? '30');
+  const previewId = valueOf('--preview');
   return {
     exportPath: resolve(
       valueOf('--export') ??
         join(import.meta.dirname, '..', '..', '..', '.beads', 'issues.jsonl'),
     ),
     json: argv.includes('--json'),
+    preview:
+      previewId == null
+        ? null
+        : {
+            cwd: resolve(valueOf('--cwd') ?? process.cwd()),
+            sessionId: previewId,
+          },
     runs: Number.isFinite(runs) && runs > 0 ? Math.floor(runs) : 30,
   };
+}
+
+function fail(message: string): never {
+  console.error(`measure-session-line: ${message}`);
+  process.exit(1);
+}
+
+/**
+ * Both forms of the line for a real session (home-base-jj6lf.6). Read only:
+ * sessionLineParts and composeSessionContext, never sessionContextLine.
+ */
+function preview(input: {cwd: string; sessionId: string}): void {
+  const parts = sessionLineParts({
+    cwd: input.cwd,
+    env: process.env,
+    sessionId: input.sessionId,
+  });
+  if (parts == null) {
+    fail(
+      `no line for session ${input.sessionId}: no session bead is recorded and ${input.cwd} has no beads workspace`,
+    );
+  }
+  const rulesInstalled = threadRulesInstalledNear(input.cwd);
+  for (const form of ['full', 'short'] as const) {
+    const context = composeSessionContext(parts, {form, rulesInstalled});
+    const line = composeSessionLine(parts, {form, rulesInstalled});
+    console.log(`${form} (${line.length} characters in the line):`);
+    console.log(`${context}\n`);
+  }
 }
 
 interface Stats {
@@ -107,11 +165,6 @@ function stats(values: number[]): Stats | null {
   };
 }
 
-function fail(message: string): never {
-  console.error(`measure-session-line: ${message}`);
-  process.exit(1);
-}
-
 function git(cwd: string, args: string[]): void {
   const proc = spawnSync('git', args, {cwd, encoding: 'utf-8'});
   if (proc.status !== 0) fail(`git ${args.join(' ')}: ${proc.stderr}`);
@@ -129,6 +182,10 @@ function main(): void {
   const options = parseArgs(process.argv.slice(2));
   if (options == null) {
     console.log(HELP);
+    return;
+  }
+  if (options.preview != null) {
+    preview(options.preview);
     return;
   }
   const runsPerWorld = options.runs;
@@ -206,6 +263,26 @@ function main(): void {
     session,
   );
   if (indexed.kind !== 'appended') fail(`index: ${indexed.error}`);
+  // home-base-jj6lf.6: the `session` world with the short line.
+  const short = world('short', {
+    enabled: true,
+    sessionBeads: true,
+    sessionLine: 'short',
+  });
+  const shortIndexed = appendSessionSighting(
+    {
+      at: new Date().toISOString(),
+      beadId: 'm-sess',
+      beadsDir: bigBeads,
+      branch: 'main',
+      checkoutPath: join(root, 'big'),
+      event: 'created',
+      repo: 'big',
+      sessionId,
+    },
+    short,
+  );
+  if (shortIndexed.kind !== 'appended') fail(`index: ${shortIndexed.error}`);
   const answers = world('answers', {enabled: true, sessionBeads: true});
   const answersIndexed = appendSessionSighting(
     {
@@ -281,17 +358,19 @@ function main(): void {
     swallowed.push(args);
   };
   // One discarded pass per world first, so no world pays the JIT warm-up.
-  for (const env of [off, first, session]) inProcess(env);
+  for (const env of [off, first, session, short]) inProcess(env);
   inProcess(answers, answersSessionId);
   const offRun = inProcess(off);
   const firstRun = inProcess(first);
   const sessionRun = inProcess(session);
+  const shortRun = inProcess(short);
   const answersRun = inProcess(answers, answersSessionId);
   const measured = {
     answers: answersRun,
     first: firstRun,
     off: offRun,
     session: sessionRun,
+    short: shortRun,
   };
   console.log = realLog;
 
@@ -343,15 +422,18 @@ function main(): void {
   console.log(`  off       ${show(measured.off.hookElapsedMs)}`);
   console.log(`  first     ${show(measured.first.hookElapsedMs)}`);
   console.log(`  session   ${show(measured.session.hookElapsedMs)}`);
+  console.log(`  short     ${show(measured.short.hookElapsedMs)}`);
   console.log(`  answers   ${show(measured.answers.hookElapsedMs)}\n`);
   console.log('contextLineMs (the line alone):');
   console.log(`  first     ${show(measured.first.contextLineMs)}`);
   console.log(`  session   ${show(measured.session.contextLineMs)}`);
+  console.log(`  short     ${show(measured.short.contextLineMs)}`);
   console.log(`  answers   ${show(measured.answers.contextLineMs)}\n`);
   console.log('CLI wall clock (process start to exit):');
   console.log(`  off       ${show(cliOff)}`);
   console.log(`  on        ${show(cliOn)}\n`);
   console.log(`sample line: ${measured.session.sample ?? '(none)'}`);
+  console.log(`sample short line: ${measured.short.sample ?? '(none)'}`);
   console.log(`sample with answers:\n${measured.answers.sample ?? '(none)'}`);
   console.log(`scratch: ${root}`);
 }

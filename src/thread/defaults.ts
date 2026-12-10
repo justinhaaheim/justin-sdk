@@ -324,6 +324,24 @@ export const THREAD_DASHBOARD_UIS: readonly ThreadDashboardUi[] = [
   'web',
 ];
 
+/**
+ * How the per-prompt `[thread]` line is spelled (home-base-jj6lf.6, epic
+ * home-base-jj6lf D2, D4). `full` is the line as it was before the knob, byte
+ * for byte. `short` drops the session bead id, the title and the rules path,
+ * and keeps the request counts, both commands and every extra part (Justin's
+ * new answers, the handoff pickup warning, an unreadable-count note). Default
+ * `full` until Justin turns it on (D2: turning it on changes what every
+ * session is sent).
+ */
+export type ThreadSessionLineForm = 'full' | 'short';
+
+export const THREAD_DEFAULT_SESSION_LINE: ThreadSessionLineForm = 'full';
+
+export const THREAD_SESSION_LINE_FORMS = [
+  'full',
+  'short',
+] as const satisfies readonly ThreadSessionLineForm[];
+
 // ---------------------------------------------------------------------------
 // componentConfig.thread.handoff (epic home-base-mbnjv C1)
 // ---------------------------------------------------------------------------

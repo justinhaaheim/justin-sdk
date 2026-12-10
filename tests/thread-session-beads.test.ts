@@ -1118,6 +1118,25 @@ describe('capture with sessionBeads ON', () => {
     expect(json.systemMessage).toBe(second.contextLine ?? '');
   });
 
+  // home-base-jj6lf.6: the hook passes componentConfig.thread.sessionLine,
+  // already resolved, to the line; `full` is the line above, byte for byte.
+  test('sessionLine short: the hook sends the short line; full sends the line as before', async () => {
+    needBr();
+    for (const form of ['short', 'full'] as const) {
+      const cw = captureWorld({...ON, sessionLine: form});
+      captureStdout();
+      runHook(cw, prompt(cw, 'Please speed up the export'));
+      await runChild(cw);
+      const second = runHook(cw, prompt(cw, 'and now the import'));
+      const [bead] = sessionBeads(cw.repo);
+      expect(second.contextLine).toBe(
+        form === 'short'
+          ? `[thread] session requests: none yet · ${REQUEST_HINT} · ${YIELD_HINT}`
+          : `[thread] session ${bead?.id ?? '?'} "Please speed up the export" · requests: none yet · ${REQUEST_HINT} · ${YIELD_HINT}`,
+      );
+    }
+  });
+
   // P3 (home-base-vzwbj.4.9): finish() throwing after the emit must not make
   // the catch path print the line a second time.
   test('P3: the context line is printed once even when finish() throws after printing it', () => {

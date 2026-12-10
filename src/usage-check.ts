@@ -112,7 +112,7 @@ import {join, resolve} from 'path';
 // imports nothing: all three keep this hook's import graph free of zod
 // (tests/health-notices-cli.test.ts asserts it).
 import {PROJECT_CONFIG_FILENAME, xdgConfigHome} from './health-notices';
-import {emitHookOutput} from './hook-output';
+import {emitHookOutput, ONE_LINE_MIRROR_SEPARATOR} from './hook-output';
 import {SDK_HANDOFF_CALL} from './sdk-invocation';
 import {HANDOFF_DEFAULTS, THREAD_CONFIG_KEY} from './thread/defaults';
 import {readTextMemoized} from './thread/file-memo';
@@ -272,6 +272,17 @@ export interface UsageCheckRoleConfig {
  */
 export interface UsageCheckConfig extends UsageCheckRoleConfig {
   enabled?: boolean;
+  /**
+   * Whether a top-level session's FYI notices reach the model
+   * (home-base-jj6lf.6; epic home-base-jj6lf D2, D5). True, the default, is
+   * today's output byte for byte: the notice is Claude's context and its
+   * mirror is Justin's. False sends an FYI to `systemMessage` only, so Justin
+   * still sees it and the model does not. A notice that carries the wind-down
+   * directive, the catch-up one included, reaches the model either way, and so
+   * does every subagent's notice (D5): see fyiGoesToModel. Not a role knob for
+   * that reason. A boolean in the project file wins, then one in the user file.
+   */
+  fyiToModel?: boolean;
   roles?: {player?: UsageCheckRoleConfig | null} | null;
 }
 
@@ -358,11 +369,14 @@ export function buildSetpointLadder(
  */
 export const USAGE_CHECK_DEFAULTS: {
   enabled: boolean;
+  fyiToModel: boolean;
   reArmDropFraction: number;
   setpoints: number[];
   wrapUpAt: number | null;
 } = {
   enabled: true,
+  // home-base-jj6lf.6 D2: today's behaviour until Justin turns it off.
+  fyiToModel: true,
   reArmDropFraction: 0.25,
   setpoints: buildSetpointLadder(
     SETPOINT_INTERVAL_TOKENS,
@@ -550,6 +564,14 @@ export function layerUsageCheckConfig(
   if (user == null) return project;
   const layered: UsageCheckConfig = layerKnobs(project, user);
   if (project.enabled !== undefined) layered.enabled = project.enabled;
+  // home-base-jj6lf.6: only a boolean states; the project's wins.
+  const fyiToModel =
+    typeof project.fyiToModel === 'boolean'
+      ? project.fyiToModel
+      : typeof user.fyiToModel === 'boolean'
+        ? user.fyiToModel
+        : undefined;
+  if (fyiToModel !== undefined) layered.fyiToModel = fyiToModel;
   const projectPlayer = playerBlockOf(project);
   const userPlayer = playerBlockOf(user);
   if (projectPlayer != null || userPlayer != null) {
@@ -1191,15 +1213,25 @@ interface ScanState {
  * could follow an FYI notice in the same string.
  *
  * No new I/O (E6): `content` is the text the scan already holds.
+ *
+ * THE ONE-LINE MIRROR (home-base-jj6lf.4; epic home-base-jj6lf, "Coupling
+ * found 2026-12-09"): with `componentConfig["hook-output"].oneLineMirror` on,
+ * the `hook_system_message` copy holds `(notice-at=350000) · This is the
+ * wind-down notice …`, its lines joined by ONE_LINE_MIRROR_SEPARATOR. So the
+ * next line starts after whichever comes first, a line break or that
+ * separator. The token is the last thing on its line (formatNotice), so in an
+ * unjoined notice the separator cannot come before the line break.
  */
 function noticeCarriesWrapUp(content: string, tokenEnd: number): boolean {
   const lineBreak = content.indexOf('\n', tokenEnd);
-  return (
-    lineBreak !== -1 &&
-    WRAP_UP_OPENINGS.some((opening) =>
-      content.startsWith(opening, lineBreak + 1),
-    )
-  );
+  const joined = content.indexOf(ONE_LINE_MIRROR_SEPARATOR, tokenEnd);
+  const starts = [
+    lineBreak === -1 ? null : lineBreak + 1,
+    joined === -1 ? null : joined + ONE_LINE_MIRROR_SEPARATOR.length,
+  ].filter((start): start is number => start != null);
+  if (starts.length === 0) return false;
+  const next = Math.min(...starts);
+  return WRAP_UP_OPENINGS.some((opening) => content.startsWith(opening, next));
 }
 
 /**
@@ -1668,6 +1700,30 @@ export function wrapUpDirectiveFor(args: {
     : WRAP_UP_DIRECTIVE;
 }
 
+/**
+ * Whether this notice goes into the model's context (home-base-jj6lf.6; epic
+ * home-base-jj6lf D5). Only a top-level session's FYI notice, in a repo whose
+ * layered config says `fyiToModel: false`, is kept from the model. A notice
+ * that carries the wind-down directive (`decision.wrapUp`: the ordinary
+ * wind-down and the catch-up 'wrap-up' fire alike) always goes to the model,
+ * and so does every subagent's notice. Anything but a boolean `false` is
+ * today's behaviour.
+ *
+ * The state read survives either way: a notice kept from the model is still
+ * `systemMessage`, which Claude Code records as a `hook_system_message`
+ * attachment, and scanWindow reads the `notice-at=` token from that as well
+ * (measured 2026-12-10: a PostToolBatch output with only a systemMessage is
+ * recorded as that attachment).
+ */
+export function fyiGoesToModel(args: {
+  config: UsageCheckConfig;
+  scope: MeasurementScope;
+  wrapUp: boolean;
+}): boolean {
+  if (args.wrapUp || args.scope !== 'session') return true;
+  return args.config.fyiToModel !== false;
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -1801,9 +1857,18 @@ export function runUsageCheck(args?: {
   // Justin. The model is the one that has to act on this; Justin is the one who
   // needs to know why it suddenly started wrapping up. The mirror is the shared
   // helper's job (home-base-39co9.4 M3).
-  emitHookOutput({
-    event: input.hook_event_name ?? DEFAULT_HOOK_EVENT,
-    forClaude: notice,
-  });
+  const event = input.hook_event_name ?? DEFAULT_HOOK_EVENT;
+  if (
+    fyiGoesToModel({
+      config: layers.config,
+      scope: target.kind,
+      wrapUp: decision.wrapUp,
+    })
+  ) {
+    emitHookOutput({event, forClaude: notice});
+  } else {
+    // home-base-jj6lf.6: Justin's half only, so the model never sees it.
+    emitHookOutput({event, forClaude: '', forJustin: notice});
+  }
   return 0;
 }

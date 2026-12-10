@@ -38,6 +38,7 @@ import type {BdContext, BdFailure, BdIssue} from './bd';
 import type {ChainNamer} from './chain-names';
 import type {CmuxRunner} from './cmux';
 import type {CommitOutcome} from './commit';
+import type {ThreadSessionLineForm} from './defaults';
 import type {
   AutoPickupInput,
   CapturePickupOutcome,
@@ -391,11 +392,14 @@ export interface CaptureHookResult {
 function computeContextLine(
   decision: Extract<CaptureDecision, {kind: 'capture'}>,
   env: EnvLike,
+  /** `componentConfig.thread.sessionLine`, already resolved (home-base-jj6lf.6). */
+  form: ThreadSessionLineForm,
 ): string | null {
   try {
     return sessionContextLine({
       cwd: decision.cwd,
       env,
+      form,
       sessionId: decision.sessionId,
     });
   } catch (error) {
@@ -638,7 +642,7 @@ export function runThreadCaptureHook(
     // home-base-dj5m9.1.2).
     if (decision.event === 'UserPromptSubmit' && config.sessionBeads) {
       const lineStarted = performance.now();
-      contextLine = computeContextLine(decision, env);
+      contextLine = computeContextLine(decision, env, config.sessionLine);
       contextLineMs = Math.round((performance.now() - lineStarted) * 10) / 10;
       // home-base-ej8ag.5 I6: the first prompt after a compaction renames
       // the session (measured: a SessionStart hook's sessionTitle is not

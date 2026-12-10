@@ -11,6 +11,13 @@
  * a round trip through a real `br`. This script exercises exactly those seams,
  * against real `claude --bg` sessions on haiku, in a disposable git+beads repo.
  *
+ * THE FIXTURE FOLDERS ARE FIXED (home-base-0aepv): `claude --bg` refuses a
+ * folder Claude Code has not trusted, so every run rebuilds its repo inside
+ * `${XDG_CACHE_HOME:-~/.cache}/justin-sdk/e2e-justin-loop/<scenario>/repo`,
+ * which Justin trusts once by hand. scripts/e2e-justin-loop-fixture.ts holds
+ * the lock, the emptying and the trust check, and refuses before anything is
+ * dispatched.
+ *
  * IT IS NOT PART OF `bun test`: it spends real quota, needs a logged-in
  * `claude`, and takes minutes. Run it by hand before every justin-loop release:
  *
@@ -41,20 +48,19 @@
  * than degrading into "0 beads", "no rows" or "nothing left over".
  */
 import type {LedgerRow} from '../src/justin-loop/runner';
+import type {Scenario, ScenarioDirs} from './e2e-justin-loop-fixture';
 
 import {spawnSync} from 'node:child_process';
 import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
-import {homedir, tmpdir} from 'node:os';
+import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {fixtureRootFor, withFixtures} from './e2e-justin-loop-fixture';
 import {gateSpend} from './spend-gate';
 
 import {parseHandoff} from '../src/justin-loop/handoff';
@@ -73,8 +79,6 @@ const YELLOW = '[33m';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-type Scenario = 'a' | 'b';
 
 /** One assertion. `ok: false` is the only thing that fails the run. */
 interface Check {
@@ -145,7 +149,6 @@ interface Options {
    * meets — see writeFixturePermissions.
    */
   fixturePermissions: boolean;
-  keep: boolean;
   model: string;
   permissionMode: string;
   recordDir: string;
@@ -198,10 +201,31 @@ const USAGE = `bun run e2e:justin-loop [options]
                        guards against is not reproducible here, so a run with
                        this on measures the absence of a FALSE positive: no
                        handoff-settled outcome in the ledger.
-  --keep               Keep the fixture directory even when everything passes
   --spend-real-tokens  REQUIRED to run (not for --replay): this starts real
                        Claude Code sessions and spends tokens on your account.
-  --help`;
+  --help
+
+FIXTURE FOLDERS (home-base-0aepv)
+
+  Each scenario runs in a fixed folder, because \`claude --bg\` refuses a
+  folder Claude Code has not trusted:
+
+    \${XDG_CACHE_HOME:-~/.cache}/justin-sdk/e2e-justin-loop/a/repo
+    \${XDG_CACHE_HOME:-~/.cache}/justin-sdk/e2e-justin-loop/b/repo
+
+  Trust each repo folder once by hand: cd into it, run claude, choose
+  "Yes, I trust this folder", type /exit. Set XDG_CACHE_HOME to move the
+  folders; the new ones need trusting too.
+
+  Before a run, each scenario folder is emptied, keeping its marker file
+  .justin-loop-e2e-fixture and repo/ itself (trust is keyed by its path). A
+  folder without the marker that holds anything is refused, never emptied.
+  After a run the fixture is left in place until the next run empties it.
+  One run at a time: <root>/.run.lock holds the running pid.
+
+  Exit 3: refused before anything was dispatched (another run holds the lock,
+  a folder without the marker, or a repo folder that is not trusted).
+  --replay and --help never touch these folders.`;
 
 function fatal(message: string): never {
   console.error(`${RED}error${RESET} ${message}`);
@@ -213,7 +237,6 @@ function parseArgs(argv: string[]): Options {
   const opts: Options = {
     boundMin: 12,
     fixturePermissions: true,
-    keep: false,
     model: 'haiku',
     permissionMode: 'auto',
     recordDir: join(REPO_ROOT, 'tmp', 'e2e-justin-loop', stamp),
@@ -253,7 +276,11 @@ function parseArgs(argv: string[]): Options {
     } else if (arg === '--no-fixture-permissions') {
       opts.fixturePermissions = false;
     } else if (arg === '--keep') {
-      opts.keep = true;
+      // Retired with the fixed fixture folders (home-base-0aepv D5): the
+      // fixture is now always left in place until the next run empties it.
+      fatal(
+        '--keep was removed: the fixture is always left in place now, until the next run empties it',
+      );
     } else {
       // An unknown flag is a typo, and a typo that is silently ignored is a run
       // that did not do what it was asked while reporting success.
@@ -320,9 +347,12 @@ function resolveBr(): string {
 interface Fixture {
   /** Prepended to PATH: `justin-sdk`, `br` and `claude` under test. */
   binDir: string;
-  /** The git + beads repo the loop runs in. */
+  /** The git + beads repo the loop runs in: the trusted `<root>/repo`. */
   repo: string;
-  /** Everything this run created. Removed wholesale on success. */
+  /**
+   * `<fixture root>/<scenario>`: everything this run created. Left in place,
+   * and emptied by the next run (home-base-0aepv D2).
+   */
   root: string;
   /** Where the ledger goes — outside the repo, like the real one. */
   stateDir: string;
@@ -443,23 +473,24 @@ function envFor(fixture: Fixture): Record<string, string> {
   };
 }
 
+/**
+ * Build the fixture inside `dirs`, which withFixtures has already emptied and
+ * whose `repo` it has checked is trusted (home-base-0aepv D1–D3). Its paths are
+ * already in their real form: the handoff bead's `worktree` is compared against
+ * paths the session prints, so there is one form and it is kept.
+ */
 function buildFixture(
   scenario: Scenario,
+  dirs: ScenarioDirs,
   claudeBin: string,
   brBin: string,
   fixturePermissions: boolean,
 ): Fixture {
-  // realpath because macOS hands out /var/folders/… symlinks while a process
-  // inside reports /private/var/folders/…; the handoff bead's `worktree` is
-  // compared against paths the session prints, so pick one form and keep it.
-  const root = realpathSync(
-    mkdtempSync(join(tmpdir(), `justin-loop-e2e-${scenario}-`)),
-  );
   const fixture: Fixture = {
-    binDir: join(root, 'bin'),
-    repo: join(root, 'repo'),
-    root,
-    stateDir: join(root, 'state'),
+    binDir: join(dirs.dir, 'bin'),
+    repo: dirs.repo,
+    root: dirs.dir,
+    stateDir: join(dirs.dir, 'state'),
   };
   mkdirSync(fixture.repo, {recursive: true});
   mkdirSync(fixture.stateDir, {recursive: true});
@@ -1179,12 +1210,14 @@ function slugFor(scenario: Scenario): string {
 
 async function runScenario(
   scenario: Scenario,
+  dirs: ScenarioDirs,
   opts: Options,
   claudeBin: string,
   brBin: string,
 ): Promise<{artifacts: Artifacts; ok: boolean}> {
   const fixture = buildFixture(
     scenario,
+    dirs,
     claudeBin,
     brBin,
     opts.fixturePermissions,
@@ -1278,13 +1311,11 @@ async function runScenario(
   const ok = report(artifacts, checksFor(artifacts));
   console.log(`  ${DIM}artifacts ${recordDir}${RESET}`);
 
-  if (ok && !opts.keep) {
-    rmSync(fixture.root, {force: true, recursive: true});
-  } else {
-    console.log(
-      `  ${YELLOW}fixture kept${RESET} ${DIM}${fixture.root}${RESET}`,
-    );
-  }
+  // Never removed here: `repo` must keep its trusted path (home-base-0aepv D2,
+  // D5). The next run empties it.
+  console.log(
+    `  ${YELLOW}fixture left at${RESET} ${DIM}${fixture.root} (emptied at the start of the next run)${RESET}`,
+  );
   return {artifacts, ok};
 }
 
@@ -1314,15 +1345,28 @@ async function main(): Promise<number> {
 
   const claudeBin = resolveClaude();
   const brBin = resolveBr();
+  const fixtureRoot = fixtureRootFor(process.env);
   console.log(
-    `${BOLD}justin-loop e2e${RESET}\n${DIM}  claude ${claudeBin}\n  br     ${brBin}\n  cli    ${CLI}\n  record ${opts.recordDir}${RESET}`,
+    `${BOLD}justin-loop e2e${RESET}\n${DIM}  claude   ${claudeBin}\n  br       ${brBin}\n  cli      ${CLI}\n  record   ${opts.recordDir}\n  fixtures ${fixtureRoot}${RESET}`,
   );
 
-  let allOk = true;
-  for (const scenario of opts.scenarios) {
-    const result = await runScenario(scenario, opts, claudeBin, brBin);
-    allOk = allOk && result.ok;
+  // The lock, the emptying and the trust check all happen inside withFixtures,
+  // before its callback, which is the only place a scenario is dispatched
+  // (home-base-0aepv D2–D4). A refusal spends nothing.
+  const outcome = await withFixtures(
+    {
+      env: process.env,
+      log: (line) => console.log(`${DIM}  ${line}${RESET}`),
+      root: fixtureRoot,
+      scenarios: opts.scenarios,
+    },
+    (scenario, dirs) => runScenario(scenario, dirs, opts, claudeBin, brBin),
+  );
+  if (!outcome.ok) {
+    console.error(`${RED}refused${RESET} ${outcome.message}`);
+    return 3;
   }
+  const allOk = outcome.results.every((result) => result.ok);
   console.log(
     allOk
       ? `\n${GREEN}${BOLD}ALL SCENARIOS PASSED${RESET}\n`

@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.88.1",
+  "version": "0.88.2",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -21,6 +21,7 @@
     "test:budget-brake:controls": "bun scripts/budget-brake-controls.ts",
     "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
     "test:mod-report:controls": "bun scripts/mod-report-controls.ts",
+    "test:e2e-fixture:controls": "bun scripts/e2e-justin-loop-fixture-controls.ts",
     "time:chain-cost": "bun scripts/time-chain-cost.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",
     "e2e:thread-answer-web": "bun scripts/e2e-thread-answer-web.ts",

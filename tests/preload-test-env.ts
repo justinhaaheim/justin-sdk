@@ -40,6 +40,14 @@ process.env.VITALS_STATE_DIR = mkdtempSync(
 );
 
 /**
+ * The one-line hook mirror (src/hook-output.ts, home-base-jj6lf.4) is a knob
+ * Justin may turn on in his real user or repo config. Forced off for the whole
+ * run, children included, so every test's expected systemMessage is today's;
+ * the tests of the mirror itself pass `oneLine` or set the variable again.
+ */
+process.env.JUSTIN_SDK_ONE_LINE_MIRROR = 'off';
+
+/**
  * Git without the /usr/bin/git xcrun shim (tests/pinned-git.ts,
  * home-base-ejsq2.2): the same binary the shim runs, about 4 ms sooner per
  * call. Where it cannot be pinned (no xcrun, as on Linux) it changes nothing

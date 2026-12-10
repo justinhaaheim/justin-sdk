@@ -67,6 +67,7 @@ import {
   hookOutputJson,
   type MergedHookOutput,
   mergeHandlerOutputs,
+  oneLineMirrorEnabled,
 } from './hook-output';
 import {
   DISPATCHED_EVENTS,
@@ -400,9 +401,14 @@ export async function runHookDispatch(args: {
       runHandler({command, cwd, env, handler, stdin: args.stdin, timeoutMs}),
     ),
   );
+  // home-base-jj6lf.4: the one-line mirror of the merged message follows this
+  // repo's knob, read only when joining would change something.
+  const projectRoot = plan.projectRoot;
   return args.event === 'PreCompact'
     ? mergePreCompactOutputs(runs)
-    : mergeHandlerOutputs(args.event, runs);
+    : mergeHandlerOutputs(args.event, runs, {
+        oneLine: () => oneLineMirrorEnabled({env, projectRoot}),
+      });
 }
 
 /** `--dry-run`: what this event would run here, as JSON, spawning nothing. */
