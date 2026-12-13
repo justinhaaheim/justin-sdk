@@ -648,8 +648,13 @@ type LastSeenRead =
   | {kind: 'missing'}
   | {kind: 'ok'; seenAtMs: number; windows: Record<WindowName, string | null>};
 
-/** Session ids become file names, so only UUID-like ids are recorded. */
-const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * Session ids become file names, so only UUID-like ids are recorded. Exported
+ * for home-base's `triage live` (home-base-5igc3.76.1), which reads a
+ * session's last-seen file as its window's heartbeat and must know which ids
+ * the store can never record.
+ */
+export const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function sessionFile(paths: StorePaths, sessionId: string): string {
   return join(paths.sessions, `${sessionId}.json`);

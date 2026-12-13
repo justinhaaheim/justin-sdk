@@ -570,3 +570,24 @@ describe('formatWait', () => {
     ]);
   });
 });
+
+// home-base-di8c7.4: an app imports this module (the package export
+// `./signing-guard`) and type-checks the SDK source with ITS tsconfig. One
+// that loads no Bun global types (audio-journal-1: bun-types/test only)
+// failed with TS2868 Cannot find name 'Bun' at the old Bun.sleepSync. The
+// module imports only node builtins, so a source with no `Bun.` reference is
+// the whole condition. Negative control: the source before the fix held
+// `Bun.sleepSync(seconds * 1000)`, which this test rejects.
+describe('importable without Bun types', () => {
+  test('the module source uses no Bun global', () => {
+    const source = readFileSync(
+      resolve(import.meta.dir, '..', 'src', 'signing-guard.ts'),
+      'utf8',
+    );
+    const code = source
+      .split('\n')
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .join('\n');
+    expect(code).not.toMatch(/\bBun\s*\./);
+  });
+});

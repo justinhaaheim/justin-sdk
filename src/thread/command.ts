@@ -54,9 +54,9 @@ const COMPACT_SUMMARY =
   'The step AFTER a compaction (home-base-13h2s.7). `--done`: answers the pending question "compacted", appends "continued by compaction #N (<trigger>)" to the session bead’s notes, and prints the fresh block and the saved note; when the compact-handoff mod said its compaction did not start, it files a P0 question asking Justin to type /compact instead. Bare `thread compact` refuses: since home-base-13h2s.7.9 a compaction is a way `thread handoff` hands off. Exit 0 done · 1 a step failed (the output names it) · 2 refused, nothing written.';
 
 const COMPACT_NARRATIVE = `
-THE KNOB. componentConfig.thread.handoff.compact, default false. It applies to MAYOR sessions only: the session bead must carry session-role:mayor. Off, out of scope, a subagent, a role that cannot be read, or no session bead: exit 2 and nothing is written; the message names the knob.
+THE KNOB. componentConfig.thread.handoff.compact, default false. It applies to every top-level session whose bead can be read, mayor or not (home-base-5igc3.68.1, 2026-12-13; until then mayor sessions only). Off, a subagent, a session bead that cannot be read, or no session bead: exit 2 and nothing is written; the message names the knob.
 
-BEFORE. Run \`thread handoff\` as always. With the knob on in a mayor session it notes the bead, prints and saves the block, and writes the compaction request <threads state dir>/compactions/<session id>.json. The compact-handoff mod (home-base mods/compact-handoff) compacts the tab when the turn ends and then asks the session to run \`thread compact --done\`.
+BEFORE. Run \`thread handoff\` as always. With the knob on it notes the bead, prints and saves the block, and writes the compaction request <threads state dir>/compactions/<session id>.json. The compact-handoff mod (home-base mods/compact-handoff) compacts the tab when the turn ends and then asks the session to run \`thread compact --done\`.
 
 DURING. With the knob on, install writes a PreCompact hook, \`thread compact-guidance --hook\`, which gives Claude Code the guidance (templates/compaction/guidance.md) and the saved note as the summary instructions, under 9,000 characters. Its log: <threads state dir>/compactions/<session id>.jsonl.
 
@@ -66,7 +66,7 @@ ITERATION (home-base-ej8ag.5). With the knob on, every compaction of any session
 `;
 
 const HANDOFF_NARRATIVE = `
-BY COMPACTION (home-base-13h2s.7.9). With componentConfig.thread.handoff.compact on, in a session whose bead carries session-role:mayor, and without --to: no tab opens and no gate runs. It notes "handed off by compaction — <note>" on the bead (no handed-off label: this session continues), prints and saves the block, writes the compaction request the compact-handoff mod acts on when the turn ends, and exits 0 with a summary headed "Handed off by compaction". When the mod has not recorded that it loaded in this session, it files a P0 question asking Justin to type /compact, and the summary says so. --model and --effort are refused (exit 2); --dry-run writes nothing.
+BY COMPACTION (home-base-13h2s.7.9). With componentConfig.thread.handoff.compact on, in every session whose bead can be read, mayor or not (home-base-5igc3.68.1), and without --to: no tab opens, whatever componentConfig.thread.handoff.successor says. A session without session-role:mayor first passes the gate's chain-level checks (home-base-5igc3.68.5): the kill switch, usage, the pacing hold, handoffs in a row since Justin last typed plus this session's compactions since he last typed in it, and the spend quota; a refusal exits 3 and a deferral 4, as below, with no compaction request written. The tab-only checks (the guard, a cmux pane, live sessions) never apply, and a mayor's handoff by compaction runs no gate. It notes "handed off by compaction — <note>" on the bead (no handed-off label: this session continues), prints and saves the block, writes the compaction request the compact-handoff mod acts on when the turn ends, and exits 0 with a summary headed "Handed off by compaction". When the compact-handoff mod has not recorded that it loaded in this session, a mayor session files a P0 question asking Justin to type /compact, and the summary says so; any other session hands off in a new tab instead, as below, and its --dry-run says why. --model and --effort are refused (exit 2); --dry-run writes nothing.
 
 THE KNOB. componentConfig.thread.handoff.successor, default false (epic home-base-mbnjv D10). OFF: thread handoff labels, notes and prints the block, exactly as before, and starts nothing; --dry-run, --model and --effort are refused (exit 2). ON, it also starts the successor, in this order:
 
@@ -1536,7 +1536,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'compact-guidance',
-        'PreCompact hook (home-base-13h2s.7): print the compaction summary guidance as plain text in a mayor session where componentConfig.thread.handoff.compact is on; nothing elsewhere. Always exits 0.',
+        'PreCompact hook (home-base-13h2s.7): print the compaction summary guidance as plain text in a session where componentConfig.thread.handoff.compact is on and its bead can be read; nothing elsewhere. Always exits 0.',
         (yy) =>
           yy.option('hook', {
             default: false,
@@ -1563,7 +1563,7 @@ export const threadCommand: CommandModule = {
       )
       .command(
         'compact-context',
-        'SessionStart hook, matcher compact (home-base-13h2s.7.2): after a compaction, print what session-start adds for a mayor session where componentConfig.thread.handoff.compact is on, or the trial text in a compaction trial copy (JUSTIN_SDK_COMPACT_TRIAL set); nothing elsewhere. For a settings file that does not run session-start. Writes nothing. Always exits 0.',
+        'SessionStart hook, matcher compact (home-base-13h2s.7.2): after a compaction, print what session-start adds for a session where componentConfig.thread.handoff.compact is on and its bead can be read, or the trial text in a compaction trial copy (JUSTIN_SDK_COMPACT_TRIAL set); nothing elsewhere. For a settings file that does not run session-start. Writes nothing. Always exits 0.',
         (yy) =>
           yy.option('hook', {
             default: false,

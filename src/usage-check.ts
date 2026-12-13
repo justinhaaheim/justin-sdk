@@ -1692,8 +1692,8 @@ export function wrapUpDirectiveFor(args: {
   handoffSuccessor: boolean;
   scope: MeasurementScope;
 }): string {
-  // home-base-13h2s.7 D3c: a mayor with componentConfig.thread.handoff.compact
-  // on gets this same directive. `thread handoff` itself hands it off by
+  // home-base-13h2s.7 D3c: a session with componentConfig.thread.handoff.compact
+  // on (any session since home-base-5igc3.68.1) gets this same directive. `thread handoff` itself hands it off by
   // compaction, so the session never learns how the handoff happens.
   return args.scope === 'session' && args.handoffSuccessor
     ? HANDOFF_WRAP_UP_DIRECTIVE

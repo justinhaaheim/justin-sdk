@@ -39,6 +39,13 @@ import {runInstall} from '../src/install';
 import {buildComponentListing, renderComponentListing} from '../src/list';
 import {removeComponent, runRemove} from '../src/remove';
 import {SDK_HANDOFF_CALL} from '../src/sdk-invocation';
+import {
+  HANDOFF_COMPACTION_TITLE,
+  HANDOFF_DEFERRED_TITLE,
+  HANDOFF_NO_TAB_TITLE,
+  HANDOFF_REFUSED_TITLE,
+  HANDOFF_SUMMARY_TITLE,
+} from '../src/thread/handoff-summary';
 import {REPORT_BY_MOD_LINE} from '../src/thread/session-report';
 import {
   FULL_REPORT_COMMAND_FILE,
@@ -669,5 +676,43 @@ describe('remove deletes by identity (AC 1)', () => {
     expect(existsSync(edited)).toBe(true);
     expect(readFileSync(edited, 'utf-8')).toContain('mine');
     expect(existsSync(installed(root, 'requests.md'))).toBe(false);
+  });
+});
+
+/**
+ * home-base-5igc3.68.1 (epic home-base-5igc3.68 D5): every session where the
+ * compaction switch is on learns the compaction outcome from the handoff rule,
+ * so both rules name every heading the handoff summary can carry, and the
+ * handoff rule says what a session does after "Handed off by compaction".
+ */
+describe('the handoff headings in the rules (home-base-5igc3.68.1)', () => {
+  const headings = [
+    HANDOFF_SUMMARY_TITLE,
+    HANDOFF_NO_TAB_TITLE,
+    HANDOFF_COMPACTION_TITLE,
+    HANDOFF_REFUSED_TITLE,
+    HANDOFF_DEFERRED_TITLE,
+  ];
+
+  test('handoff.md and the status-report handoff exception name every heading', () => {
+    const exception =
+      template('status-report-format.md')
+        .split('\n')
+        .find((line) =>
+          line.startsWith('**One exception: a turn that ends in a handoff.**'),
+        ) ?? '';
+    for (const heading of headings) {
+      expect(template('handoff.md')).toContain(`**${heading}**`);
+      expect(exception).toContain(`**${heading}**`);
+    }
+  });
+
+  test('handoff.md says what a session does after Handed off by compaction', () => {
+    const text = template('handoff.md');
+    const section = text.split('## Handed off by compaction')[1] ?? '';
+    expect(section).toContain('No new session starts');
+    expect(section).toContain('Send no block file. Start no new work.');
+    expect(section).toContain('thread compact --done` with the sandbox off');
+    expect(section).toContain('/compact');
   });
 });

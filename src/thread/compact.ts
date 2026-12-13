@@ -1,18 +1,21 @@
 /**
- * Compaction for mayor sessions (home-base-13h2s.7, dispatch home-base-13h2s.7.1).
+ * Compaction as a handoff (home-base-13h2s.7, dispatch home-base-13h2s.7.1;
+ * every session since home-base-5igc3.68.1).
  *
- * A mayor session may continue IN PLACE by compaction instead of handing off
- * to a new tab. Behind `componentConfig.thread.handoff.compact`, default false
- * (D1). With it off, nothing here writes or prints anything, and every caller
- * keeps its old output byte for byte.
+ * A session may continue IN PLACE by compaction instead of handing off to a
+ * new tab. Behind `componentConfig.thread.handoff.compact`, default false
+ * (D1). With it on, every top-level session whose bead can be read is in
+ * scope; until 2026-12-13 only mayor sessions were (home-base-5igc3.68 D1).
+ * With it off, nothing here writes or prints anything, and every caller keeps
+ * its old output byte for byte.
  *
- *   BEFORE (D3)  `thread compact [--note "<line>"]`: files a P0 `--do` question
- *                asking Justin to type /compact in this tab, appends a dated
- *                "compaction prepared — <note>" to the session bead's notes,
- *                saves {note, askId, preparedAt} to
- *                <threads state dir>/compactions/<session id>.json, and prints
- *                the summary guidance and the handoff block, so both sit in the
- *                transcript the summary is written from.
+ *   BEFORE (D3)  `thread handoff` (no --to), in handoff-compaction.ts since
+ *                home-base-13h2s.7.9: notes the session bead, prints and saves
+ *                the handoff block, and writes the compaction request
+ *                <threads state dir>/compactions/<session id>.json, which the
+ *                compact-handoff mod acts on when the turn ends. Bare
+ *                `thread compact` refuses and points there
+ *                (FOLDED_INTO_HANDOFF).
  *   DURING (D4)  `thread compact-guidance --hook`, a PreCompact handler: prints
  *                the guidance plus the saved note as PLAIN stdout (Claude Code
  *                uses a PreCompact hook's stdout as the summary instructions;
@@ -60,7 +63,6 @@ import {
 } from './compaction-count';
 import {findTranscript} from './facts';
 import {threadsStateDir} from './paths';
-import {MAYOR_ROLE_LABEL} from './session-bead';
 import {handoffNumberText, stampedHandoffNumber} from './session-name';
 import {selectSession, sessionIdFrom} from './session-select';
 
@@ -102,12 +104,14 @@ export type RoleRead =
   | {kind: 'unreadable'; reason: string};
 
 /**
- * Who the compaction code acts for: `off`, a `mayor` session with the knob on,
- * or a `trial` (D2). Every kind carries its reason in words.
+ * Who the compaction code acts for: `off`, `on` (a top-level session with the
+ * knob on and a readable session bead, whatever its labels), or a `trial`
+ * (D2). Every kind carries its reason in words. Until home-base-5igc3.68.1
+ * (2026-12-13) `on` was `mayor` and needed session-role:mayor.
  */
 export type CompactScope =
-  | {kind: 'mayor'; reason: string}
   | {kind: 'off'; reason: string}
+  | {kind: 'on'; reason: string}
   | {kind: 'trial'; reason: string; trial: string; trialOf: null | string};
 
 function envText(env: EnvLike, name: string): null | string {
@@ -123,12 +127,15 @@ function errorText(error: unknown): string {
  * The one scope decision, shared by every caller (and by dispatch 2).
  *
  * Order: a subagent payload is off; the trial variables put a session in
- * scope whatever the knob says; the knob off is off; then the role. A role
- * that cannot be read is OFF, never mayor, and says so (critical rule 7: "could
- * not read" is not "is a mayor").
+ * scope whatever the knob says; the knob off is off; then the session bead. A
+ * bead that cannot be read is OFF, never on, and says so (critical rule 7:
+ * "could not read" is not "is in scope"). A readable bead puts the session in
+ * scope whatever its labels: since home-base-5igc3.68.1 (epic
+ * home-base-5igc3.68 D1) the mayor label is no longer required.
  *
- * The knob and the role are thunks, read in that order and only when needed:
- * with the knob off no session bead is read at all.
+ * The knob and the role (the bead's labels, read only to learn that the bead
+ * is readable) are thunks, read in that order and only when needed: with the
+ * knob off no session bead is read at all.
  */
 export function compactScope(input: {
   /** The hook payload's agent_id; null or absent for a top-level session. */
@@ -174,18 +181,12 @@ export function compactScope(input: {
   if (role.kind === 'unreadable') {
     return {
       kind: 'off',
-      reason: `${COMPACT_KNOB_PATH} is on, but whether this is a mayor session is unknown: ${role.reason}`,
-    };
-  }
-  if (!role.labels.includes(MAYOR_ROLE_LABEL)) {
-    return {
-      kind: 'off',
-      reason: `${COMPACT_KNOB_PATH} is on, but this session's bead has no ${MAYOR_ROLE_LABEL} label: it applies to mayor sessions only`,
+      reason: `${COMPACT_KNOB_PATH} is on, but this session's bead could not be read, so it stays off: ${role.reason}`,
     };
   }
   return {
-    kind: 'mayor',
-    reason: `${COMPACT_KNOB_PATH} is on and the session bead carries ${MAYOR_ROLE_LABEL}`,
+    kind: 'on',
+    reason: `${COMPACT_KNOB_PATH} is on and this session's bead was read`,
   };
 }
 
@@ -594,9 +595,10 @@ export interface CompactSessionStartAddition {
 const NOTHING: CompactSessionStartAddition = {forClaude: null, forJustin: null};
 
 /**
- * session-start's part (in-scope item 7). Only for source `compact` and a
- * MAYOR scope; everything else returns nothing, so session-start's output is
- * byte for byte what it was.
+ * session-start's part (in-scope item 7). Only for source `compact` and an
+ * `on` scope (any top-level session with the knob on and a readable bead);
+ * everything else returns nothing, so session-start's output is byte for byte
+ * what it was.
  */
 export async function compactSessionStartAddition(input: {
   cwd: string;
@@ -626,13 +628,13 @@ export async function compactSessionStartAddition(input: {
   }
   const scope = compactScope({
     agentId: typeof payload.agent_id === 'string' ? payload.agent_id : null,
-    // The trial gets its own text from dispatch 2's hook; here only mayor.
+    // The trial gets its own text from dispatch 2's hook; here only `on`.
     env: {...input.env, [COMPACT_TRIAL_ENV]: undefined},
     knob: input.readKnob ?? (() => knob === true),
     role:
       input.readRole ?? (() => readSessionRole({env: input.env, sessionId})),
   });
-  if (scope.kind !== 'mayor') return NOTHING;
+  if (scope.kind !== 'on') return NOTHING;
 
   const transcriptPath =
     typeof payload.transcript_path === 'string' &&
@@ -690,7 +692,7 @@ export interface CompactContextMessage {
  * `thread compact-context --hook` (home-base-13h2s.7.2 item 2): a SessionStart
  * hook for a settings file that does not run session-start, such as the
  * trial's. On source `compact` it returns what session-start's compaction
- * branch adds for a MAYOR in scope (compactSessionStartAddition), or the trial
+ * branch adds for a session in scope (compactSessionStartAddition), or the trial
  * text in a TRIAL; the CLI hands it to emitHookOutput. Anything else, and any
  * thrown error, returns null: the hook prints nothing. The CLI exits 0 on
  * every path. It writes nothing.
@@ -766,7 +768,7 @@ export async function runCompactContextHook(input: {
       };
     }
 
-    // MAYOR: exactly session-start's addition, with the knob and role already
+    // ON: exactly session-start's addition, with the knob and role already
     // read above.
     const added = await compactSessionStartAddition({
       cwd,
@@ -904,7 +906,7 @@ export async function runCompactGuidanceHook(input: {
           ...(alreadyGiven ? {customInstructionsAreTheGuidance: true} : {}),
           trigger: payload.trigger,
           // A trial's line is test data and says so (home-base-13h2s.7.2;
-          // the test-data-marker rule). A mayor's line is unchanged.
+          // the test-data-marker rule). Any other session's line is unchanged.
           ...(scope.kind === 'trial'
             ? {testData: trialMarker(scope.trial), trialOf: scope.trialOf}
             : {}),
@@ -1110,7 +1112,7 @@ export interface CompactCommandResult {
 }
 
 /** Bare `thread compact` since home-base-13h2s.7.9: the agent runs thread handoff. */
-export const FOLDED_INTO_HANDOFF = `thread compact: refused, nothing was written: a compaction is now a way \`thread handoff\` hands off. Run \`${SDK_HANDOFF_CALL} --note "<one line>"\` bare, from the repository root; with ${COMPACT_KNOB_PATH} on in a mayor session it hands off by compaction in this tab. \`thread compact --done\` stays: it is the step after the compaction.\n`;
+export const FOLDED_INTO_HANDOFF = `thread compact: refused, nothing was written: a compaction is now a way \`thread handoff\` hands off. Run \`${SDK_HANDOFF_CALL} --note "<one line>"\` bare, from the repository root; with ${COMPACT_KNOB_PATH} on it hands off by compaction in this tab, in every session whose bead can be read. \`thread compact --done\` stays: it is the step after the compaction.\n`;
 
 /**
  * What a read or write the Claude Code sandbox refused says (home-base-13h2s.7.12).
@@ -1281,12 +1283,19 @@ async function compactDone(input: {
     now,
     text: `continued by compaction ${which}`,
   });
-  if (!noted.ok) {
+  // home-base-13h2s.7.13: stdout says "Recorded" only when the note was
+  // written (critical rule 7: a failed write never reads as a done one). The
+  // header stays: the compaction itself did happen; only its record failed.
+  if (noted.ok) {
+    lines.push(
+      `Recorded on ${session.beadId}: continued by compaction ${which}.`,
+    );
+  } else {
     failures.push(`the session bead's note was not written: ${noted.reason}`);
+    lines.push(
+      `⚠️ NOT recorded on ${session.beadId}: the note "continued by compaction ${which}" was not written (the error is on stderr), and this command exits 1.`,
+    );
   }
-  lines.push(
-    `Recorded on ${session.beadId}: continued by compaction ${which}.`,
-  );
 
   // home-base-ej8ag.5 I4: the capture child may have counted it already;
   // either way the line names the number. A failure is the line, never a

@@ -1,7 +1,8 @@
 /**
  * The compaction TRIAL's hook side (home-base-13h2s.7.2 items 1 and 2): the
  * trial text, `thread compact-context --hook` in trial scope (knob OFF: a
- * trial must not need it), in mayor scope (knob on) and out of scope (nothing),
+ * trial must not need it), in scope (knob on, mayor or not since
+ * home-base-5igc3.68.1) and out of scope (nothing),
  * and `thread compact-guidance --hook` giving a trial the same guidance as a
  * mayor session.
  */
@@ -179,9 +180,31 @@ describe('thread compact-context --hook', () => {
     expect(message?.forClaude).not.toContain('TEST_DATA_DELETABLE');
   });
 
-  test('out of scope: nothing (knob off; knob on and not a mayor; another source; a subagent; bad stdin)', async () => {
+  test('not a mayor, knob on (home-base-5igc3.68.1): the same context as a mayor', async () => {
     const {env, transcript} = setUp(false);
     const notMayor: RoleRead = {kind: 'read', labels: []};
+    const asMayor = await runCompactContextHook({
+      env,
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload(transcript),
+      timeZone: 'UTC',
+    });
+    const message = await runCompactContextHook({
+      env,
+      readKnob: () => true,
+      readRole: () => notMayor,
+      stdin: payload(transcript),
+      timeZone: 'UTC',
+    });
+    expect(message?.forClaude).toContain(
+      'This session continued by compaction #1 at',
+    );
+    expect(message).toEqual(asMayor);
+  });
+
+  test('out of scope: nothing (knob off; knob on and a bead that cannot be read; another source; a subagent; bad stdin)', async () => {
+    const {env, transcript} = setUp(false);
     expect(
       await runCompactContextHook({
         env,
@@ -194,7 +217,7 @@ describe('thread compact-context --hook', () => {
       await runCompactContextHook({
         env,
         readKnob: () => true,
-        readRole: () => notMayor,
+        readRole: () => ({kind: 'unreadable', reason: 'br is locked'}),
         stdin: payload(transcript),
       }),
     ).toBeNull();

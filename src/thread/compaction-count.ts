@@ -115,6 +115,64 @@ export function readCompactionStarts(path: string): StartsRead {
 }
 
 /**
+ * home-base-5igc3.68.5: the starts lines after `sinceMs` (all of them when it
+ * is null), as readCompactionStarts reads the whole file: the unattended
+ * count of a handoff by compaction counts only the compactions since Justin
+ * last typed. A line whose `at` is not a time makes the count unknown, never
+ * a smaller one (rule 7).
+ */
+export function readCompactionStartsSince(
+  path: string,
+  sinceMs: null | number,
+): StartsRead {
+  if (sinceMs == null) return readCompactionStarts(path);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {count: 0, firstAt: null, kind: 'read', lastAt: null};
+    }
+    return {kind: 'unreadable', reason: `${path}: ${String(error)}`};
+  }
+  let count = 0;
+  let firstAt: null | string = null;
+  let lastAt: null | string = null;
+  for (const [index, line] of text.split('\n').entries()) {
+    if (line.trim() === '') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line) as unknown;
+    } catch {
+      parsed = null;
+    }
+    if (
+      parsed == null ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as {at?: unknown}).at !== 'string'
+    ) {
+      return {
+        kind: 'unreadable',
+        reason: `${path} line ${index + 1} is not a compaction record`,
+      };
+    }
+    const at = (parsed as {at: string}).at;
+    const ms = Date.parse(at);
+    if (Number.isNaN(ms)) {
+      return {
+        kind: 'unreadable',
+        reason: `${path} line ${index + 1}: ${JSON.stringify(at)} is not a time`,
+      };
+    }
+    if (ms <= sinceMs) continue;
+    firstAt ??= at;
+    lastAt = at;
+    count += 1;
+  }
+  return {count, firstAt, kind: 'read', lastAt};
+}
+
+/**
  * How long after a starts line a compaction it does not back still counts as
  * possibly late, rather than a subagent's (home-base-ej8ag.5.2). Live run
  * 20261203T081026Z: the boundary was stamped at 08:11:29.446Z, session-start

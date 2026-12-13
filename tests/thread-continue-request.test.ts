@@ -10,7 +10,13 @@
  * continue-on-answers-knob.ts, and the matching test failed.
  */
 
-import type {ChainQuestion, ChainRead} from '../src/thread/continue-request';
+import type {
+  ChainQuestion,
+  IndexRead,
+  UnitQuestionInput,
+  UnitSessionInput,
+} from '../src/thread/blocking-units';
+import type {ChainRead} from '../src/thread/continue-request';
 
 import {afterEach, describe, expect, test} from 'bun:test';
 import {
@@ -25,12 +31,18 @@ import {
 import {tmpdir} from 'os';
 import {join} from 'path';
 
+import {blockingOf} from '../src/thread/blocking-units';
 import {
-  blockingOf,
+  BLOCKING_HEADING,
+  EARLIER_SESSION_NOTE,
+  OTHER_OPEN_HEADING,
+} from '../src/thread/continue-message';
+import {
   continueHeartbeatPath,
   continueRequest,
   continueRequestPath,
   continueRequestsDir,
+  unitReadOf,
 } from '../src/thread/continue-request';
 
 const SID = 'c0ffee00-1111-4222-8333-444444444444';
@@ -411,5 +423,233 @@ describe('the blocking rule, B1 to B4', () => {
     }
     expect(blockingPart).not.toContain('Fine one');
     expect(text).toContain('- Q915 (P2): Fine one');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// home-base-5igc3.75 S3: the WHOLE chain, through blockingUnits. Invented
+// sessions only; `unitReadOf` is the pure half of the real read, and its
+// result goes through the `readQuestions` seam, so nothing reads his inbox.
+// NEGATIVE CONTROLS (run 2026-12-11, in the bead's notes): with unitReadOf
+// reading the head's questions only, the G1 tests fail; with its wholeness
+// refusal removed, every W test fails on its refusal. Each W test is paired
+// with the same input made whole, which writes.
+// ---------------------------------------------------------------------------
+
+const INDEX_OK: IndexRead = {corruptLines: 0, kind: 'read', missing: false};
+
+function unitQ(
+  id: string,
+  qid: number,
+  o: Partial<UnitQuestionInput> = {},
+): UnitQuestionInput {
+  return {
+    closeReason: null,
+    description: null,
+    id,
+    labels: ['ask', `qid:${qid}`],
+    priority: 1,
+    status: 'open',
+    title: `Invented question ${id}`,
+    ...o,
+  };
+}
+
+function member(
+  sessionId: string,
+  o: {
+    bead: string;
+    exportBehind?: boolean;
+    labels: string[];
+    lastActivityAt: string;
+    pickupWords?: null | string;
+    questions: UnitQuestionInput[];
+    section: string;
+  },
+): UnitSessionInput {
+  return {
+    beadId: o.bead,
+    labels: o.labels,
+    lastActivityAt: o.lastActivityAt,
+    model: {
+      beadsProblems: [],
+      exportBehind: o.exportBehind ?? false,
+      questions: o.questions,
+      sessionBeadFound: true,
+      sessionMissing: null,
+    },
+    pickup: {kind: 'read', words: o.pickupWords ?? null},
+    section: o.section,
+    sessionId,
+    tracked: true,
+    unreadable: null,
+  };
+}
+
+const OLD_SID = 'old00000-1111-4222-8333-444444444444';
+const ANSWERED_ON_HEAD = unitQ('demo-a1', 900, {
+  closeReason: 'answer: b: the second one',
+  status: 'closed',
+  title: 'Which one?',
+});
+const LEFT_BLOCKING = unitQ('demo-q7', 907, {title: 'Left blocking one'});
+const LEFT_OPEN = unitQ('demo-q8', 908, {
+  priority: 4,
+  title: 'Left fine one',
+});
+
+/** G1: the head (SID) continues an earlier session that still holds two open questions. */
+function g1Chain(
+  o: {
+    exportBehind?: boolean;
+    headLabels?: string[];
+    pickupWords?: null | string;
+  } = {},
+): UnitSessionInput[] {
+  return [
+    member(SID, {
+      bead: 'demo-s2',
+      labels: o.headLabels ?? ['continues:demo-s1'],
+      lastActivityAt: '2030-01-01T11:00:00.000Z',
+      pickupWords: o.pickupWords ?? null,
+      questions: [ANSWERED_ON_HEAD],
+      section: 'needsYou',
+    }),
+    member(OLD_SID, {
+      bead: 'demo-s1',
+      exportBehind: o.exportBehind ?? false,
+      labels: ['continued-by:demo-s2'],
+      lastActivityAt: '2030-01-01T09:00:00.000Z',
+      questions: [LEFT_BLOCKING, LEFT_OPEN],
+      section: 'handedOff',
+    }),
+  ];
+}
+
+function readOf(
+  sessions: UnitSessionInput[],
+  index: IndexRead = INDEX_OK,
+  sessionId: string = SID,
+): ChainRead {
+  return unitReadOf({index, sessionId, sessions});
+}
+
+describe('thread continue-request reads the whole chain (home-base-5igc3.75 S3)', () => {
+  test('G1: questions left on an earlier session are in the message, each marked, under its own heading', async () => {
+    const read = readOf(g1Chain());
+    expect(read.kind).toBe('read');
+    const w = world();
+    heartbeat(w);
+    const result = await run(w, read);
+    expect(result.outcome).toBe('written');
+    const text = result.text ?? '';
+    const [, afterBlocking = ''] = text.split(BLOCKING_HEADING);
+    const [blockingPart = '', otherPart = ''] =
+      afterBlocking.split(OTHER_OPEN_HEADING);
+    expect(blockingPart).toContain(
+      `- Q907 (P1): Left blocking one ${EARLIER_SESSION_NOTE}`,
+    );
+    expect(otherPart).toContain(
+      `- Q908 (P4): Left fine one ${EARLIER_SESSION_NOTE}`,
+    );
+    expect(result.blocking.map((entry) => entry.id)).toEqual(['Q907']);
+    // Q581 default a: the heading is unchanged.
+    expect(BLOCKING_HEADING).toBe(
+      'These questions of this session still block you, and he has not answered them. Do not go past these: act only on what his answers unblock.',
+    );
+  });
+
+  test('an answered question may sit on an earlier member: it is found and sent', async () => {
+    const chain = g1Chain();
+    const [head, old] = chain;
+    if (head?.model == null || old?.model == null) throw new Error('shape');
+    const moved = [
+      {...head, model: {...head.model, questions: []}},
+      {
+        ...old,
+        model: {
+          ...old.model,
+          questions: [...old.model.questions, ANSWERED_ON_HEAD],
+        },
+      },
+    ];
+    const w = world();
+    heartbeat(w);
+    const result = await run(w, readOf(moved));
+    expect(result.outcome).toBe('written');
+    expect(result.request?.questionIds).toEqual(['Q900']);
+  });
+
+  test('W2: an earlier member whose export is behind refuses and writes nothing; the same chain whole writes', async () => {
+    const read = readOf(g1Chain({exportBehind: true}));
+    expect(read.kind).toBe('unreadable');
+    const w = world();
+    heartbeat(w);
+    const result = await run(w, read);
+    expect(result.outcome).toBe('refused');
+    expect(result.reason).toContain('W2: the beads export of session');
+    expect(result.reason).toContain(OLD_SID);
+    nothingWritten(w);
+    expect(readOf(g1Chain({exportBehind: false})).kind).toBe('read');
+  });
+
+  test('W3: the head pickup still carrying questions refuses with its words; done, it reads', async () => {
+    const read = readOf(
+      g1Chain({pickupWords: 'the handoff pickup is running'}),
+    );
+    expect(read.kind === 'unreadable' ? read.reason : '').toContain(
+      'W3: the handoff pickup of the head session has not carried every question of the session before: the handoff pickup is running',
+    );
+    const w = world();
+    heartbeat(w);
+    expect((await run(w, read)).outcome).toBe('refused');
+    nothingWritten(w);
+    expect(readOf(g1Chain({pickupWords: null})).kind).toBe('read');
+  });
+
+  test('W4: a chain linking to a session the load does not hold refuses, naming it; without the link it reads', async () => {
+    const withOldLink = g1Chain();
+    const [, old] = withOldLink;
+    if (old == null) throw new Error('shape');
+    const linked = [
+      withOldLink[0],
+      {...old, labels: [...(old.labels ?? []), 'continues:demo-s0']},
+    ].flatMap((session) => (session == null ? [] : [session]));
+    const read = readOf(linked);
+    expect(read.kind === 'unreadable' ? read.reason : '').toContain(
+      'W4: the chain links to 1 session this load does not hold (demo-s0)',
+    );
+    const w = world();
+    heartbeat(w);
+    expect((await run(w, read)).outcome).toBe('refused');
+    nothingWritten(w);
+    expect(readOf(g1Chain()).kind).toBe('read');
+  });
+
+  test('W1: a sessions index with a corrupt line refuses; a clean one reads', () => {
+    const read = readOf(g1Chain(), {
+      corruptLines: 1,
+      kind: 'read',
+      missing: false,
+    });
+    expect(read.kind === 'unreadable' ? read.reason : '').toContain(
+      'W1: 1 line of the sessions index could not be parsed',
+    );
+    expect(readOf(g1Chain(), INDEX_OK).kind).toBe('read');
+  });
+
+  test('a session that heads no unfinished work, or is not in the load, refuses', () => {
+    const notHead = readOf(g1Chain(), INDEX_OK, OLD_SID);
+    expect(notHead.kind === 'unreadable' ? notHead.reason : '').toContain(
+      'is not the newest session of an unfinished piece of work',
+    );
+    const absent = readOf(
+      g1Chain(),
+      INDEX_OK,
+      'abc00000-0000-4000-8000-000000000000',
+    );
+    expect(absent.kind === 'unreadable' ? absent.reason : '').toContain(
+      'is not in the sessions index',
+    );
   });
 });

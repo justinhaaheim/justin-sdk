@@ -17,6 +17,7 @@
  * word for word in tests/thread-budget-brake.test.ts.
  */
 
+import type {BudgetMode} from './defaults';
 import type {EnvLike} from './paths';
 
 import {randomBytes} from 'node:crypto';
@@ -198,11 +199,33 @@ function money(usd: number): string {
 export const BUDGET_ASK_COMMAND =
   "bun run justin-sdk thread budget ask --usd <N> --why '<what you will build, why it is worth it, how you estimated>'";
 
+/**
+ * The last line of the 100 % heads-up. Only mode `enforce` ever pauses: the
+ * brake's PreToolUse returns at once in every other mode (budget-brake.ts).
+ * So a notify chain is told that nothing pauses, never that tool calls will
+ * (home-base-5igc3.68.2). The mayor line is the same in every mode.
+ */
+function fullThresholdLine(input: {
+  graceMinutes: number;
+  isMayor: boolean;
+  mode: BudgetMode;
+  which: string;
+}): string {
+  const reached = `This chain has reached its ${input.which}.`;
+  if (input.isMayor) return `${reached} The mayor is never paused.`;
+  if (input.mode === 'enforce') {
+    return `${reached} If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`;
+  }
+  return `${reached} Nothing pauses: this budget only sends heads-ups.`;
+}
+
 /** The heads-up, a fixed template (B4). Tested word for word. */
 export function noticeText(input: {
   budgetUsd: number;
   graceMinutes: number;
   isMayor: boolean;
+  /** The resolved budget mode: only `enforce` pauses (home-base-5igc3.68.2). */
+  mode: BudgetMode;
   percent: number;
   /** Default lifetime; weekly names the weekly budget (home-base-5igc3.41). */
   scope?: NoticeScope;
@@ -225,9 +248,12 @@ export function noticeText(input: {
   if (input.threshold === 'full') {
     lines.push(
       '',
-      input.isMayor
-        ? `This chain has reached its ${which}. The mayor is never paused.`
-        : `This chain has reached its ${which}. If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`,
+      fullThresholdLine({
+        graceMinutes: input.graceMinutes,
+        isMayor: input.isMayor,
+        mode: input.mode,
+        which,
+      }),
     );
   }
   return lines.join('\n');

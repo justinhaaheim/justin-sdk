@@ -5,9 +5,10 @@
  * then assuming it doesn't fail they don't have to worry about HOW the handoff
  * actually happens."
  *
- * With componentConfig.thread.handoff.compact on, in a session whose bead
- * carries session-role:mayor, `thread handoff` (no --to) comes here instead of
- * opening a tab. It:
+ * With componentConfig.thread.handoff.compact on, in every top-level session
+ * whose bead can be read, `thread handoff` (no --to) comes here instead of
+ * opening a tab. Until home-base-5igc3.68.1 (2026-12-13) only a session whose
+ * bead carried session-role:mayor did. It:
  *   1. notes "handed off by compaction — <note>" on the session bead. No
  *      handed-off label: this session is the one that continues, so its status
  *      must not read "awaiting a successor";
@@ -23,11 +24,34 @@
  *      compaction, so it files the P0 `--do` question asking Justin to type
  *      /compact, and the summary says why;
  *   5. exits 0 with the summary headed "🤝 **Handed off by compaction**".
- * No gate runs: the gate decides whether a NEW session may start, and none
- * does. It never types into a tab, never calls cmux and never starts claude.
+ * It never types into a tab, never calls cmux and never starts claude.
+ *
+ * THE GATE (home-base-5igc3.68.5 D8). Before step 1, compactionRoute
+ * (handoff-successor.ts) runs the handoff gate's chain-level checks for a
+ * session WITHOUT session-role:mayor (runCompactionGate in handoff-gate.ts):
+ * the kill switch, usage, the pacing hold, the unattended count (the chain
+ * walk plus this session's compactions since Justin last typed in it,
+ * compaction-unattended.ts) and the spend quota. A session that keeps
+ * compacting keeps working, so without it an unattended chain would get past
+ * every limit a tab handoff meets. A refusal is exit 3 and a deferral exit 4,
+ * ended as on the tab path: no step below runs. The tab-only checks (the
+ * guard, the launch record, the cmux pane, the live sessions) never apply,
+ * because a compaction opens nothing. A mayor's route runs no gate: Justin
+ * attends the mayor.
+ *
+ * D9 (home-base-5igc3.68.5): a session that is not a mayor, where the mod has
+ * not recorded that it loaded, never comes here: compactionRoute sends it to
+ * the tab path, as before home-base-5igc3.68.1. So step 4, the question for
+ * a mod that has not loaded, is asked of a mayor only.
  */
 
 import type {OutputStyle} from '../cli-style';
+import type {
+  ChainLevelFacts,
+  CompactionGateResult,
+  HandoffGateLimits,
+  HandoffRefusalReason,
+} from './handoff-gate';
 import type {HandoffNumber} from './handoff-number';
 import type {ThreadHandoffResult} from './handoff-successor';
 import type {HandoffBlockFile} from './handoff-summary';
@@ -343,19 +367,114 @@ export async function handOffByCompaction(
   return {exitCode: failures.length > 0 ? 1 : 0, launch: null, lines};
 }
 
+/**
+ * The compaction gate's checks in its order (runCompactionGate), each with the
+ * refusals it gives, for the dry run's account of which ran.
+ */
+const GATE_STEPS: readonly {
+  name: string;
+  reasons: readonly HandoffRefusalReason[];
+}[] = [
+  {name: 'kill switch', reasons: ['killSwitch']},
+  {name: 'usage', reasons: ['usageUnknown', 'usageHigh']},
+  {name: 'pacing hold', reasons: ['paceUnknown', 'paceHold']},
+  {
+    name: 'unattended count',
+    reasons: ['chainUnknown', 'tooManyUnattendedHandoffs'],
+  },
+  {
+    name: 'spend quota',
+    reasons: [
+      'quotaUnknown',
+      'quotaChainSpent',
+      'quotaProjectSpent',
+      'quotaWeekFloor',
+    ],
+  },
+];
+
+/** What the usage check found, when the gate passed. */
+function usageWords(usage: ChainLevelFacts['usage']): string {
+  if ('skipped' in usage) return `not run: ${usage.skipped}`;
+  if ('unknown' in usage) {
+    return `⚠️ unknown, and a real run hands off anyway (usage.onUnknown is allow): ${usage.unknown}`;
+  }
+  return `the week at ${usage.weekPercent} %, ${usage.sessionPercent == null ? 'no 5-hour window shown' : `the 5-hour window at ${usage.sessionPercent} %`}, sampled ${usage.sampledAt} (${Math.round(usage.ageMinutes)} min old): under the ceilings`;
+}
+
+/**
+ * home-base-5igc3.68.5: the dry run's gate lines: which checks ran and what
+ * each found, as the tab path's dry run reports its gate.
+ */
+export function compactionGateLines(
+  gate: CompactionGateResult | null,
+  limits: Pick<HandoffGateLimits, 'maxUnattendedHandoffs' | 'usage'>,
+): string[] {
+  if (gate == null) {
+    return [
+      '- Gate: none. A mayor’s handoff by compaction runs no gate: Justin attends the mayor.',
+    ];
+  }
+  const paceOn = limits.usage.paceHold === true;
+  const steps = GATE_STEPS.filter(
+    (step) => step.name !== 'pacing hold' || paceOn,
+  );
+  const header = `- Gate: the chain-level checks, in order: ${steps.map((step) => step.name).join(', ')}${paceOn ? '' : ' (the pacing hold is off: usage.paceHold is not true)'}. The tab-only checks do not apply, because a compaction opens nothing: the session guard and its pass, the launch record, the cmux pane and ping, and the live sessions.`;
+  if (gate.kind !== 'pass') {
+    // The only deferral this gate gives is a locked beads database, met by
+    // the chain walk.
+    const at =
+      gate.kind === 'refused'
+        ? steps.findIndex((step) => step.reasons.includes(gate.reason))
+        : steps.findIndex((step) => step.name === 'unattended count');
+    const verb = gate.kind === 'refused' ? 'refuse' : 'defer';
+    return [
+      header,
+      ...steps.map((step, index) => {
+        if (index < at) return `  - ${step.name}: passed`;
+        if (index === at) {
+          return `  - ${step.name}: a real run would ${verb} (exit ${gate.kind === 'refused' ? 3 : 4}): ${gate.reason}: ${gate.detail}`;
+        }
+        return `  - ${step.name}: not reached`;
+      }),
+      // A deferral from a step this list does not name (a locked database).
+      ...(at === -1
+        ? [`  - a real run would ${verb}: ${gate.reason}: ${gate.detail}`]
+        : []),
+    ];
+  }
+  const {chain, compactions, usage} = gate.facts;
+  const handoffs = chain.kind === 'counted' ? chain.unattendedHandoffs : 0;
+  const compacted = compactions.kind === 'counted' ? compactions.count : 0;
+  return [
+    header,
+    '  - kill switch: off',
+    `  - usage: ${usageWords(usage)}`,
+    ...(paceOn ? ['  - pacing hold: within the pace'] : []),
+    `  - unattended count: ${handoffs} handoff${handoffs === 1 ? '' : 's'} in a row in the chain, plus ${compacted} compaction${compacted === 1 ? '' : 's'} of this session since Justin ${compactions.kind === 'counted' && compactions.since != null ? `last typed in it (${compactions.since})` : 'last typed in it (he never has)'}: ${handoffs + compacted}, under the limit of ${limits.maxUnattendedHandoffs}`,
+    '  - spend quota: passed (it refuses only where its mode is enforce)',
+    '- Gate result: passed',
+  ];
+}
+
 /** The dry run: what a real call would do, with nothing written. */
 export function compactionDryRunLines(input: {
   env: EnvLike;
+  /** null: a mayor, whose route runs no gate. */
+  gate: CompactionGateResult | null;
+  limits: Pick<HandoffGateLimits, 'maxUnattendedHandoffs' | 'usage'>;
   modLoaded: boolean;
   session: FoundSession;
 }): string[] {
   const {env, session} = input;
+  const stopped = input.gate != null && input.gate.kind !== 'pass';
   return [
     '🔎 Dry run: nothing written',
     '',
-    `- Hands off by compaction: ${COMPACT_KNOB_PATH} is on and the session bead carries session-role:mayor.`,
+    `- Hands off by compaction: ${COMPACT_KNOB_PATH} is on and this session's bead was read (every session, mayor or not).`,
     `- Session bead: ${session.bead.id}`,
-    `- Request file: ${preparedStatePath(env, session.sessionId)}`,
+    ...compactionGateLines(input.gate, input.limits),
+    `- Request file: ${preparedStatePath(env, session.sessionId)}${stopped ? ' (a real run would not write it: the gate stops it)' : ''}`,
     `- The compact-handoff mod: ${input.modLoaded ? 'loaded in this session; it compacts this tab when the turn ends' : `NOT recorded as loaded (${modMarkerPath(env, session.sessionId)}): a real run files a P0 question asking Justin to type /compact (${COMPACT_QUESTION})`}`,
   ];
 }

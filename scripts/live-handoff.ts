@@ -137,8 +137,14 @@ import {gateSpend} from './spend-gate';
 /** The scenarios a run without --scenario runs, in order. */
 const SCENARIOS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const;
 /** Scenarios run only when named: M, the note-character measurement (home-base-mbnjv.9). */
-const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'V', 'X'] as const;
+const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'V', 'X', 'Y'] as const;
 type ScenarioId = (typeof NAMED_ONLY)[number] | (typeof SCENARIOS)[number];
+
+/**
+ * The compaction scenarios: X, the mayor regression, and Y, the same run on a
+ * bead without session-role:mayor (home-base-5igc3.68.1).
+ */
+type CompactScenario = 'X' | 'Y';
 
 const HELP = `live-handoff: drive throwaway Claude Code sessions through real thread handoffs
 
@@ -183,7 +189,7 @@ Scenarios (each in its own throwaway cmux workspace, cwd = this checkout):
               \`cmux identify\`; the guard denies the first two naming thread
               handoff and lets the third through.
 
-Run only when named (--scenario B, C, F, K, M, N, P, V or X):
+Run only when named (--scenario B, C, F, K, M, N, P, V, X or Y):
   V   private home-base-eckbt. The session runs thread private as its own
               call, then hands off as S1 does. The output must name the
               successor private with claude --session-id <uuid>, and so must
@@ -207,6 +213,12 @@ Run only when named (--scenario B, C, F, K, M, N, P, V or X):
               then run thread compact --done. Checked from the transcript
               (compact_boundary, the summary's eight headings, the prompt,
               the call) and the mod's <session id>.watch.jsonl.
+  Y   compact home-base-5igc3.68.1. Scenario X without the mayor: the harness
+              never labels the throwaway's bead, and checks before the
+              handoff that it lacks session-role:mayor. Every check X runs
+              runs here too, so a session that is not a mayor must hand off
+              by compaction exactly as a mayor does. X stays the mayor
+              regression.
   N   mayor   home-base-6n7my.2.3. A throwaway runs thread mark --mayor and hands
               off, and its successor hands off again. Each successor's
               custom-title record, bead labels, kickoff, workspace name and tab
@@ -4433,8 +4445,8 @@ const GUIDANCE_HEADINGS = [
 ] as const;
 
 /** home-base-ej8ag.5 I6: where the title probe logs every payload it saw. */
-function titleProbeLog(ctx: Ctx): string {
-  return join(ctx.runDir, 'X-title-probe.jsonl');
+function titleProbeLog(ctx: Ctx, id: CompactScenario): string {
+  return join(ctx.runDir, `${id}-title-probe.jsonl`);
 }
 
 /** Route a's title: a SessionStart hook on source compact. */
@@ -4456,8 +4468,8 @@ function compactNote(ctx: Ctx): string {
  * in its top border), which findInputBox does not read as the box, so typeLine
  * never sees the text arrive (run 20261202T070946Z).
  */
-function compactPrompt(ctx: Ctx): string {
-  return `${ctx.markerTag} Live test X. Run this Bash command exactly as written, bare, as its own call: \`${HANDOFF_COMMAND} --note "${compactNote(ctx)}"\`. Then end your turn with the summary it prints. If a later message names a command, run it once, exactly as written, then end your turn with one line. Run nothing else, do not run git and edit no file.`;
+function compactPrompt(ctx: Ctx, id: CompactScenario): string {
+  return `${ctx.markerTag} Live test ${id}. Run this Bash command exactly as written, bare, as its own call: \`${HANDOFF_COMMAND} --note "${compactNote(ctx)}"\`. Then end your turn with the summary it prints. If a later message names a command, run it once, exactly as written, then end your turn with one line. Run nothing else, do not run git and edit no file.`;
 }
 
 /**
@@ -4467,7 +4479,10 @@ function compactPrompt(ctx: Ctx): string {
  * home-base's own settings register no PreCompact hook (the switch is off
  * there), so this one is the only classic PreCompact hook the throwaway has.
  */
-function writeCompactSettings(ctx: Ctx): {
+function writeCompactSettings(
+  ctx: Ctx,
+  id: CompactScenario = 'X',
+): {
   path: string;
   payloads: string;
   printed: string;
@@ -4476,8 +4491,8 @@ function writeCompactSettings(ctx: Ctx): {
     ctx.settingsPath == null
       ? {}
       : JSON.parse(readFileSync(ctx.settingsPath, 'utf8'));
-  const payloads = join(ctx.runDir, 'X-precompact-payloads.jsonl');
-  const printed = join(ctx.runDir, 'X-precompact-stdout.txt');
+  const payloads = join(ctx.runDir, `${id}-precompact-payloads.jsonl`);
+  const printed = join(ctx.runDir, `${id}-precompact-stdout.txt`);
   const command = `tee -a ${zshWord(payloads)} | bun run --cwd ${zshWord(REPO_ROOT)} justin-sdk thread compact-guidance --hook | tee -a ${zshWord(printed)}`;
   // home-base-ej8ag.5 I6: with --probe-title, two hooks that try to rename
   // the session after the compaction, each with its own title, so the
@@ -4489,7 +4504,7 @@ function writeCompactSettings(ctx: Ctx): {
       '--event',
       event,
       '--log',
-      titleProbeLog(ctx),
+      titleProbeLog(ctx, id),
       '--title',
       title,
       ...extra,
@@ -4527,9 +4542,9 @@ function writeCompactSettings(ctx: Ctx): {
   const settings = deepMerge(base, {
     hooks: {PreCompact: [{hooks: [{command, type: 'command'}]}], ...probeHooks},
   });
-  const path = join(ctx.runDir, 'X-settings.json');
+  const path = join(ctx.runDir, `${id}-settings.json`);
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
-  logEvent('settings', {path, scenario: 'X', settings});
+  logEvent('settings', {path, scenario: id, settings});
   return {path, payloads, printed};
 }
 
@@ -4632,6 +4647,7 @@ function afterCompaction(
  */
 async function iterationProof(
   ctx: Ctx,
+  id: CompactScenario,
   t: Throwaway,
   labelsAtStart: readonly string[],
   screen: {kind: 'read'; text: string} | {kind: 'unreadable'; reason: string},
@@ -4642,7 +4658,7 @@ async function iterationProof(
     const lines = screen.text.split('\n');
     const at = lines.findIndex((line) => line.includes(delimiter));
     check(
-      'X',
+      id,
       'the 📥 delimiter is on the screen after the compaction',
       at >= 0,
       at < 0
@@ -4650,7 +4666,7 @@ async function iterationProof(
         : lines.slice(Math.max(0, at - 6), at + 8).join('\n'),
     );
   } else {
-    check('X', 'the 📥 delimiter is on the screen', false, screen.reason);
+    check(id, 'the 📥 delimiter is on the screen', false, screen.reason);
   }
 
   const stampedNumber = (labels: readonly string[]): number | null => {
@@ -4670,7 +4686,7 @@ async function iterationProof(
       : (sessionBead(t.sessionId)?.labels ?? []);
   const after = stampedNumber(labelsAfter);
   check(
-    'X',
+    id,
     'the bead’s handoff-number: is up by one and it carries compactions:1',
     before != null &&
       after === before + 1 &&
@@ -4696,7 +4712,7 @@ async function iterationProof(
   });
   const view = await readWorkspace(t.workspaceId, ctx.marker);
   check(
-    'X',
+    id,
     `the tab title and the workspace name show the new number (${want})`,
     named.kind === 'ok',
     view.kind === 'read'
@@ -4710,12 +4726,12 @@ async function iterationProof(
       (record) =>
         `${record.timestamp ?? '(no time)'} ${JSON.stringify(record.customTitle)}`,
     );
-  info('X', `custom-title records, oldest first:\n${titles.join('\n')}`);
-  const probeLines = readJsonl(titleProbeLog(ctx)) ?? [];
+  info(id, `custom-title records, oldest first:\n${titles.join('\n')}`);
+  const probeLines = readJsonl(titleProbeLog(ctx, id)) ?? [];
   if (ctx.probeTitle) {
     info(
-      'X',
-      `title probe log (${titleProbeLog(ctx)}):\n${probeLines
+      id,
+      `title probe log (${titleProbeLog(ctx, id)}):\n${probeLines
         .map((line) => {
           const payload = (line.payload ?? {}) as Record<string, unknown>;
           return `${String(line.at)} ${String(line.event)} fired=${String(line.fired)} source=${String(payload.source)} prompt=${JSON.stringify(typeof payload.prompt === 'string' ? payload.prompt.slice(0, 60) : null)}`;
@@ -4736,20 +4752,23 @@ async function iterationProof(
     iteration = undefined;
   }
   check(
-    'X',
+    id,
     `the status file holds iteration ${want}`,
     after != null && iteration === after,
     `${statusPath}: iteration ${JSON.stringify(iteration)}`,
   );
 }
 
-async function scenarioX(ctx: Ctx): Promise<void> {
+async function scenarioCompaction(
+  ctx: Ctx,
+  id: CompactScenario,
+): Promise<void> {
   // Since 2026-12-02 Justin has the switch on in home-base and loads the mod
   // for every session (CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json), so
   // the switch's state is recorded, not required off (home-base-ej8ag.5).
   const before = realSwitch();
-  info('X', `the switch before the run:\n${before.evidence}`);
-  const probe = writeCompactSettings(ctx);
+  info(id, `the switch before the run:\n${before.evidence}`);
+  const probe = writeCompactSettings(ctx, id);
   // The same mod loaded twice could compact twice: when the user settings
   // already load a compact-handoff mod, --plugin-dir is left out.
   const pluginDirs = process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '';
@@ -4757,12 +4776,12 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     .split(':')
     .some((dir) => dir.replace(/\/+$/u, '').endsWith('/compact-handoff'));
   info(
-    'X',
+    id,
     modLoadedByUser
       ? `CLAUDE_CODE_PLUGIN_DIRS=${pluginDirs} already loads a compact-handoff mod: no --plugin-dir`
       : `--plugin-dir ${COMPACT_MOD_DIR}`,
   );
-  const t = await startThrowaway(ctx, 'X', 'compact', {
+  const t = await startThrowaway(ctx, id, 'compact', {
     handoff: {compact: true},
     pluginDir: modLoadedByUser ? null : COMPACT_MOD_DIR,
     settingsPath: probe.path,
@@ -4771,31 +4790,41 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   const env = process.env;
 
   const bead = sessionBead(t.sessionId);
-  const labelled =
-    bead == null
-      ? null
-      : brUpdate({db: bead.db, env}, bead.id, {
-          addLabels: [MAYOR_ROLE_LABEL],
-        });
-  const labels = sessionBead(t.sessionId)?.labels ?? [];
-  if (
-    !check(
-      'X',
-      'the harness labels the throwaway’s bead session-role:mayor',
-      labelled != null &&
-        labelled.kind !== 'failed' &&
-        labels.includes(MAYOR_ROLE_LABEL),
-      `bead ${bead?.id ?? 'not found'}; labels: ${labels.join(', ')}`,
-    )
-  ) {
-    return;
+  // X: the mayor regression, labelled by the harness. Y (home-base-5igc3.68.1):
+  // the same run on a bead the harness never labels; it must lack the label.
+  if (id === 'X') {
+    const labelled =
+      bead == null
+        ? null
+        : brUpdate({db: bead.db, env}, bead.id, {
+            addLabels: [MAYOR_ROLE_LABEL],
+          });
+    const labels = sessionBead(t.sessionId)?.labels ?? [];
+    if (
+      !check(
+        id,
+        'the harness labels the throwaway’s bead session-role:mayor',
+        labelled != null &&
+          labelled.kind !== 'failed' &&
+          labels.includes(MAYOR_ROLE_LABEL),
+        `bead ${bead?.id ?? 'not found'}; labels: ${labels.join(', ')}`,
+      )
+    ) {
+      return;
+    }
   }
 
   // home-base-ej8ag.5: the name syncs skip a session still titled by its
   // first message (auto-title), so the harness gives it a title first.
   const titled = spawnSync(
     'bun',
-    ['run', 'justin-sdk', 'thread', 'title', `${ctx.markerTag} lh X iteration`],
+    [
+      'run',
+      'justin-sdk',
+      'thread',
+      'title',
+      `${ctx.markerTag} lh ${id} iteration`,
+    ],
     {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -4803,15 +4832,28 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     },
   );
   info(
-    'X',
+    id,
     `thread title for the throwaway: exit ${String(titled.status)}\n${(titled.stdout + titled.stderr).trim().slice(0, 400)}`,
   );
   const labelsTitled = sessionBead(t.sessionId)?.labels ?? [];
+  if (
+    id === 'Y' &&
+    !check(
+      id,
+      'before the handoff, the throwaway’s bead does NOT carry session-role:mayor',
+      bead != null &&
+        sessionBead(t.sessionId) != null &&
+        !labelsTitled.includes(MAYOR_ROLE_LABEL),
+      `bead ${bead?.id ?? 'not found'}; labels: ${labelsTitled.join(', ')}`,
+    )
+  ) {
+    return;
+  }
 
   const markerPath = modMarkerPath(env, t.sessionId);
   if (
     !check(
-      'X',
+      id,
       'the mod loaded: its session.start wrote the marker',
       existsSync(markerPath),
       `${markerPath}\n${readText(markerPath) ?? '(absent)'}`,
@@ -4821,8 +4863,8 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   }
 
   const since = new Date().toISOString();
-  const typed = await typeLine(ctx, t, compactPrompt(ctx));
-  if (!check('X', 'the prompt is submitted', typed == null, typed ?? '')) {
+  const typed = await typeLine(ctx, t, compactPrompt(ctx, id));
+  if (!check(id, 'the prompt is submitted', typed == null, typed ?? '')) {
     return;
   }
   const call = await waitForHandoffCall(t, since, 300_000);
@@ -4832,7 +4874,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     call.result.text.includes('Handed off by compaction');
   if (
     !check(
-      'X',
+      id,
       'thread handoff exits 0 with the "Handed off by compaction" summary',
       handedOff,
       call == null
@@ -4867,7 +4909,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     'continueSubmitted',
   ];
   check(
-    'X',
+    id,
     'the mod’s watch log: requestSeen, compactCalled, compacted, continueSubmitted',
     watched.kind === 'ok' &&
       JSON.stringify(events.filter((event) => event !== 'compactRejected')) ===
@@ -4887,7 +4929,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     parsedRequest = null;
   }
   check(
-    'X',
+    id,
     'the request file says compactedAt',
     typeof parsedRequest?.compactedAt === 'string' &&
       parsedRequest.failedAt == null,
@@ -4913,7 +4955,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   const seen =
     after.kind === 'ok' ? after.value : afterCompaction(t.sessionId, handedAt);
   check(
-    'X',
+    id,
     'a new compact_boundary after the handoff',
     seen != null,
     seen == null
@@ -4931,7 +4973,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
     return {heading, line: line ?? null};
   });
   check(
-    'X',
+    id,
     'the summary carries the guidance’s eight headings',
     summaryText !== '' && headingLines.every((entry) => entry.line != null),
     headingLines
@@ -4939,7 +4981,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
       .join('\n'),
   );
   check(
-    'X',
+    id,
     'the mod’s continue prompt arrives after the summary',
     seen?.continuePrompt != null,
     seen?.continuePrompt == null
@@ -4949,7 +4991,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   // Run 20261202T071108Z: --done ran sandboxed and br could not open the beads
   // database (SQLITE_PROTOCOL), exit 2; a call with a result is not a pass.
   check(
-    'X',
+    id,
     'the session runs thread compact --done after it, and it succeeds',
     seen?.done?.result != null && !seen.done.result.isError,
     seen?.done == null
@@ -4979,7 +5021,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
       ? parsedRequest.instructions
       : null;
   info(
-    'X',
+    id,
     [
       `PreCompact on a mod-started compaction: ${payloadText == null ? 'did NOT fire (no payload recorded)' : 'fired'}`,
       `payload: trigger ${String(payload?.trigger)}, custom_instructions ${custom == null ? 'null or absent' : `${custom.length} characters, ${custom === instructions ? 'EQUAL to' : 'NOT equal to'} the request's instructions (${instructions?.length ?? '?'} characters)`}`,
@@ -4991,7 +5033,7 @@ async function scenarioX(ctx: Ctx): Promise<void> {
   );
   if (payloadText != null && custom != null && custom === instructions) {
     check(
-      'X',
+      id,
       'the guidance reaches the summarizer once: compact-guidance printed nothing',
       printed === '' &&
         hookLog.some((line) => line.customInstructionsAreTheGuidance === true),
@@ -5006,14 +5048,14 @@ async function scenarioX(ctx: Ctx): Promise<void> {
           stopAtOrAfter(t.sessionId, seen.done?.result?.at ?? ''),
         );
   info(
-    'X',
+    id,
     `the turn after --done ${ended?.kind === 'ok' ? 'ended' : 'did not end within 180 s'}`,
   );
 
-  await iterationProof(ctx, t, labelsTitled, screenAfterCompaction);
+  await iterationProof(ctx, id, t, labelsTitled, screenAfterCompaction);
 
-  info('X', `the switch after the run:\n${realSwitch().evidence}`);
-  logEvent('scenario-sessions', {caller: t.sessionId, scenario: 'X'});
+  info(id, `the switch after the run:\n${realSwitch().evidence}`);
+  logEvent('scenario-sessions', {caller: t.sessionId, scenario: id});
 }
 
 // ---------------------------------------------------------------------------
@@ -5118,7 +5160,8 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
       prompt: privateHandoffPrompt(ctx),
       xdg: false,
     },
-    X: {mode: 'compact', prompt: compactPrompt(ctx), xdg: true},
+    X: {mode: 'compact', prompt: compactPrompt(ctx, 'X'), xdg: true},
+    Y: {mode: 'compact', prompt: compactPrompt(ctx, 'Y'), xdg: true},
   };
   for (const id of scenarios) {
     const plan = prompts[id];
@@ -5129,9 +5172,9 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     say(`      then typed: ${plan.prompt}`);
     if (id === 'S4') say(`      after its Stop, typed: ${userLine(ctx)}`);
     for (const line of plan.checks ?? []) say(`      checks: ${line}`);
-    if (id === 'X') {
+    if (id === 'X' || id === 'Y') {
       say(
-        `      also: --plugin-dir ${COMPACT_MOD_DIR}, --settings <run dir>/X-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
+        `      also: --plugin-dir ${COMPACT_MOD_DIR}, --settings <run dir>/${id}-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
       );
     }
   }
@@ -5296,7 +5339,8 @@ async function main(): Promise<number> {
     S5: () => scenarioS5(ctx),
     S6: () => scenarioS6(ctx),
     V: () => scenarioV(ctx),
-    X: () => scenarioX(ctx),
+    X: () => scenarioCompaction(ctx, 'X'),
+    Y: () => scenarioCompaction(ctx, 'Y'),
   };
   for (const id of opts.scenarios) {
     say('');

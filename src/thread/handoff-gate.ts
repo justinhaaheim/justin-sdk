@@ -16,6 +16,11 @@
  * the chain (br calls), the live sessions (ps, the cmux tree and screens,
  * `claude agents --json`).
  *
+ * THE COMPACTION GATE (home-base-5igc3.68.5 D8): runCompactionGate runs the
+ * kill switch and the chain-level steps (usage, the pacing hold, the chain,
+ * the quota) through the same functions, for a non-mayor handoff by
+ * compaction; the chain step then also counts that session's compactions.
+ *
  * CRITICAL RULE 7, the reassuring direction is the dangerous one: every
  * reader that cannot answer refuses (usageUnknown, chainUnknown,
  * liveSessionsUnknown), and a reader that THROWS refuses with its own
@@ -397,6 +402,15 @@ export type LaunchRecordRead =
   | {kind: 'failed'; reason: string}
   | {kind: 'none'};
 
+/**
+ * home-base-5igc3.68.5: this session's compactions since Justin last typed in
+ * it. `since` is when he last typed, or null when he never did (then every
+ * compaction counts). `unknown` refuses (chainUnknown): never 0 (rule 7).
+ */
+export type CompactionsSinceTyped =
+  | {count: number; kind: 'counted'; since: null | string}
+  | {kind: 'unknown'; reason: string};
+
 /** Every reader the gate calls. Sync or async; a throw refuses. */
 export interface HandoffGateReaders {
   /**
@@ -411,6 +425,15 @@ export interface HandoffGateReaders {
    * chain.
    */
   chain: (() => Promise<UnattendedChain> | UnattendedChain) | null;
+  /**
+   * home-base-5igc3.68.5 D8: this session's compactions since Justin last
+   * typed, added to the walk's count. Only the compaction route passes it (a
+   * compaction is no new bead, so the walk never sees one); absent or null
+   * adds nothing, so the tab path and `thread spawn` are unchanged.
+   */
+  compactions?:
+    | (() => CompactionsSinceTyped | Promise<CompactionsSinceTyped>)
+    | null;
   /**
    * Is the PreToolUse session guard registered for this session
    * (guard-registration.ts, home-base-mbnjv.5)? Anything but `registered`
@@ -638,6 +661,183 @@ export async function runQuotaCheck(
     : null;
 }
 
+/** Step 1, the kill switch: null passes, otherwise the refusal. */
+async function killSwitchCheck(
+  readers: Pick<HandoffGateReaders, 'killSwitch'>,
+): Promise<Extract<HandoffGateResult, {kind: 'refused'}> | null> {
+  const kill = await attempt(readers.killSwitch);
+  if ('threw' in kill) {
+    return refused(
+      'killSwitch',
+      `the kill switch could not be checked: ${kill.threw}`,
+    );
+  }
+  if (kill.value.kind === 'on') return refused('killSwitch', kill.value.reason);
+  return null;
+}
+
+/** What the chain-level checks measured, when they passed. */
+export interface ChainLevelFacts {
+  chain: HandoffGateFacts['chain'];
+  /** The compactions term of the unattended count; skipped without its reader. */
+  compactions:
+    | Extract<CompactionsSinceTyped, {kind: 'counted'}>
+    | {
+        kind: 'skipped';
+      };
+  usage: HandoffGateFacts['usage'];
+}
+
+/** The readers the chain-level checks call. */
+export type ChainLevelReaders = Pick<
+  HandoffGateReaders,
+  'chain' | 'compactions' | 'quota' | 'quotaLog' | 'usage'
+>;
+
+/**
+ * Steps 4 to 5b of runHandoffGate, in its order: usage, the pacing hold, the
+ * unattended count, the spend quota. One copy, which runHandoffGate and
+ * runCompactionGate both call (home-base-5igc3.68.5 D8).
+ */
+async function chainLevelChecks(input: {
+  limits: Pick<HandoffGateLimits, 'maxUnattendedHandoffs' | 'usage'>;
+  now: Date;
+  readers: ChainLevelReaders;
+}): Promise<
+  | Exclude<HandoffGateResult, {kind: 'pass'}>
+  | {facts: ChainLevelFacts; kind: 'ok'}
+> {
+  const {limits, now, readers} = input;
+  // 4. Usage, from the hourly samples. componentConfig.thread.handoff.usage
+  // .check false skips it: an off switch for when the hourly /usage sampler
+  // cannot read the panel, so that every handoff would otherwise refuse with
+  // usageUnknown. Absent means check: only an explicit false skips.
+  let usageFacts: HandoffGateFacts['usage'];
+  if (limits.usage.check === false) {
+    usageFacts = {
+      skipped:
+        'componentConfig.thread.handoff.usage.check is false: the usage check was not run',
+    };
+  } else {
+    // home-base-2gi9h.7: with onUnknown allow, an unknown reading passes as
+    // {unknown}, never as a reading; absent or refuse refuses as before.
+    const allowUnknown = limits.usage.onUnknown === 'allow';
+    const usageRead = await attempt(readers.usage);
+    let samples: SamplesRead | null = null;
+    if ('threw' in usageRead) {
+      const detail = `the usage history could not be read: ${usageRead.threw}`;
+      if (!allowUnknown) return refused('usageUnknown', detail);
+      usageFacts = {unknown: detail};
+    } else {
+      samples = usageRead.value;
+      const usage = checkUsage(samples, limits.usage, now);
+      if (usage.ok) {
+        usageFacts = usage.facts;
+      } else if (usage.reason === 'usageUnknown' && allowUnknown) {
+        // A stale reading whose week was already over its ceiling is still
+        // high until that week resets: unknown is not "fine".
+        const staleHigh = staleWeekOverCeiling(samples, limits.usage, now);
+        if (staleHigh != null) {
+          return refused(
+            'usageHigh',
+            `${staleHigh}; the current reading is unknown: ${usage.detail}`,
+          );
+        }
+        usageFacts = {unknown: usage.detail};
+      } else {
+        return refused(usage.reason, usage.detail);
+      }
+    }
+    // 4b. The pacing hold (home-base-jm5kg.17). Behind its own knob, default
+    // off, and after the ceilings: it adds a refusal and replaces nothing.
+    // With the reading unknown the pace is unknown too, and that refuses.
+    if (limits.usage.paceHold === true) {
+      if (samples == null || 'unknown' in usageFacts) {
+        return refused(
+          'paceUnknown',
+          `the week's pace could not be worked out: the usage reading is unknown: ${'unknown' in usageFacts ? usageFacts.unknown : 'the history could not be read'}`,
+        );
+      }
+      const hold = checkPaceHold(samples, limits.usage, now);
+      if (hold != null) return refused(hold.reason, hold.detail);
+    }
+  }
+
+  // 5. Handoffs in a row since Justin last typed in the chain.
+  let chain: HandoffGateFacts['chain'] = {kind: 'skipped'};
+  const facts: Pick<ChainLevelFacts, 'compactions'> = {
+    compactions: {kind: 'skipped'},
+  };
+  if (readers.chain != null) {
+    const walked = await attempt(readers.chain);
+    if ('threw' in walked) {
+      return refused(
+        'chainUnknown',
+        `the handoff chain could not be read: ${walked.threw}`,
+      );
+    }
+    if (
+      walked.value.kind === 'unknown' &&
+      saysBeadsLocked(walked.value.reason)
+    ) {
+      return deferredBeadsLocked(
+        `the handoff chain could not be read: ${walked.value.reason}`,
+      );
+    }
+    if (walked.value.kind === 'unknown') {
+      return refused(
+        'chainUnknown',
+        `the handoff chain could not be read: ${walked.value.reason}`,
+      );
+    }
+    // 5a. home-base-5igc3.68.5 D8: on the compaction route, this session's
+    // own compactions since Justin last typed in it count too. Compactions of
+    // EARLIER sessions in the chain are not counted: only this session's
+    // starts file is read (the bead's out-of-scope list).
+    let compactions: ChainLevelFacts['compactions'] = {kind: 'skipped'};
+    if (readers.compactions != null) {
+      const counted = await attempt(readers.compactions);
+      const why =
+        'threw' in counted
+          ? counted.threw
+          : counted.value.kind === 'unknown'
+            ? counted.value.reason
+            : null;
+      if ('threw' in counted || counted.value.kind === 'unknown') {
+        return refused(
+          'chainUnknown',
+          `this session's compactions since Justin last typed in it could not be counted: ${why ?? '?'}`,
+        );
+      }
+      compactions = counted.value;
+    }
+    const handoffs = walked.value.unattendedHandoffs;
+    const total =
+      handoffs + (compactions.kind === 'counted' ? compactions.count : 0);
+    if (total >= limits.maxUnattendedHandoffs) {
+      const last = walked.value.links.at(-1);
+      const inChain = `${handoffs} handoff${handoffs === 1 ? '' : 's'} in a row since Justin last typed in this chain (in ${last?.beadId ?? '?'})`;
+      return refused(
+        'tooManyUnattendedHandoffs',
+        compactions.kind === 'counted'
+          ? `${inChain}, plus ${compactions.count} compaction${compactions.count === 1 ? '' : 's'} of this session since he ${compactions.since == null ? 'never typed in it' : `last typed in it (${compactions.since})`}: ${total} in all; the limit is ${limits.maxUnattendedHandoffs}`
+          : `${inChain}; the limit is ${limits.maxUnattendedHandoffs}`,
+      );
+    }
+    chain = walked.value;
+    facts.compactions = compactions;
+  }
+
+  // 5b. The spend quota (home-base-ys9t7.5 D7). Off: skipped inside the
+  // reader. Observe: logged, then on. Enforce: refused.
+  if (readers.quota != null) {
+    const quota = await runQuotaCheck(readers, now);
+    if (quota != null) return quota;
+  }
+
+  return {facts: {...facts, chain, usage: usageFacts}, kind: 'ok'};
+}
+
 /**
  * Every check, in order; the first refusal is the answer. The limits come
  * from componentConfig.thread.handoff (resolveThreadConfig().handoff).
@@ -648,14 +848,8 @@ export async function runHandoffGate(
   const {env, limits, now, readers} = input;
 
   // 1. The kill switch: machine-wide, whatever any config says.
-  const kill = await attempt(readers.killSwitch);
-  if ('threw' in kill) {
-    return refused(
-      'killSwitch',
-      `the kill switch could not be checked: ${kill.threw}`,
-    );
-  }
-  if (kill.value.kind === 'on') return refused('killSwitch', kill.value.reason);
+  const kill = await killSwitchCheck(readers);
+  if (kill != null) return kill;
 
   // 1b. The session guard is registered (home-base-mbnjv.5, epic C8). Without
   // it a subagent could hand off its parent and nothing would stop a raw
@@ -799,101 +993,10 @@ export async function runHandoffGate(
     }
   }
 
-  // 4. Usage, from the hourly samples. componentConfig.thread.handoff.usage
-  // .check false skips it: an off switch for when the hourly /usage sampler
-  // cannot read the panel, so that every handoff would otherwise refuse with
-  // usageUnknown. Absent means check: only an explicit false skips.
-  let usageFacts: HandoffGateFacts['usage'];
-  if (limits.usage.check === false) {
-    usageFacts = {
-      skipped:
-        'componentConfig.thread.handoff.usage.check is false: the usage check was not run',
-    };
-  } else {
-    // home-base-2gi9h.7: with onUnknown allow, an unknown reading passes as
-    // {unknown}, never as a reading; absent or refuse refuses as before.
-    const allowUnknown = limits.usage.onUnknown === 'allow';
-    const usageRead = await attempt(readers.usage);
-    let samples: SamplesRead | null = null;
-    if ('threw' in usageRead) {
-      const detail = `the usage history could not be read: ${usageRead.threw}`;
-      if (!allowUnknown) return refused('usageUnknown', detail);
-      usageFacts = {unknown: detail};
-    } else {
-      samples = usageRead.value;
-      const usage = checkUsage(samples, limits.usage, now);
-      if (usage.ok) {
-        usageFacts = usage.facts;
-      } else if (usage.reason === 'usageUnknown' && allowUnknown) {
-        // A stale reading whose week was already over its ceiling is still
-        // high until that week resets: unknown is not "fine".
-        const staleHigh = staleWeekOverCeiling(samples, limits.usage, now);
-        if (staleHigh != null) {
-          return refused(
-            'usageHigh',
-            `${staleHigh}; the current reading is unknown: ${usage.detail}`,
-          );
-        }
-        usageFacts = {unknown: usage.detail};
-      } else {
-        return refused(usage.reason, usage.detail);
-      }
-    }
-    // 4b. The pacing hold (home-base-jm5kg.17). Behind its own knob, default
-    // off, and after the ceilings: it adds a refusal and replaces nothing.
-    // With the reading unknown the pace is unknown too, and that refuses.
-    if (limits.usage.paceHold === true) {
-      if (samples == null || 'unknown' in usageFacts) {
-        return refused(
-          'paceUnknown',
-          `the week's pace could not be worked out: the usage reading is unknown: ${'unknown' in usageFacts ? usageFacts.unknown : 'the history could not be read'}`,
-        );
-      }
-      const hold = checkPaceHold(samples, limits.usage, now);
-      if (hold != null) return refused(hold.reason, hold.detail);
-    }
-  }
-
-  // 5. Handoffs in a row since Justin last typed in the chain.
-  let chain: HandoffGateFacts['chain'] = {kind: 'skipped'};
-  if (readers.chain != null) {
-    const walked = await attempt(readers.chain);
-    if ('threw' in walked) {
-      return refused(
-        'chainUnknown',
-        `the handoff chain could not be read: ${walked.threw}`,
-      );
-    }
-    if (
-      walked.value.kind === 'unknown' &&
-      saysBeadsLocked(walked.value.reason)
-    ) {
-      return deferredBeadsLocked(
-        `the handoff chain could not be read: ${walked.value.reason}`,
-      );
-    }
-    if (walked.value.kind === 'unknown') {
-      return refused(
-        'chainUnknown',
-        `the handoff chain could not be read: ${walked.value.reason}`,
-      );
-    }
-    if (walked.value.unattendedHandoffs >= limits.maxUnattendedHandoffs) {
-      const last = walked.value.links.at(-1);
-      return refused(
-        'tooManyUnattendedHandoffs',
-        `${walked.value.unattendedHandoffs} handoff${walked.value.unattendedHandoffs === 1 ? '' : 's'} in a row since Justin last typed in this chain (in ${last?.beadId ?? '?'}); the limit is ${limits.maxUnattendedHandoffs}`,
-      );
-    }
-    chain = walked.value;
-  }
-
-  // 5b. The spend quota (home-base-ys9t7.5 D7). Off: skipped inside the
-  // reader. Observe: logged, then on. Enforce: refused.
-  if (readers.quota != null) {
-    const quota = await runQuotaCheck(readers, now);
-    if (quota != null) return quota;
-  }
+  // 4 to 5b. Usage, the pacing hold, the chain and the spend quota: the
+  // chain-level checks, shared with the compaction route (home-base-5igc3.68.5).
+  const level = await chainLevelChecks({limits, now, readers});
+  if (level.kind !== 'ok') return level;
 
   // 6. Live sessions on this machine.
   const live = await attempt(readers.liveSessions);
@@ -923,15 +1026,42 @@ export async function runHandoffGate(
 
   return {
     facts: {
-      chain,
+      chain: level.facts.chain,
       guardPassNote,
       liveSessions: live.value,
       surfaceId: surfaceId === '' ? null : surfaceId,
-      usage: usageFacts,
+      usage: level.facts.usage,
       workspaceId: workspaceId === '' ? null : workspaceId,
     },
     kind: 'pass',
   };
+}
+
+/** The compaction gate's answer: refused, deferred, or what it measured. */
+export type CompactionGateResult =
+  | Exclude<HandoffGateResult, {kind: 'pass'}>
+  | {facts: ChainLevelFacts; kind: 'pass'};
+
+/**
+ * home-base-5igc3.68.5 D8: the gate a NON-mayor handoff by compaction runs
+ * before it writes anything. The chain-level checks only, in runHandoffGate's
+ * order: the kill switch, usage, the pacing hold (only with usage.paceHold
+ * on), the unattended count (the chain walk plus this session's compactions
+ * since Justin last typed), the spend quota (refuses in enforce only). The
+ * tab-only checks never run, because a compaction opens nothing: the guard's
+ * registration and pass, the launch record, the cmux pane and ping, and the
+ * live sessions. Same readers, same functions, same refusal words.
+ */
+export async function runCompactionGate(input: {
+  limits: Pick<HandoffGateLimits, 'maxUnattendedHandoffs' | 'usage'>;
+  now: Date;
+  readers: ChainLevelReaders & Pick<HandoffGateReaders, 'killSwitch'>;
+}): Promise<CompactionGateResult> {
+  const kill = await killSwitchCheck(input.readers);
+  if (kill != null) return kill;
+  const level = await chainLevelChecks(input);
+  if (level.kind !== 'ok') return level;
+  return {facts: level.facts, kind: 'pass'};
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1204,46 @@ export function gateCmuxReaders(input: {
 }
 
 /**
+ * The real kill switch, usage, chain and quota readers: realHandoffGateReaders
+ * spreads them, and the compaction route runs its gate with them
+ * (home-base-5igc3.68.5). `sessionBeadId` null skips the chain (spawn).
+ */
+export function realChainLevelReaders(input: {
+  cwd: string;
+  env: EnvLike;
+  fallbackDbs?: readonly string[];
+  sessionBeadId: string | null;
+}): Pick<
+  HandoffGateReaders,
+  'chain' | 'killSwitch' | 'quota' | 'quotaLog' | 'usage'
+> {
+  const {cwd, env, sessionBeadId} = input;
+  return {
+    chain:
+      sessionBeadId == null
+        ? null
+        : () =>
+            walkUnattendedChain(
+              sessionBeadId,
+              realChainReaders({cwd, env, fallbackDbs: input.fallbackDbs}),
+            ),
+    killSwitch: () => readKillSwitch(env),
+    quota: () =>
+      readQuotaForGate({
+        cwd,
+        env,
+        nowMs: Date.now(),
+        purpose: sessionBeadId == null ? 'spawn' : 'handoff',
+      }),
+    quotaLog: (line) => {
+      const written = appendQuotaLog(line, env);
+      return written.kind === 'failed' ? written.reason : null;
+    },
+    usage: () => readSamples(samplesPath(env)),
+  };
+}
+
+/**
  * The readers `thread handoff` runs the gate with (home-base-mbnjv.2 wires
  * them). `sessionBeadId` null builds the spawn gate's set, with no chain.
  */
@@ -1127,14 +1297,12 @@ export function realHandoffGateReaders(input: {
           setTimeout(resolve, ms);
         }),
     }),
-    chain:
-      sessionBeadId == null
-        ? null
-        : () =>
-            walkUnattendedChain(
-              sessionBeadId,
-              realChainReaders({cwd, env, fallbackDbs: input.fallbackDbs}),
-            ),
+    ...realChainLevelReaders({
+      cwd,
+      env,
+      fallbackDbs: input.fallbackDbs,
+      sessionBeadId,
+    }),
     guard: () => guardRegistration({env, roots: guardRoots}),
     guardPass: () =>
       consumeGuardPass({
@@ -1143,23 +1311,10 @@ export function realHandoffGateReaders(input: {
         sessionId: env.CLAUDE_CODE_SESSION_ID ?? '',
         words: input.commandWords,
       }),
-    killSwitch: () => readKillSwitch(env),
     launchRecord:
       sessionBeadId == null || sessionDb == null
         ? null
         : () => readLaunchRecord({beadId: sessionBeadId, db: sessionDb, env}),
-    quota: () =>
-      readQuotaForGate({
-        cwd,
-        env,
-        nowMs: Date.now(),
-        purpose: sessionBeadId == null ? 'spawn' : 'handoff',
-      }),
-    quotaLog: (line) => {
-      const written = appendQuotaLog(line, env);
-      return written.kind === 'failed' ? written.reason : null;
-    },
-    usage: () => readSamples(samplesPath(env)),
   };
 }
 

@@ -1,5 +1,6 @@
 /**
- * Compaction for mayor sessions (home-base-13h2s.7.1): the scope resolver,
+ * Compaction as a handoff (home-base-13h2s.7.1; every session, mayor or not,
+ * since home-base-5igc3.68.1): the scope resolver,
  * the guidance cap, the PreCompact handler, `thread compact` and `--done`,
  * session-start's addition, the wind-down directive, the dispatcher's
  * PreCompact merge, and install. The br writes are exercised through the
@@ -78,11 +79,27 @@ function testEnv(stateDir: string): Record<string, string | undefined> {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * home-base-5igc3.68.1 (epic home-base-5igc3.68 D1): the mayor label is no
+ * longer required. NEGATIVE CONTROL (run by hand, recorded on that bead): put
+ * the `session-role:mayor` check back in compactScope and every test named
+ * "not a mayor" in this file, thread-compact-trial and thread-compact-real-br
+ * fails; restore it and they pass.
+ */
 describe('compactScope', () => {
   const base = {env: {}, knob: () => true, role: () => MAYOR};
 
-  test('mayor with the knob on', () => {
-    expect(compactScope(base).kind).toBe('mayor');
+  test('a mayor with the knob on is in scope, as before', () => {
+    expect(compactScope(base).kind).toBe('on');
+  });
+
+  test('not a mayor: a readable bead WITHOUT session-role:mayor is in scope, whatever its labels', () => {
+    const scope = compactScope({...base, role: () => NOT_MAYOR});
+    expect(scope.kind).toBe('on');
+    expect(scope.reason).not.toContain('mayor');
+    expect(
+      compactScope({...base, role: () => ({kind: 'read', labels: []})}).kind,
+    ).toBe('on');
   });
 
   test('the knob off is off, and the role is never read', () => {
@@ -100,17 +117,14 @@ describe('compactScope', () => {
     expect(roleRead).toBe(false);
   });
 
-  test('a non-mayor session is off', () => {
-    expect(compactScope({...base, role: () => NOT_MAYOR}).kind).toBe('off');
-  });
-
-  test('a role that cannot be read is off, never mayor, and says so', () => {
+  test('a session bead that cannot be read is off, never on, and says why', () => {
     const scope = compactScope({
       ...base,
       role: () => ({kind: 'unreadable', reason: 'br is locked'}),
     });
     expect(scope.kind).toBe('off');
     expect(scope.reason).toContain('br is locked');
+    expect(scope.reason).toContain("this session's bead could not be read");
     const thrown = compactScope({
       ...base,
       role: () => {
@@ -233,16 +247,28 @@ describe('thread compact-guidance --hook (PreCompact)', () => {
     expect(existsSync(compactHookLogPath(testEnv(state), SID))).toBe(false);
   });
 
-  test('knob on, NOT a mayor: prints nothing', async () => {
+  test('knob on, not a mayor: the same guidance as a mayor, and one log line', async () => {
     const state = tempDir();
+    const env = testEnv(state);
+    const asMayor = await runCompactGuidanceHook({
+      env: testEnv(tempDir()),
+      readKnob: () => true,
+      readRole: () => MAYOR,
+      stdin: payload(),
+    });
     const result = await runCompactGuidanceHook({
-      env: testEnv(state),
+      env,
+      now: new Date('2026-12-13T12:00:00Z'),
       readKnob: () => true,
       readRole: () => NOT_MAYOR,
       stdin: payload(),
     });
-    expect(result.stdout).toBe('');
     expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('8. Identifiers.');
+    expect(result.stdout).toBe(asMayor.stdout);
+    expect(
+      readFileSync(compactHookLogPath(env, SID), 'utf8').trim().split('\n'),
+    ).toHaveLength(1);
   });
 
   test('knob on, mayor: plain guidance plus the saved note, and one log line', async () => {
@@ -502,20 +528,38 @@ describe('thread compact (D3c: folded into thread handoff) and --done (D5)', () 
       expect(calls).toEqual({answers: [], notes: [], questions: 0});
       expect(existsSync(join(state, 'compactions'))).toBe(false);
     });
-
-    test(`knob on, NOT a mayor: ${done ? '--done' : 'prepare'} exits 2 and writes nothing`, async () => {
-      const {calls, deps} = fakeDeps({knob: true, role: 'other'});
-      const result = await runThreadCompact({
-        deps,
-        done,
-        env: testEnv(tempDir()),
-        note: 'x',
-        sessionId: SID,
-      });
-      expect(result.exitCode).toBe(2);
-      expect(calls).toEqual({answers: [], notes: [], questions: 0});
-    });
   }
+
+  test('knob on, not a mayor: --done is accepted: answers, notes #N (trigger) and prints the block', async () => {
+    const state = tempDir();
+    const env = testEnv(state);
+    mkdirSync(join(state, 'compactions'), {recursive: true});
+    writeFileSync(
+      preparedStatePath(env, SID),
+      JSON.stringify({askId: 'hb-q1', note: 'x', preparedAt: 'y'}),
+    );
+    const {calls, deps} = fakeDeps({
+      knob: true,
+      role: 'other',
+      transcript: transcriptWith(['manual']),
+    });
+    const result = await runThreadCompact({
+      deps,
+      done: true,
+      env,
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.stderr).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(calls.answers).toEqual(['hb-q1']);
+    expect(calls.notes).toEqual(['continued by compaction #1 (manual)']);
+    expect(result.stdout).toContain(
+      'Recorded on hb-s1: continued by compaction #1 (manual).',
+    );
+    expect(result.stdout).toContain('🤝 **HANDOFF** block (note: x)');
+    expect(existsSync(preparedStatePath(env, SID))).toBe(false);
+  });
 
   test('no session bead: exit 2', async () => {
     const {deps} = fakeDeps({knob: true, role: 'none'});
@@ -741,9 +785,7 @@ describe('--done and the Claude Code sandbox (home-base-13h2s.7.12)', () => {
         sessionId: SID,
       });
       expect(result.exitCode).toBe(2);
-      expect(result.stderr).toContain(
-        'whether this is a mayor session is unknown',
-      );
+      expect(result.stderr).toContain("this session's bead could not be read");
       expect(result.stderr).toContain(cause);
       expect(result.stderr.endsWith(`. ${HINT}\n`)).toBe(true);
       expect(calls).toEqual(NONE);
@@ -816,15 +858,17 @@ describe('--done and the Claude Code sandbox (home-base-13h2s.7.12)', () => {
   });
 
   test('a refusal or failure the sandbox did not cause carries no hint', async () => {
-    const notMayor = await runThreadCompact({
-      deps: fakeDeps({knob: true, role: 'other'}).deps,
+    // home-base-5igc3.68.1: a non-mayor is no longer refused, so the knob off
+    // is the refusal the sandbox did not cause.
+    const knobOff = await runThreadCompact({
+      deps: fakeDeps({knob: false, role: 'other'}).deps,
       done: true,
       env: testEnv(tempDir()),
       note: null,
       sessionId: SID,
     });
-    expect(notMayor.exitCode).toBe(2);
-    expect(notMayor.stderr).not.toContain('sandbox');
+    expect(knobOff.exitCode).toBe(2);
+    expect(knobOff.stderr).not.toContain('sandbox');
 
     const noBead = await runThreadCompact({
       deps: fakeDeps({knob: true, role: 'none'}).deps,
@@ -862,6 +906,61 @@ describe('--done and the Claude Code sandbox (home-base-13h2s.7.12)', () => {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * home-base-13h2s.7.13: `--done` said "Recorded on <bead>" even when the bead
+ * note was not written. NEGATIVE CONTROL (run by hand, recorded on
+ * home-base-5igc3.68.1): put back the unconditional push of "Recorded on …"
+ * in compactDone and the first test fails on `not.toContain('Recorded on')`.
+ */
+describe('--done never says it recorded a note it did not write (home-base-13h2s.7.13)', () => {
+  test('the note write failed: stdout says it was NOT recorded, never "Recorded on", and the exit stays 1', async () => {
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'other',
+      transcript: transcriptWith(['manual']),
+    });
+    const result = await runThreadCompact({
+      deps: {
+        ...deps,
+        appendBeadNote: () =>
+          Promise.resolve({ok: false, reason: 'br update failed: disk full'}),
+      },
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).not.toContain('Recorded on');
+    expect(result.stdout).toContain(
+      '⚠️ NOT recorded on hb-s1: the note "continued by compaction #1 (manual)" was not written (the error is on stderr), and this command exits 1.',
+    );
+    expect(result.stderr).toContain(
+      "the session bead's note was not written: br update failed: disk full",
+    );
+  });
+
+  test('the note write succeeded: the same "Recorded on" line as before', async () => {
+    const {deps} = fakeDeps({
+      knob: true,
+      role: 'mayor',
+      transcript: transcriptWith(['auto']),
+    });
+    const result = await runThreadCompact({
+      deps,
+      done: true,
+      env: testEnv(tempDir()),
+      note: null,
+      sessionId: SID,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(
+      'Recorded on hb-s1: continued by compaction #1 (auto).',
+    );
+    expect(result.stdout).not.toContain('NOT recorded');
+  });
+});
+
 describe('session-start after a compaction (D5)', () => {
   const start = (
     readKnob: () => boolean,
@@ -893,15 +992,23 @@ describe('session-start after a compaction (D5)', () => {
     });
   });
 
-  test('knob on, not a mayor: adds nothing', async () => {
-    expect(
-      (
-        await start(
-          () => true,
-          () => NOT_MAYOR,
-        )
-      ).forClaude,
-    ).toBeNull();
+  test('knob on, not a mayor: the same factual context as a mayor', async () => {
+    const added = await start(
+      () => true,
+      () => NOT_MAYOR,
+    );
+    expect(added.forClaude).toContain(
+      'This session continued by compaction #1 at',
+    );
+    expect(added.forClaude).toContain('thread compact --done');
+  });
+
+  test('knob on, a session bead that cannot be read: adds nothing', async () => {
+    const added = await start(
+      () => true,
+      () => ({kind: 'unreadable', reason: 'br is locked'}),
+    );
+    expect(added).toEqual({forClaude: null, forJustin: null});
   });
 
   test('another source adds nothing', async () => {

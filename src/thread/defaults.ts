@@ -395,9 +395,10 @@ export type HandoffUsageUnknownMode =
  */
 export const HANDOFF_DEFAULTS = {
   autoPickup: false,
-  // home-base-13h2s.7 D1: a MAYOR session may continue by compaction
-  // (`thread compact`, the PreCompact guidance, the after-compaction context,
-  // the compaction wind-down directive). Off: everything is as before.
+  // home-base-13h2s.7 D1: a session may continue by compaction (`thread
+  // handoff` by compaction, the PreCompact guidance, the after-compaction
+  // context); every session whose bead can be read since home-base-5igc3.68.1,
+  // mayor sessions only before. Off: everything is as before.
   compact: false,
   maxLiveSessions: 25,
   maxUnattendedHandoffs: 3,

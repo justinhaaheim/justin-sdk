@@ -669,3 +669,185 @@ describe('recordJson: an fyi carries its detail, a reply never does (home-base-q
     expect(json.detail).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// home-base-5igc3.77 step 1 (F3): questions closed inside the window in a
+// session the window hides by age are printed in `closedInHiddenSessions`.
+// Kept in this file for its world: a session the window hides (finishedTurn)
+// read at LATER. br writes a real closing time, so each test sets the
+// export's `closed_at` by hand to a time inside or before the window.
+// NEGATIVE CONTROL (run 2026-12-11, in the bead's notes): with the
+// `hiddenClosedOf` call in readInboxOnce removed, the first test fails on the
+// missing session.
+// ---------------------------------------------------------------------------
+
+/** A P4 question of the session, closed with `reason`. */
+async function closedQuestion(
+  w: World,
+  sessionId: string,
+  question: string,
+  reason: string,
+): Promise<string> {
+  const asked = await fileAsk({
+    approve: false,
+    context: [],
+    cwd: w.repo,
+    default: null,
+    do: false,
+    env: envOf(w, sessionId),
+    header: null,
+    options: [],
+    priority: '4',
+    question,
+    recommend: null,
+    sessionId: null,
+    to: null,
+  });
+  if (asked.kind !== 'filed') throw new Error(JSON.stringify(asked));
+  const closing = runBr(w.repo, ['close', asked.id, '--reason', reason]);
+  if (!closing.ok) throw new Error(`br close: ${closing.reason ?? '?'}`);
+  return asked.id;
+}
+
+/**
+ * Each named bead's export line given that `closed_at`, after every br write
+ * (br rewrites the whole export on each write, so a patch made earlier is
+ * lost).
+ */
+function setClosedAt(w: World, closedAt: Record<string, string>): void {
+  const exportPath = join(w.repo, '.beads', 'issues.jsonl');
+  const lines = readFileSync(exportPath, 'utf8').split('\n');
+  let found = 0;
+  const patched = lines.map((line) => {
+    if (line.trim() === '') return line;
+    const issue = JSON.parse(line) as Record<string, unknown>;
+    const at = typeof issue.id === 'string' ? closedAt[issue.id] : undefined;
+    if (at == null) return line;
+    found += 1;
+    return JSON.stringify({...issue, closed_at: at});
+  });
+  const wanted = Object.keys(closedAt).length;
+  if (found !== wanted) throw new Error(`${found} of ${wanted} export lines`);
+  writeFileSync(exportPath, patched.join('\n'));
+}
+
+type HiddenJson = {
+  days: number;
+  sessions: {
+    questions:
+      | {closeReason: null | string; closedAt: null | string; id: string}[]
+      | null;
+    reason: null | string;
+    sessionBeadId: null | string;
+    sessionId: string;
+    statusKind: string;
+  }[];
+};
+
+async function hiddenKeyLater(w: World): Promise<HiddenJson | null> {
+  const inbox = await readInbox({
+    cwd: w.repo,
+    days: 30,
+    env: w.env,
+    now: LATER,
+    repo: null,
+  });
+  if (inbox.kind !== 'read') throw new Error(inbox.reason);
+  const json = JSON.parse(JSON.stringify(inboxJson(inbox.read))) as {
+    closedInHiddenSessions: HiddenJson | null;
+  };
+  return json.closedInHiddenSessions;
+}
+
+describe('thread inbox --json: closedInHiddenSessions (home-base-5igc3.77 step 1)', () => {
+  test('a hidden session: its question closed inside the window is in the key; one closed before the window is not', async () => {
+    const w = world([SESSION_A]);
+    const inside = await closedQuestion(
+      w,
+      SESSION_A,
+      'Keep the old export?',
+      'answer: yes',
+    );
+    const before = await closedQuestion(
+      w,
+      SESSION_A,
+      'Rename the export?',
+      'answer: no',
+    );
+    setClosedAt(w, {
+      [before]: '2030-01-10T09:00:00.000Z',
+      [inside]: '2030-02-20T09:00:00.000Z',
+    });
+    finishedTurn(w, SESSION_A);
+
+    const key = await hiddenKeyLater(w);
+    expect(key?.days).toBe(30);
+    expect(key?.sessions.map((s) => s.sessionId)).toEqual([SESSION_A]);
+    const [session] = key?.sessions ?? [];
+    expect(session?.sessionBeadId).toBe(w.beadOf[SESSION_A] ?? '?');
+    expect(session?.statusKind).toBe('answered');
+    expect(session?.reason).toBeNull();
+    expect(session?.questions?.map((q) => q.id)).toEqual([inside]);
+    expect(session?.questions?.[0]?.closeReason).toBe('answer: yes');
+    expect(session?.questions?.[0]?.closedAt).toBe('2030-02-20T09:00:00.000Z');
+    expect(JSON.stringify(key)).not.toContain(before);
+  });
+
+  test('a session the window shows is not in the key, though its question closed inside the window', async () => {
+    const w = world([SESSION_A]);
+    const inside = await closedQuestion(
+      w,
+      SESSION_A,
+      'Keep the old export?',
+      'answer: yes',
+    );
+    setClosedAt(w, {[inside]: '2030-02-20T09:00:00.000Z'});
+    // Its last turn inside the window: shown, so its question is the row's.
+    w.atOf[SESSION_A] = '2030-02-25T09:00:00.000Z';
+    finishedTurn(w, SESSION_A);
+
+    const key = await hiddenKeyLater(w);
+    expect(key).toEqual({days: 30, sessions: []});
+  });
+
+  test('a hidden session with no question closed inside the window is not listed', async () => {
+    const w = world([SESSION_A]);
+    const before = await closedQuestion(
+      w,
+      SESSION_A,
+      'Rename the export?',
+      'answer: no',
+    );
+    setClosedAt(w, {[before]: '2030-01-10T09:00:00.000Z'});
+    finishedTurn(w, SESSION_A);
+    const {read} = await laterInbox(w);
+    // Hidden by age, as in the first test, so the empty key is the rule.
+    expect(read.hiddenByAge).toEqual({answered: 1});
+    expect(await hiddenKeyLater(w)).toEqual({days: 30, sessions: []});
+  });
+
+  test('a read built by hand prints the key as null: not read, never an empty list', () => {
+    const json = inboxJson({
+      beforeRestart: {ok: false, reason: 'not read'},
+      corrupt: [],
+      hiddenByAge: {},
+      indexPath: '/nowhere',
+      inputDrafts: {kind: 'failed', reason: 'not read'},
+      missing: false,
+      panes: {ok: false, reason: 'not looked up'},
+      readMarks: {kind: 'read'},
+      rows: [],
+      sessionDirt: [],
+      testSessions: [],
+      untracked: {
+        devRoot: '/nowhere',
+        failures: [],
+        oldReports: null,
+        outsideRoot: {directories: 0, sessions: 0},
+        unattributed: [],
+        unplaced: 0,
+      },
+    });
+    expect(json.closedInHiddenSessions).toBeNull();
+  });
+});

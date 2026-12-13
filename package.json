@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.88.2",
+  "version": "0.89.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -20,6 +20,8 @@
     "refresh:chain-cost-summary": "bun scripts/refresh-chain-cost-summary.ts",
     "test:budget-brake:controls": "bun scripts/budget-brake-controls.ts",
     "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
+    "test:session-tracked:controls": "bun scripts/session-tracked-controls.ts",
+    "judge:tracked": "bun scripts/judge-tracked.ts",
     "test:mod-report:controls": "bun scripts/mod-report-controls.ts",
     "test:e2e-fixture:controls": "bun scripts/e2e-justin-loop-fixture-controls.ts",
     "time:chain-cost": "bun scripts/time-chain-cost.ts",
@@ -52,6 +54,8 @@
     "repro:lost-exit": "bun scripts/repro-lost-exit.ts",
     "tmp:restore-threads-k0b8n19": "bun scripts/restore-thread-records.ts th-fs3 th-ttp th-mq0 --from 1b912a6~1 --damaged-at 1b912a6",
     "tmp:migrate-ask-parents": "bun scripts/migrate-ask-parents.ts",
+    "tmp:continue-read-timing": "bun scripts/continue-read-timing.ts",
+    "tmp:continue-read-compare": "bun scripts/continue-read-compare.ts",
     "test:transcript-fold:replay": "bun scripts/replay-transcript-fold.ts"
   },
   "exports": {
@@ -76,6 +80,8 @@
     "./review-ledger": "./src/review-ledger.ts",
     "./session-cost": "./src/session-cost.ts",
     "./session-glyphs": "./src/session-glyphs.ts",
+    "./session-tracked": "./src/thread/session-tracked.ts",
+    "./session-tracked-read": "./src/thread/session-tracked-read.ts",
     "./signing-guard": "./src/signing-guard.ts",
     "./sweep": "./src/sweep.ts",
     "./thread-config": "./src/thread/config.ts",

@@ -890,6 +890,7 @@ function headsUpOne(input: {
     budgetUsd: budget.budgetUsd,
     graceMinutes: knobs.attendedGraceMinutes,
     isMayor: verdict.isMayor,
+    mode: knobs.mode,
     percent,
     scope: budget.scope,
     spentAtLeast: budget.spentAtLeast,

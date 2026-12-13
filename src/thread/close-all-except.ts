@@ -301,6 +301,94 @@ function ms(iso: string | null): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+/**
+ * home-base-5igc3.80 D1: how sessionKeeps judges whether one session is
+ * tracked, shared with the statusline's tracked judgment (session-tracked.ts)
+ * so the two can never disagree. `code` is the D2 code of each keep.
+ */
+export type SessionTracking =
+  /** A tracked row whose session bead loaded (its flags were read). */
+  | {flags: ChainFlags; found: SessionFacts; kind: 'tracked'}
+  /** No inbox row: sessionKeeps keeps the session for this reason alone (K9). */
+  | {
+      code: 'index-partial' | 'no-session-bead' | 'test-session';
+      kind: 'noRow';
+      reason: KeepReason;
+    }
+  /** A row whose tracking is not proven: sessionKeeps keeps it for this reason, then runs its other rules. */
+  | {
+      code: 'bead-not-loaded' | 'no-session-bead';
+      found: SessionFacts;
+      kind: 'row';
+      reason: KeepReason;
+    };
+
+/** The tracking half of sessionKeeps (K9, K2 e, unread marks), for one session. */
+export function sessionTrackingKeep(
+  sessionId: string,
+  facts: Extract<SessionFactsRead, {kind: 'read'}>,
+): SessionTracking {
+  const key = sessionId.toLowerCase();
+  const found = facts.bySession.get(key);
+  if (found == null) {
+    // K9: a missing row never lets a workspace close.
+    if (facts.testSessions.has(key)) {
+      return {
+        code: 'test-session',
+        kind: 'noRow',
+        reason: {
+          cause: 'unreadFact',
+          kind: 'unknown',
+          text: `unknown: session ${key} is a test session, which the inbox leaves out, so its marks and activity were not read`,
+        },
+      };
+    }
+    if (facts.partial != null) {
+      return {
+        code: 'index-partial',
+        kind: 'noRow',
+        reason: {
+          cause: 'unreadFact',
+          kind: 'unknown',
+          text: `unknown: session ${key} has no inbox row, and the inbox load was partial (${facts.partial})`,
+        },
+      };
+    }
+    return {
+      code: 'no-session-bead',
+      kind: 'noRow',
+      reason: {
+        kind: 'untracked',
+        text: `untracked: session ${key} has no session bead and no inbox row, so nothing would let you find it again`,
+      },
+    };
+  }
+  if (!found.tracked) {
+    return {
+      code: 'no-session-bead',
+      found,
+      kind: 'row',
+      reason: {
+        kind: 'untracked',
+        text: `untracked: session ${key} has no session bead, so nothing would let you find it again`,
+      },
+    };
+  }
+  if (found.flags == null) {
+    return {
+      code: 'bead-not-loaded',
+      found,
+      kind: 'row',
+      reason: {
+        cause: 'unreadFact',
+        kind: 'unknown',
+        text: `unknown: the marks of session ${key} could not be read (${found.unreadable ?? 'its session bead was not loaded'})`,
+      },
+    };
+  }
+  return {flags: found.flags, found, kind: 'tracked'};
+}
+
 /** K2 (b), (c), (e), (f) and K3 for one live session. */
 export function sessionKeeps(
   sessionId: string,
@@ -308,66 +396,33 @@ export function sessionKeeps(
   input: {keepActiveMs: number; keepActiveText: string; now: Date},
 ): KeepReason[] {
   const key = sessionId.toLowerCase();
-  const found = facts.bySession.get(key);
-  if (found == null) {
-    // K9: a missing row never lets a workspace close.
-    if (facts.testSessions.has(key)) {
-      return [
-        {
-          cause: 'unreadFact',
-          kind: 'unknown',
-          text: `unknown: session ${key} is a test session, which the inbox leaves out, so its marks and activity were not read`,
-        },
-      ];
-    }
-    if (facts.partial != null) {
-      return [
-        {
-          cause: 'unreadFact',
-          kind: 'unknown',
-          text: `unknown: session ${key} has no inbox row, and the inbox load was partial (${facts.partial})`,
-        },
-      ];
-    }
-    return [
-      {
-        kind: 'untracked',
-        text: `untracked: session ${key} has no session bead and no inbox row, so nothing would let you find it again`,
-      },
-    ];
-  }
+  const tracking = sessionTrackingKeep(sessionId, facts);
+  if (tracking.kind === 'noRow') return [tracking.reason];
+  const {found} = tracking;
   const out: KeepReason[] = [];
   const nowMs = input.now.getTime();
-  if (!found.tracked) {
-    out.push({
-      kind: 'untracked',
-      text: `untracked: session ${key} has no session bead, so nothing would let you find it again`,
-    });
-  } else if (found.flags == null) {
-    out.push({
-      cause: 'unreadFact',
-      kind: 'unknown',
-      text: `unknown: the marks of session ${key} could not be read (${found.unreadable ?? 'its session bead was not loaded'})`,
-    });
+  if (tracking.kind === 'row') {
+    out.push(tracking.reason);
   } else {
-    if (found.flags.labels.length > 0) {
+    const {flags} = tracking;
+    if (flags.labels.length > 0) {
       out.push({
         kind: 'marked',
-        text: `marked: session ${key}'s chain carries ${found.flags.emoji.join(' ')}`,
+        text: `marked: session ${key}'s chain carries ${flags.emoji.join(' ')}`,
       });
     }
-    if (found.flags.undecodable.length > 0) {
+    if (flags.undecodable.length > 0) {
       out.push({
         cause: 'unreadFact',
         kind: 'unknown',
-        text: `unknown: session ${key}'s chain carries mark labels that do not decode (${found.flags.undecodable.map((entry) => entry.label).join(', ')})`,
+        text: `unknown: session ${key}'s chain carries mark labels that do not decode (${flags.undecodable.map((entry) => entry.label).join(', ')})`,
       });
     }
-    if (found.flags.problems.length > 0) {
+    if (flags.problems.length > 0) {
       out.push({
         cause: 'unreadFact',
         kind: 'unknown',
-        text: `unknown: the marks of part of session ${key}'s chain could not be read (${found.flags.problems.join('; ')})`,
+        text: `unknown: the marks of part of session ${key}'s chain could not be read (${flags.problems.join('; ')})`,
       });
     }
   }

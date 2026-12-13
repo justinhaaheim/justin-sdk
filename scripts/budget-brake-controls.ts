@@ -124,6 +124,27 @@ const CONTROLS: Control[] = [
     name: 'NC13 the brake never records a pause (home-base-5pvrz.5)',
     replace: 'false;',
   },
+  {
+    expectFail: 'notify mode: the 100 % heads-up says nothing pauses',
+    file: NOTICE,
+    find: "if (input.mode === 'enforce') {",
+    name: 'NC14 the 100 % line is mode-blind again: notify is told tool calls will pause (home-base-5igc3.68.2)',
+    replace: 'if (true) {',
+  },
+  {
+    expectFail: 'enforce mode: the 100 % heads-up names the pause',
+    file: NOTICE,
+    find: "if (input.mode === 'enforce') {",
+    name: 'NC15 enforce is told nothing pauses (home-base-5igc3.68.2)',
+    replace: 'if (false) {',
+  },
+  {
+    expectFail: 'a mayor chain in notify mode gets the same mayor line',
+    file: NOTICE,
+    find: 'if (input.isMayor) return',
+    name: 'NC16 a mayor chain gets the non-mayor 100 % line (home-base-5igc3.68.2)',
+    replace: 'if (input.isMayor && false) return',
+  },
 ];
 
 const root = join(import.meta.dir, '..');

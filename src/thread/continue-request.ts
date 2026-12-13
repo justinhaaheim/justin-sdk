@@ -10,11 +10,15 @@
  * the session's mod heartbeat is missing or older than HEARTBEAT_MAX_AGE_MS,
  * when the session's questions cannot be read (B5: unknown is never "nothing
  * blocking", critical rule 7), and when a named question is not a question of
- * the session closed as answered. A still-open blocking question does NOT
+ * the session closed as answered. Since home-base-5igc3.75 S3 the questions
+ * are the WHOLE chain's (`unitReadOf`, through `blockingUnits`): every member
+ * session's, a question left on an earlier one marked so in the message, and
+ * a list that is not whole (W1 to W5) refuses. A still-open blocking question does NOT
  * refuse (Q581, default a): the message lists it and tells the session not to
  * go past it.
  *
- * The blocking rule, B1 to B4, is written once here (`blockingOf`).
+ * The blocking rule, B1 to B4, is written once in blocking-units.ts
+ * (`blockingOf`, moved there by home-base-5igc3.75 S1).
  *
  * The request is `<threads state dir>/continue-requests/<session id>.json`,
  * written atomically (a temp file in the same folder, then a rename), and
@@ -23,22 +27,27 @@
  * whichever rename succeeds wins.
  */
 
+import type {BeadLabelsRead, IndexedSessionBead} from './chain-members';
 import type {EnvLike} from './paths';
+import type {InboxRow} from './session-inbox';
+import type {SessionIndexRead} from './session-index';
 import type {TreeIssue} from './session-tree';
 
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
 import {answerFrom, isAnswered} from './answer-store';
+import {ARCHIVED_LABEL, ARCHIVED_PREFIX, parseAsk} from './ask-format';
 import {
-  ARCHIVED_LABEL,
-  ARCHIVED_PREFIX,
-  type AskForm,
-  DEFAULT_JUDGED_LABEL,
-  DEFAULT_WAITS_LABEL,
-  parseAsk,
-  RISKY_DEFAULT_LABEL,
-} from './ask-format';
+  type Blocking,
+  blockingOf,
+  blockingUnits,
+  type ChainQuestion,
+  chainQuestionOfInput,
+  type IndexRead,
+  questionStateOf,
+  type UnitSessionInput,
+} from './blocking-units';
 import {buildContinueMessage, type ListedQuestion} from './continue-message';
 import {probeErrorMessage, threadsStateDir} from './paths';
 import {parseShortId, questionIdOf, shortIdText} from './question-ids';
@@ -75,115 +84,153 @@ export function continueHeartbeatPath(env: EnvLike, sessionId: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// The blocking rule (design section 3), written once
-// ---------------------------------------------------------------------------
-
-/** One question of the session as this command reads it. */
-export interface ChainQuestion {
-  /** His recorded answer (`answer: …` close reason); null when not answered. */
-  answer: null | string;
-  beadId: string;
-  /** The ask's default: none, a text, or null when the ask does not parse. */
-  defaultKind: 'none' | 'text' | null;
-  /** The ask's form; null when the ask does not parse. */
-  form: AskForm | null;
-  /** What he reads and types: `Q<n>`, or the bead id. */
-  id: string;
-  labels: readonly string[];
-  priority: null | number;
-  state: 'answered' | 'archivedUnanswered' | 'closedOther' | 'open';
-  title: string;
-}
-
-export type BlockingRule = 'B1' | 'B2' | 'B3' | 'B4';
-
-export interface Blocking {
-  rule: BlockingRule;
-  why: string;
-}
-
-/** True with the risky label, false with default-judged and no risky label, else unknown. */
-export function riskyOf(labels: readonly string[]): boolean | null {
-  if (labels.includes(RISKY_DEFAULT_LABEL)) return true;
-  if (labels.includes(DEFAULT_JUDGED_LABEL)) return false;
-  return null;
-}
-
-/**
- * Whether a question holds the session back (section 3), and by which rule.
- * Null: not blocking. Only open questions and those archived without an
- * answer can block; an answered or otherwise closed question never does.
- *
- * - B1: open at P0 or P1.
- * - B2: open with a priority that is not known.
- * - B3: open with a default marked risky; or, on a P2 or P3, riskiness not
- *   known with a text default, or with an ask that does not parse (its
- *   default is then not known either). A `do` question and a
- *   `default-waits` question are exempt from the unknown case only: no
- *   session takes their default (section 3 lists both as not blocking).
- * - B4: archived without an answer at P0, P1, an unknown priority, or with a
- *   risky default.
- */
-export function blockingOf(question: ChainQuestion): Blocking | null {
-  const risky = riskyOf(question.labels);
-  if (question.state === 'archivedUnanswered') {
-    if (question.priority == null) {
-      return {
-        rule: 'B4',
-        why: 'archived without an answer, priority not known',
-      };
-    }
-    if (question.priority <= 1) {
-      return {
-        rule: 'B4',
-        why: `archived without an answer at P${question.priority}`,
-      };
-    }
-    if (risky === true) {
-      return {
-        rule: 'B4',
-        why: 'archived without an answer, with a risky default',
-      };
-    }
-    return null;
-  }
-  if (question.state !== 'open') return null;
-  if (question.priority == null) {
-    return {rule: 'B2', why: 'its priority is not known'};
-  }
-  if (question.priority <= 1) {
-    return {rule: 'B1', why: `open at P${question.priority}`};
-  }
-  if (risky === true) {
-    return {rule: 'B3', why: 'its default is marked risky'};
-  }
-  const exempt =
-    question.form === 'do' || question.labels.includes(DEFAULT_WAITS_LABEL);
-  if (
-    risky == null &&
-    !exempt &&
-    (question.priority === 2 || question.priority === 3) &&
-    question.defaultKind !== 'none'
-  ) {
-    return {
-      rule: 'B3',
-      why:
-        question.defaultKind === 'text'
-          ? 'whether its default is risky is not known'
-          : 'its ask could not be read, so its default is not known',
-    };
-  }
-  return null;
-}
-
-// ---------------------------------------------------------------------------
 // Reading the session's questions
 // ---------------------------------------------------------------------------
 
-/** The session's questions, or why they cannot be known (B5). */
-export type ChainRead =
-  | {kind: 'read'; questions: ChainQuestion[]}
-  | {kind: 'unreadable'; reason: string};
+/** A question of the unit, and whether it sits on an earlier session of the chain (J3 a). */
+export type UnitChainQuestion = ChainQuestion & {
+  leftOnEarlierSession?: boolean;
+};
+
+/**
+ * home-base-5igc3.87: which read gave the questions, so a slow run can be
+ * explained: `chain` loaded only the named session's chain, `whole` read the
+ * whole inbox, and `wholeBecause` says why.
+ */
+export interface QuestionsReadWith {
+  read: 'chain' | 'whole';
+  /** Sessions the inbox read loaded; null when it failed. */
+  sessionsLoaded: null | number;
+  /** Why the whole inbox was read; null for the chain read. */
+  wholeBecause: null | string;
+}
+
+/** The unit's questions, every member's, or why they cannot be known (B5, W1 to W5). */
+export type ChainRead = (
+  | {kind: 'read'; questions: UnitChainQuestion[]}
+  | {kind: 'unreadable'; reason: string}
+) & {
+  /** Which read gave them; absent from a read built by hand (the seam). */
+  readWith?: QuestionsReadWith;
+};
+
+/**
+ * home-base-5igc3.75 S3: the questions of the WHOLE unit the named session
+ * heads, through `blockingUnits` (design section 3), not only the head's.
+ * Every member's questions, each bead once (the head's copy first); a
+ * listed-state question another unit placed is left to that unit. When the
+ * unit's list is not whole (any of W1 to W5 failed), unreadable with every
+ * failing check's reasons: the session is never told a list that may be
+ * short. A session that heads no unit (handed off, Done, Archived, not in the
+ * load) is unreadable too.
+ */
+export function unitReadOf(input: {
+  index: IndexRead;
+  sessionId: string;
+  sessions: readonly UnitSessionInput[];
+}): ChainRead {
+  const wanted = input.sessionId.toLowerCase();
+  const units = blockingUnits({
+    chainKeyOf: () => null,
+    index: input.index,
+    sessions: input.sessions,
+  });
+  const unit = units.units.find(
+    (candidate) => candidate.head.sessionId.toLowerCase() === wanted,
+  );
+  if (unit == null) {
+    const known = input.sessions.some(
+      (session) => session.sessionId.toLowerCase() === wanted,
+    );
+    return {
+      kind: 'unreadable',
+      reason: known
+        ? `session ${input.sessionId} is not the newest session of an unfinished piece of work in this load (it handed off, or is marked Done or Archived), so which questions block its work is not known`
+        : `session ${input.sessionId} is not in the sessions index, so its questions are not known`,
+    };
+  }
+  if (!unit.whole) {
+    const failing = unit.checks
+      .filter((check) => !check.ok)
+      .map((check) => `${check.id}: ${check.reasons.join('; ')}`);
+    return {
+      kind: 'unreadable',
+      reason: `the list of questions blocking this work may be incomplete, so the session is not told: ${failing.join('; ')}`,
+    };
+  }
+  const leftOf = new Map(
+    unit.questions.map((question) => [
+      question.beadId,
+      question.leftOnEarlierSession,
+    ]),
+  );
+  const byId = new Map(
+    input.sessions.map((session) => [session.sessionId, session]),
+  );
+  const seen = new Set<string>();
+  const questions: UnitChainQuestion[] = [];
+  for (const memberId of unit.memberSessionIds) {
+    const member = byId.get(memberId);
+    for (const question of member?.model?.questions ?? []) {
+      if (seen.has(question.id)) continue;
+      const state = questionStateOf(question);
+      const listedState = state === 'open' || state === 'archivedUnanswered';
+      // A listed-state question placed in another unit is that unit's.
+      if (listedState && !leftOf.has(question.id)) continue;
+      seen.add(question.id);
+      questions.push({
+        ...chainQuestionOfInput(question),
+        leftOnEarlierSession: listedState
+          ? leftOf.get(question.id) === true
+          : memberId !== unit.head.sessionId,
+      });
+    }
+  }
+  return {kind: 'read', questions};
+}
+
+/** One inbox row as `blockingUnits` reads it (the triage CLI's `unitSessionOf`, from the SDK's own row). */
+export function unitSessionOfRow(row: InboxRow): UnitSessionInput {
+  const model = row.loaded?.model ?? null;
+  const bead = model?.beads.session ?? null;
+  const incomplete = row.card.questionsIncomplete;
+  return {
+    beadId: row.sessionBeadId,
+    createdAt: bead?.createdAt ?? null,
+    labels: bead?.labels ?? [],
+    lastActivityAt: row.lastActivityAt,
+    model:
+      model == null
+        ? null
+        : {
+            beadsProblems: model.beads.problems,
+            exportBehind: model.exportBehind != null,
+            questions: model.beads.questions.map((question) => ({
+              closeReason: question.closeReason,
+              description: question.description,
+              id: question.id,
+              labels: question.labels,
+              priority: question.priority,
+              status: question.status,
+              title: question.title,
+            })),
+            sessionBeadFound: bead != null,
+            sessionMissing: model.beads.sessionMissing,
+          },
+    pickup:
+      incomplete === undefined
+        ? {
+            kind: 'unknown',
+            reason:
+              'the inbox card does not carry questionsIncomplete, so whether its handoff pickup is done is not known',
+          }
+        : {kind: 'read', words: incomplete},
+    section: row.section,
+    sessionId: row.sessionId,
+    tracked: row.tracked,
+    unreadable: row.unreadable,
+  };
+}
 
 /** One question bead as a ChainQuestion. */
 export function chainQuestionOf(issue: TreeIssue): ChainQuestion {
@@ -222,16 +269,34 @@ export function chainQuestionOf(issue: TreeIssue): ChainQuestion {
 }
 
 /**
- * The real read: the inbox, once, for this one session (readInbox with
- * `sessionIds`, no pane lookup, so no cmux call). Every way the questions may
- * be incomplete is B5.
+ * The seams of `readSessionQuestions` (home-base-5igc3.87), so tests read no
+ * real state: the sessions index, a session bead's labels from its exports,
+ * and the inbox read as `unitReadOf` takes it. Each absent one is the real
+ * reader.
  */
-export async function readSessionQuestions(input: {
+export interface SessionQuestionsReaders {
+  readIndex?: (env: EnvLike) => SessionIndexRead;
+  readLabels?: (bead: IndexedSessionBead) => BeadLabelsRead;
+  readSessions?: typeof readUnitSessions;
+}
+
+/** The inbox read as `unitReadOf` takes it: the index facts (W1) and every loaded session. */
+export type UnitSessionsRead =
+  | {index: IndexRead; kind: 'read'; sessions: UnitSessionInput[]}
+  | {kind: 'failed'; reason: string};
+
+/**
+ * The real inbox read for `readSessionQuestions`: no pane lookup, so no cmux
+ * call; a window of 3650 days, so no member is hidden by age. `sessionIds`
+ * null reads every session; a set reads only those (home-base-kwand.22). The
+ * index is read before that filter, so W1's facts are the same either way.
+ */
+export async function readUnitSessions(input: {
   cwd: string;
   env: EnvLike;
   now: Date;
-  sessionId: string;
-}): Promise<ChainRead> {
+  sessionIds: null | ReadonlySet<string>;
+}): Promise<UnitSessionsRead> {
   const {readInbox} = await import('./session-inbox');
   const read = await readInbox({
     beforeRestart: null,
@@ -241,57 +306,88 @@ export async function readSessionQuestions(input: {
     env: input.env,
     now: input.now,
     repo: null,
-    sessionIds: new Set([input.sessionId.toLowerCase()]),
+    sessionIds: input.sessionIds,
   });
+  if (read.kind === 'failed') return read;
+  return {
+    index: {
+      corruptLines: read.read.corrupt.length,
+      kind: 'read',
+      missing: read.read.missing,
+    },
+    kind: 'read',
+    sessions: read.read.rows.map(unitSessionOfRow),
+  };
+}
+
+/**
+ * The real read: the inbox, once (no pane lookup, so no cmux call; a window
+ * of 3650 days, so no member is hidden by age), then `unitReadOf` for the
+ * unit the session heads (home-base-5igc3.75 S3). Every member of its chain
+ * is read, not only the session, because a question left on an earlier
+ * member blocks the work too (G1, G10 of the design). Every way the list may
+ * be incomplete refuses (B5; W1 to W5).
+ *
+ * home-base-5igc3.87: the inbox read loads only the session's chain (the
+ * component of the link graph by the fold's either-half rule,
+ * chain-members.ts), not every session: the whole read took 9 to 18 s
+ * (`thread inbox --days 3650`, 2026-12-11), and Submit and Continue runs this
+ * after every Submit. Every way that component may be short (the index
+ * unreadable, no session bead for the session, any indexed session bead
+ * unreadable from its export) reads the whole inbox instead, and
+ * `readWith` says which read ran and why.
+ */
+export async function readSessionQuestions(input: {
+  cwd: string;
+  env: EnvLike;
+  now: Date;
+  readers?: SessionQuestionsReaders;
+  sessionId: string;
+}): Promise<ChainRead> {
+  const readers = input.readers ?? {};
+  const {chainSessionsPlan, readBeadLabels} = await import('./chain-members');
+  const readIndex =
+    readers.readIndex ?? (await import('./session-index')).readSessionIndex;
+  const {readExportIndex} = await import('./session-tree');
+  const readLabels =
+    readers.readLabels ??
+    ((bead: IndexedSessionBead) =>
+      readBeadLabels({
+        beadId: bead.beadId,
+        beadsDirs: bead.beadsDirs,
+        readIndex: readExportIndex,
+      }));
+  const plan = chainSessionsPlan({
+    index: readIndex(input.env),
+    readLabels,
+    sessionId: input.sessionId,
+  });
+  const read = await (readers.readSessions ?? readUnitSessions)({
+    cwd: input.cwd,
+    env: input.env,
+    now: input.now,
+    sessionIds: plan.kind === 'chain' ? new Set(plan.sessionIds) : null,
+  });
+  const readWith: QuestionsReadWith = {
+    read: plan.kind,
+    sessionsLoaded: read.kind === 'read' ? read.sessions.length : null,
+    wholeBecause: plan.kind === 'whole' ? plan.because : null,
+  };
   if (read.kind === 'failed') {
     return {
       kind: 'unreadable',
+      readWith,
       reason: `the inbox could not be read: ${read.reason}`,
     };
   }
-  const row = read.read.rows.find(
-    (candidate) =>
-      candidate.sessionId.toLowerCase() === input.sessionId.toLowerCase(),
-  );
-  if (row == null) {
-    return {
-      kind: 'unreadable',
-      reason: `session ${input.sessionId} is not in the sessions index, so its questions are not known`,
-    };
-  }
-  if (row.loaded == null) {
-    return {
-      kind: 'unreadable',
-      reason: `the questions of session ${input.sessionId} were not loaded${row.unreadable == null ? '' : `: ${row.unreadable}`}`,
-    };
-  }
-  const {model} = row.loaded;
-  if (model.exportBehind != null) {
-    return {
-      kind: 'unreadable',
-      reason: `the beads export of session ${input.sessionId} is behind its database, so its questions are not known`,
-    };
-  }
-  if (model.beads.problems.length > 0) {
-    return {
-      kind: 'unreadable',
-      reason: `a beads export of session ${input.sessionId} could not be read: ${model.beads.problems.join('; ')}`,
-    };
-  }
-  if (model.beads.session == null) {
-    return {
-      kind: 'unreadable',
-      reason: `the session bead of session ${input.sessionId} was not found${model.beads.sessionMissing == null ? '' : `: ${model.beads.sessionMissing}`}`,
-    };
-  }
-  const incomplete = row.card.questionsIncomplete ?? null;
-  if (incomplete != null) {
-    return {
-      kind: 'unreadable',
-      reason: `the questions of session ${input.sessionId} may be incomplete: ${incomplete}`,
-    };
-  }
-  return {kind: 'read', questions: model.beads.questions.map(chainQuestionOf)};
+  return {
+    ...unitReadOf({
+      index: read.index,
+      sessionId: input.sessionId,
+      sessions: read.sessions,
+    }),
+    readWith,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +473,11 @@ export interface ContinueRequestResult {
   blocking: (ListedQuestion & Blocking)[];
   outcome: 'dryRun' | 'failed' | 'refused' | 'written';
   path: null | string;
+  /**
+   * home-base-5igc3.87: which read gave the questions and why; null when no
+   * read ran (refused before it) or the reader did not say.
+   */
+  questionsRead: null | QuestionsReadWith;
   reason: null | string;
   /** The file's content (dryRun and written), else null. */
   request: ContinueRequestFile | null;
@@ -398,11 +499,13 @@ export interface ContinueRequestOptions {
 function refused(
   reason: string,
   path: null | string = null,
+  questionsRead: null | QuestionsReadWith = null,
 ): ContinueRequestResult {
   return {
     blocking: [],
     outcome: 'refused',
     path,
+    questionsRead,
     reason,
     request: null,
     text: null,
@@ -456,8 +559,15 @@ function findNamed(
   return {question: only};
 }
 
-function listed(question: ChainQuestion): ListedQuestion {
-  return {id: question.id, priority: question.priority, title: question.title};
+function listed(question: UnitChainQuestion): ListedQuestion {
+  return {
+    id: question.id,
+    ...(question.leftOnEarlierSession === true
+      ? {leftOnEarlierSession: true}
+      : {}),
+    priority: question.priority,
+    title: question.title,
+  };
 }
 
 /** Decide, and write unless refused or a dry run. Never throws for a refusal. */
@@ -519,17 +629,21 @@ export async function continueRequest(
     now,
     sessionId,
   });
-  if (read.kind === 'unreadable') return refused(read.reason, path);
+  const questionsRead = read.readWith ?? null;
+  if (read.kind === 'unreadable') {
+    return refused(read.reason, path, questionsRead);
+  }
 
   const answered: ChainQuestion[] = [];
   for (const name of options.answered) {
     const found = findNamed(name, read.questions);
-    if ('reason' in found) return refused(found.reason, path);
+    if ('reason' in found) return refused(found.reason, path, questionsRead);
     const {question} = found;
     if (question.state !== 'answered' || question.answer == null) {
       return refused(
         `${question.id} (${question.beadId}) is not closed as answered, so it is not his answer to send`,
         path,
+        questionsRead,
       );
     }
     if (!answered.some((entry) => entry.beadId === question.beadId)) {
@@ -555,11 +669,14 @@ export async function continueRequest(
       title: question.title,
     })),
     otherOpen,
-    stillBlocking: blocking.map(({id, priority, title}) => ({
-      id,
-      priority,
-      title,
-    })),
+    stillBlocking: blocking.map(
+      ({id, leftOnEarlierSession, priority, title}) => ({
+        id,
+        ...(leftOnEarlierSession === true ? {leftOnEarlierSession} : {}),
+        priority,
+        title,
+      }),
+    ),
   });
   const request: ContinueRequestFile = {
     by: 'triage-app',
@@ -574,6 +691,7 @@ export async function continueRequest(
     blocking,
     outcome: options.dryRun ? 'dryRun' : 'written',
     path,
+    questionsRead,
     reason: null,
     request,
     text,

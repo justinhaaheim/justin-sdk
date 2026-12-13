@@ -432,8 +432,15 @@ function logToStderr(line: string): void {
   process.stderr.write(`${line}\n`);
 }
 
+// Atomics.wait, not Bun.sleepSync: an app that imports this module without
+// Bun's global types (audio-journal-1 loads only bun-types/test) fails tsc on
+// `Bun` (home-base-di8c7.4). Atomics.wait blocks the thread the same way and
+// is plain ECMAScript, so it type-checks and runs under Bun and Node alike.
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+
 function sleepSeconds(seconds: number): void {
-  Bun.sleepSync(seconds * 1000);
+  if (!(seconds > 0)) return;
+  Atomics.wait(SLEEP_CELL, 0, 0, seconds * 1000);
 }
 
 function stopUnknown(what: string, reason: string): SigningGuardOutcome {

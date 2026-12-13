@@ -684,7 +684,8 @@ export async function runSessionStart(
       .join('\n\n');
   }
 
-  // home-base-13h2s.7 D5: after a compaction, a MAYOR session in scope gets a
+  // home-base-13h2s.7 D5: after a compaction, a session in scope (any session
+  // whose bead can be read, since home-base-5igc3.68.1) gets a
   // short factual context. Everything else adds nothing, so the output is
   // byte for byte what it was. Loaded lazily: thread/compact reaches zod.
   let forClaude = message.forClaude;

@@ -14,7 +14,8 @@
  * (<threads state dir>/messages/<session id>.jsonl, read only through
  * message-log.ts) holds a user line Justin typed: classifyUserLine says
  * `typed`, so neither the kickoff nor a line a machine sent (F1,
- * home-base-mbnjv.8). The first session of a chain (a bead with no
+ * home-base-mbnjv.8), the compact-handoff mod's prompts included
+ * (home-base-5igc3.68.5). The first session of a chain (a bead with no
  * `continues:` label) counts as attended, unless its first user line is a
  * handoff kickoff: then it is a successor that never linked, and the walk is
  * unknown (F12). Its log is read for that, so a missing one is unknown too.
@@ -125,6 +126,14 @@ const MACHINE_TEXT: readonly RegExp[] = [
   // home-base-qzftf.42.1: the message the continue-on-answers mod submits
   // after a Submit in the Triage app (AUTOMATED_LINE in continue-message.ts).
   /^\[Automated message from the Triage app\./u,
+  // home-base-5igc3.68.5: the two prompts the compact-handoff mod submits
+  // through $.prompt.submit, which reach the log as typed user lines. Read as
+  // Justin's, every compaction would reset the unattended count and its limit
+  // would never bite. COMPACTION_CONTINUE_PROMPT (handoff-compaction.ts) and
+  // failurePrompt() (home-base mods/compact-handoff/hooks/decide.ts); tests
+  // hold both to these openings.
+  /^Compaction finished: run `/u,
+  /^The compaction that thread handoff asked for did not start: /u,
 ];
 
 export type UserLineKind = 'kickoff' | 'machine' | 'typed';

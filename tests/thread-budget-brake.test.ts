@@ -231,6 +231,17 @@ const MAYOR_FULL_TEXT = [
   'This chain has reached its budget. The mayor is never paused.',
 ].join('\n');
 
+/** Notify never pauses, so its 100 % heads-up says so (home-base-5igc3.68.2). */
+const NOTIFY_FULL_TEXT = [
+  'Budget heads-up: this session chain has spent $250.00 of its $200.00 usage budget (125 %).',
+  '',
+  'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
+  '',
+  ASK_LINE,
+  '',
+  'This chain has reached its budget. Nothing pauses: this budget only sends heads-ups.',
+].join('\n');
+
 describe('the heads-ups (B4)', () => {
   test('the warn heads-up fires once at warnPercent, word for word, mirrored to Justin', async () => {
     verdict = over({spentUsd: 150});
@@ -309,6 +320,33 @@ describe('the heads-ups (B4)', () => {
   test('notify mode sends the heads-ups too', async () => {
     knobs = {...knobs, mode: 'notify'};
     expect((await run('PostToolBatch', T0)).notice).toBe('full');
+  });
+
+  // home-base-5igc3.68.2: the 100 % line follows the mode, since only enforce
+  // pauses. Each of the three has a negative control in
+  // scripts/budget-brake-controls.ts (NC14 to NC16).
+  test('notify mode: the 100 % heads-up says nothing pauses, word for word', async () => {
+    knobs = {...knobs, mode: 'notify'};
+    const full = await run('PostToolBatch', T0);
+    expect(full.notice).toBe('full');
+    const out = contextOf(full.stdout);
+    expect(out.additionalContext).not.toContain('will pause');
+    expect(out.additionalContext).toBe(NOTIFY_FULL_TEXT);
+    expect(out.systemMessage).toBe(NOTIFY_FULL_TEXT);
+  });
+
+  test('enforce mode: the 100 % heads-up names the pause, word for word', async () => {
+    knobs = {...knobs, mode: 'enforce'};
+    const full = await run('PostToolBatch', T0);
+    expect(full.notice).toBe('full');
+    expect(contextOf(full.stdout).additionalContext).toBe(FULL_TEXT);
+  });
+
+  test('a mayor chain in notify mode gets the same mayor line', async () => {
+    knobs = {...knobs, mode: 'notify'};
+    verdict = over({isMayor: true});
+    const full = await run('PostToolBatch', T0);
+    expect(contextOf(full.stdout).additionalContext).toBe(MAYOR_FULL_TEXT);
   });
 });
 
@@ -738,7 +776,13 @@ describe('the weekly budget (home-base-5igc3.41)', () => {
   test('notify: the weekly heads-up is sent, nothing is paused', async () => {
     knobs = {...knobs, mode: 'notify'};
     verdict = overWeekly();
-    expect((await run('PostToolBatch', T0)).notice).toBe('full');
+    const sent = await run('PostToolBatch', T0);
+    expect(sent.notice).toBe('full');
+    // home-base-5igc3.68.2: the weekly 100 % line says nothing pauses too.
+    expect(sent.stdout).toContain(
+      'This chain has reached its weekly budget. Nothing pauses: this budget only sends heads-ups.',
+    );
+    expect(sent.stdout).not.toContain('will pause');
     const late = await run('PreToolUse', T0 + 16 * MIN);
     expect(late.action).toBeNull();
     expect(late.exitCode).toBe(0);

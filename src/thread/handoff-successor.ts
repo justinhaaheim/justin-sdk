@@ -65,10 +65,13 @@
 
 import type {Field, OutputStyle} from '../cli-style';
 import type {CmuxRunner} from './cmux';
+import type {ResolvedThreadConfig} from './config';
 import type {ChainReaders} from './handoff-chain';
 import type {CompactionHandoffDeps} from './handoff-compaction';
 import type {
+  CompactionGateResult,
   HandoffDeferralReason,
+  HandoffGateReaders,
   HandoffGateResult,
   RecordRefusalOutcome,
 } from './handoff-gate';
@@ -100,15 +103,18 @@ import {
   renameTab,
   resolveCmuxBinary,
 } from './cmux';
+import {compactionsSinceJustinTyped} from './compaction-unattended';
 import {resolveRepoTag} from './config';
 import {focusRootOfCheckout} from './focus-command';
 import {
   HANDOFF_GATE_DEADLINE_MS,
   handoffDeferralMessage,
+  realChainLevelReaders,
   realHandoffGateReaders,
   recordDeferral,
   recordLaunch,
   recordRefusal,
+  runCompactionGate,
   runHandoffGate,
 } from './handoff-gate';
 import {
@@ -148,7 +154,7 @@ import {
   typedCommandTooLong,
   zshWord,
 } from './respawn';
-import {CONTINUES_ENV} from './session-bead';
+import {CONTINUES_ENV, MAYOR_ROLE_LABEL} from './session-bead';
 import {
   checkNamedSuccessors,
   describeHandoffOutcome,
@@ -1725,25 +1731,168 @@ function noTabEnding(input: {
   ];
 }
 
+/** The readers the compaction gate calls (runCompactionGate). */
+export type CompactionGateReaders = Pick<
+  HandoffGateReaders,
+  'chain' | 'compactions' | 'killSwitch' | 'quota' | 'quotaLog' | 'usage'
+>;
+
+/** What the compaction route did with a `thread handoff`. */
+export type CompactionRouteOutcome =
+  /** It handled the call; this is the whole answer. */
+  | {kind: 'handled'; result: ThreadHandoffResult}
+  /** Not here: the old paths go on exactly as before. */
+  | {kind: 'notHere'}
+  /**
+   * home-base-5igc3.68.5 D9: a session that is not a mayor, where the
+   * compact-handoff mod has not recorded that it loaded. Nothing was written;
+   * the tab path runs as it did before home-base-5igc3.68.1. `reason` is for
+   * the dry run.
+   */
+  | {kind: 'tabFallback'; reason: string};
+
+/**
+ * home-base-5igc3.68.5 D8: a non-mayor handoff by compaction that its gate
+ * refused (exit 3) or deferred (exit 4) ends as the tab path's does
+ * (handOffAndRecord in handoffWithSuccessor): the handoff recorded with the
+ * block's Status saying refused or deferred, the block file saved, the
+ * refusal or deferral recorded on the bead, the gate's message, then the
+ * summary. No compaction request and no "handed off by compaction" note: this
+ * session is still the live one, and Justin starts the next one by hand from
+ * the block, private when this one is (home-base-eckbt D2, as on the tab path).
+ */
+async function stoppedCompactionHandoff(input: {
+  chain: null | string;
+  cwd: string;
+  env: EnvLike;
+  exitCode: 3 | 4;
+  message: string;
+  note: null | string;
+  now: Date;
+  own: HandoffNumber;
+  record: () => RecordRefusalOutcome;
+  session: FoundSession;
+  style: OutputStyle;
+  tab: Extract<HandoffSummaryTab, {kind: 'deferred' | 'refused'}>;
+}): Promise<ThreadHandoffResult> {
+  const {cwd, env, now, session} = input;
+  const privacy = childPrivacy({
+    cwd,
+    env,
+    newSessionId: randomUUID,
+    sources: [env.CLAUDE_CODE_SESSION_ID, session.sessionId],
+  });
+  const privatePlan = privacy.kind === 'private' ? privacy : null;
+  if (privatePlan != null) {
+    const refused = markSuccessorOrRefuse(privatePlan, env, now);
+    if (refused != null) return refused;
+  }
+  const privateStart = privatePlan == null ? null : privateStartOf(privatePlan);
+  const handed = await handOff({
+    blockStatus: {
+      detail: input.tab.detail,
+      kind: input.tab.kind,
+      reason: input.tab.reason,
+    },
+    checkSuccessors: false,
+    cwd,
+    env,
+    note: input.note,
+    now,
+    privateStart,
+    sessionId: session.sessionId,
+    to: null,
+  });
+  if (handed.kind === 'refused') return refuse(handed.reason);
+  if (handed.kind === 'failed' && saysBeadsLocked(handed.reason)) {
+    return beadsLockedDeferral(handed.reason);
+  }
+  const lines: string[] = [];
+  const blockFile =
+    handed.kind === 'handedOff'
+      ? saveHandoffBlock(
+          join(threadsStateDir(env), 'handoffs', `${session.sessionId}.md`),
+          handed.block,
+        )
+      : null;
+  if (handed.kind === 'failed') {
+    lines.push(`⚠️ The handoff itself was NOT recorded: ${handed.reason}`, '');
+  } else {
+    if (handed.block !== '') lines.push(handed.block, '');
+    if (blockFile?.kind === 'failed') lines.push(blockFileLine(blockFile), '');
+    for (const failure of handed.followUpFailures) {
+      lines.push(`⚠️ The session WAS marked handed off, but: ${failure}`);
+    }
+    if (handed.followUpFailures.length > 0) lines.push('');
+  }
+  const recorded = input.record();
+  lines.push(
+    recorded.kind === 'recorded'
+      ? `Recorded on ${session.bead.id}: ${recorded.line}`
+      : `⚠️ ${recorded.reason}`,
+    '',
+    input.message,
+  );
+  if (handed.kind === 'handedOff' && blockFile != null) {
+    lines.push(
+      '',
+      input.exitCode === 3
+        ? HANDOFF_REFUSED_SUMMARY_NEXT
+        : HANDOFF_DEFERRED_SUMMARY_NEXT,
+      '',
+      handoffSummary(
+        {
+          blockFile,
+          chain: input.chain,
+          focusRoot: focusRootOfCheckout(session.checkoutPath),
+          own: input.own,
+          privateStart,
+          requests: handed.requests,
+          sessionBeadId: session.bead.id,
+          tab: input.tab,
+        },
+        input.style,
+      ),
+    );
+  }
+  return {exitCode: input.exitCode, launch: null, lines};
+}
+
 /**
  * The compaction route (home-base-13h2s.7.9), called only with
- * componentConfig.thread.handoff.compact on and no --to. Null means "not
- * here": the session is not a mayor, or its bead cannot be read (the old
- * paths then say why), so `thread handoff` goes on exactly as before.
+ * componentConfig.thread.handoff.compact on and no --to. Every session whose
+ * bead can be read is in scope, mayor or not (home-base-5igc3.68.1; until
+ * 2026-12-13 only a mayor was). `notHere`: the session's bead cannot be read
+ * (the old paths then say why), so `thread handoff` goes on exactly as
+ * before.
+ *
+ * home-base-5igc3.68.5, for a session WITHOUT session-role:mayor:
+ * - D9: when the compact-handoff mod has not recorded that it loaded, it
+ *   writes nothing and answers `tabFallback`: the tab path runs, with its own
+ *   full gate, as before home-base-5igc3.68.1. A mayor still files the P0
+ *   question asking Justin to type /compact.
+ * - D8: before anything is written, the compaction gate (runCompactionGate:
+ *   the kill switch, usage, the pacing hold, the unattended count with this
+ *   session's compactions, the spend quota). A refusal is exit 3 and a
+ *   deferral exit 4, ended as on the tab path (stoppedCompactionHandoff).
+ * A mayor's route runs no gate (D3): Justin attends the mayor.
  */
 export async function compactionRoute(input: {
   cwd: string;
   deps?: CompactionHandoffDeps;
   env: EnvLike;
+  /** Tests: replace some of the compaction gate's real readers. */
+  gateReaders?: Partial<CompactionGateReaders>;
+  limits: ResolvedHandoffConfig;
   options: ThreadHandoffCommandOptions;
-}): Promise<null | ThreadHandoffResult> {
+}): Promise<CompactionRouteOutcome> {
   const {cwd, env, options} = input;
   const selected = selectSession({
     env,
     selector: null,
     sessionIdOption: options.sessionId,
   });
-  if (selected.kind !== 'found') return null;
+  if (selected.kind !== 'found') return {kind: 'notHere'};
   const {session} = selected;
   const {COMPACT_TRIAL_ENV, compactScope} = await import('./compact');
   const scope = compactScope({
@@ -1752,75 +1901,166 @@ export async function compactionRoute(input: {
     knob: () => true,
     role: () => ({kind: 'read', labels: session.bead.labels}),
   });
-  if (scope.kind !== 'mayor') return null;
+  if (scope.kind !== 'on') return {kind: 'notHere'};
+  const handled = (result: ThreadHandoffResult): CompactionRouteOutcome => ({
+    kind: 'handled',
+    result,
+  });
+
+  const compaction = await import('./handoff-compaction');
+  const deps = input.deps ?? (await compaction.realCompactionHandoffDeps());
+  const mayor = session.bead.labels.includes(MAYOR_ROLE_LABEL);
+  // D9: first, so such a session takes the tab path exactly as before
+  // 5igc3.68.1, its own refusals (--session, --model) included.
+  if (!mayor && !deps.modLoaded({env, sessionId: session.sessionId})) {
+    return {
+      kind: 'tabFallback',
+      reason: `the compact-handoff mod has not recorded that it loaded in this session (${compaction.modMarkerPath(env, session.sessionId)} is missing), and this session is not a mayor, so it hands off in a new tab as before`,
+    };
+  }
 
   const own = env.CLAUDE_CODE_SESSION_ID ?? '';
   if (session.sessionId !== own) {
-    return refuse(
-      `--session ${session.sessionId} is not the session this runs in (${own === '' ? 'CLAUDE_CODE_SESSION_ID is not set' : own}). A handoff by compaction compacts the tab it runs in, so it hands off only that session. Nothing was written.`,
+    return handled(
+      refuse(
+        `--session ${session.sessionId} is not the session this runs in (${own === '' ? 'CLAUDE_CODE_SESSION_ID is not set' : own}). A handoff by compaction compacts the tab it runs in, so it hands off only that session. Nothing was written.`,
+      ),
     );
   }
   if (options.model != null || options.effort != null) {
     const flag = options.model != null ? '--model' : '--effort';
-    return refuse(
-      `${flag} names a successor’s ${flag === '--model' ? 'model' : 'effort'}, and a handoff by compaction starts no successor. Nothing was written.`,
+    return handled(
+      refuse(
+        `${flag} names a successor’s ${flag === '--model' ? 'model' : 'effort'}, and a handoff by compaction starts no successor. Nothing was written.`,
+      ),
     );
   }
-  const compaction = await import('./handoff-compaction');
-  const deps = input.deps ?? (await compaction.realCompactionHandoffDeps());
+  const now = options.now ?? new Date();
+  // D8: the chain-level gate, before anything is written; the mayor runs none.
+  const gate: CompactionGateResult | null = mayor
+    ? null
+    : await runCompactionGate({
+        limits: input.limits,
+        now,
+        readers: {
+          ...realChainLevelReaders({
+            cwd,
+            env,
+            fallbackDbs: [session.db],
+            sessionBeadId: session.bead.id,
+          }),
+          compactions: () =>
+            compactionsSinceJustinTyped({env, sessionId: session.sessionId}),
+          ...input.gateReaders,
+        },
+      });
   if (options.dryRun) {
-    return {
+    return handled({
       exitCode: 0,
       launch: null,
       lines: compaction.compactionDryRunLines({
         env,
+        gate,
+        limits: input.limits,
         modLoaded: deps.modLoaded({env, sessionId: session.sessionId}),
         session,
       }),
-    };
+    });
   }
   const numbers = realHandoffNumberReaders({env, fallbackDbs: [session.db]});
   const ownNumber = ownHandoffNumber(session, numbers);
   const chainNames = {chainNames: chainNamesKnob(cwd, env)};
-  return await compaction.handOffByCompaction({
-    chain:
-      successorMarks(session.bead.labels, ownNumber, chainNames).chain ?? null,
+  const chain =
+    successorMarks(session.bead.labels, ownNumber, chainNames).chain ?? null;
+  const style = options.style ?? outputStyle();
+  if (gate != null && gate.kind !== 'pass') {
+    const stopped = {
+      chain,
+      cwd,
+      env,
+      note: options.note,
+      now,
+      own: ownNumber,
+      session,
+      style,
+    };
+    if (gate.kind === 'refused') {
+      return handled(
+        await stoppedCompactionHandoff({
+          ...stopped,
+          exitCode: 3,
+          message: gate.message,
+          record: () =>
+            recordRefusal({
+              beadId: session.bead.id,
+              db: session.db,
+              detail: gate.detail,
+              env,
+              now,
+              reason: gate.reason,
+            }),
+          tab: {detail: gate.detail, kind: 'refused', reason: gate.reason},
+        }),
+      );
+    }
+    return handled(
+      await stoppedCompactionHandoff({
+        ...stopped,
+        exitCode: 4,
+        message: gate.message,
+        record: () =>
+          recordDeferral({
+            beadId: session.bead.id,
+            db: session.db,
+            detail: gate.detail,
+            env,
+            now,
+            reason: gate.reason,
+          }),
+        tab: {detail: gate.detail, kind: 'deferred', reason: gate.reason},
+      }),
+    );
+  }
+  const result = await compaction.handOffByCompaction({
+    chain,
     cwd,
     deps,
     env,
     note: options.note,
-    now: options.now ?? new Date(),
+    now,
     own: ownNumber,
     session,
-    style: options.style ?? outputStyle(),
+    style,
   });
+  // home-base-2gi9h.7, as on the tab path: an unknown usage reading passed
+  // only because usage.onUnknown is allow, and the output says so.
+  if (gate?.kind === 'pass' && 'unknown' in gate.facts.usage) {
+    return handled({
+      ...result,
+      lines: [
+        `⚠️ Usage unknown, handed off by compaction anyway (usage.onUnknown is allow): ${gate.facts.usage.unknown}`,
+        '',
+        ...result.lines,
+      ],
+    });
+  }
+  return handled(result);
 }
 
 /**
- * `thread handoff`, routed by the knob (D10). OFF: today's handOff() and
- * describeHandoffOutcome(), untouched. ON: --to links only, as today; every
- * other call goes through handoffWithSuccessor.
+ * Every `thread handoff` that the compaction route does not handle, exactly
+ * as before home-base-13h2s.7.9: the successor switch off (handOff and the
+ * block file), `--to`, or handoffWithSuccessor.
  */
-export async function threadHandoffCommand(
+async function tabHandoffCommand(
   options: ThreadHandoffCommandOptions,
-  deps: Partial<HandoffSuccessorDeps> = {},
+  deps: Partial<HandoffSuccessorDeps>,
+  config: ResolvedThreadConfig,
 ): Promise<ThreadHandoffResult> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  // Behind an await import: config pulls in zod (command.ts's header).
-  const {resolveThreadConfig} = await import('./config');
-  const config = resolveThreadConfig({cwd, env});
   const {handoff} = config;
   const to = options.to?.trim() ?? '';
-
-  // home-base-13h2s.7.9 (epic home-base-13h2s.7 D3c): with
-  // componentConfig.thread.handoff.compact on, a MAYOR session hands off by
-  // compaction in its own tab. Off, `--to`, or not a mayor: nothing below
-  // changes, byte for byte.
-  if (handoff.compact && to === '') {
-    const routed = await compactionRoute({cwd, env, options});
-    if (routed != null) return routed;
-  }
 
   if (!handoff.successor) {
     // A problem that names the knob may be why it reads as off; nothing else
@@ -1943,6 +2183,50 @@ export async function threadHandoffCommand(
     deps,
   );
   return {...result, lines: [...problems, ...result.lines]};
+}
+
+/**
+ * `thread handoff`, routed by the knob (D10). OFF: today's handOff() and
+ * describeHandoffOutcome(), untouched. ON: --to links only, as today; every
+ * other call goes through handoffWithSuccessor.
+ */
+export async function threadHandoffCommand(
+  options: ThreadHandoffCommandOptions,
+  deps: Partial<HandoffSuccessorDeps> = {},
+): Promise<ThreadHandoffResult> {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  // Behind an await import: config pulls in zod (command.ts's header).
+  const {resolveThreadConfig} = await import('./config');
+  const config = resolveThreadConfig({cwd, env});
+  const {handoff} = config;
+  const to = options.to?.trim() ?? '';
+
+  // home-base-13h2s.7.9 (epic home-base-13h2s.7 D3c): with
+  // componentConfig.thread.handoff.compact on, a session hands off by
+  // compaction in its own tab: every session whose bead can be read, mayor or
+  // not, since home-base-5igc3.68.1. This runs before the successor switch is
+  // read, so it applies with that switch off too. Off, `--to`, or a bead that
+  // cannot be read: nothing below changes, byte for byte.
+  // home-base-5igc3.68.5 D9: a non-mayor whose compact-handoff mod has not
+  // recorded that it loaded also goes on below, as before 5igc3.68.1; only
+  // its dry run says why, in one line above the tab path's own.
+  if (handoff.compact && to === '') {
+    const routed = await compactionRoute({cwd, env, limits: handoff, options});
+    if (routed.kind === 'handled') return routed.result;
+    if (routed.kind === 'tabFallback' && options.dryRun) {
+      const result = await tabHandoffCommand(options, deps, config);
+      return {
+        ...result,
+        lines: [
+          `- Not by compaction: ${routed.reason}. The tab handoff's dry run follows.`,
+          '',
+          ...result.lines,
+        ],
+      };
+    }
+  }
+  return await tabHandoffCommand(options, deps, config);
 }
 
 export async function runThreadHandoffCommand(

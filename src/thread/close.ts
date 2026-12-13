@@ -84,6 +84,7 @@ import type {
 } from './open-undo';
 import type {HookStore, Proc, ProcessRunner, SourceRead} from './pane-join';
 import type {EnvLike} from './paths';
+import type {ResumeLookup} from './session-tracked';
 import type {ExportIndexRead} from './session-tree';
 import type {
   CmuxCloseRefusal,
@@ -110,7 +111,6 @@ import {
   stepColumn,
   wrapHanging,
 } from '../cli-style';
-import {resolveRepoRoot} from '../repo-status/sessions';
 import {writeStdout} from '../write-stdout';
 import {
   blankScreenKeep,
@@ -140,7 +140,6 @@ import {
   readSessionFile,
   readTabSet,
 } from './cmux-session-file';
-import {findTranscript} from './facts';
 import {writeInputDraft} from './input-drafts';
 import {
   argvSessionId,
@@ -179,10 +178,10 @@ import {
   readSessionSightings,
   sessionBeadSighting,
 } from './session-index';
+import {noResumeReason, realResumeOf} from './session-tracked';
 import {readExportIndex, readSessionTree} from './session-tree';
 import {staleKeepOf, staleRefsOnTty, staleSharersWords} from './stale-tty';
 import {recordTabs, tabRecordDir} from './tab-record';
-import {extractTranscriptMessages} from './transcript-messages';
 import {
   cmuxCloseRefusal,
   PINNED_REASON,
@@ -327,18 +326,6 @@ export interface HandedOffRunSelection {
   /** Claude processes no source could name a session for (live.unplaced): kept. */
   unplaced: UnplacedLive[];
 }
-
-/** Where a session resumes from, read from its transcript, or why not. */
-export type ResumeLookup =
-  | {
-      checkout: string;
-      command: string;
-      kind: 'found';
-      repo: string | null;
-      /** Set when the transcript's directory could not be confirmed. */
-      warning: string | null;
-    }
-  | {kind: 'unknown'; reason: string};
 
 /** One workspace: what it is, and how to resume what ran there. */
 export interface CloseEntry {
@@ -536,54 +523,8 @@ export interface CloseResult {
 // The real dependencies
 // ---------------------------------------------------------------------------
 
-/** The transcript's own resume command (buildResumeCommand, K4) and its repo. */
-function realResumeOf(
-  sessionId: string,
-  env: EnvLike,
-  cache: Map<string, RepoResolution>,
-): ResumeLookup {
-  const found = findTranscript(sessionId, env);
-  if (found.status === 'failed') {
-    return {
-      kind: 'unknown',
-      reason: `the transcripts could not be searched: ${found.error}`,
-    };
-  }
-  if (found.status === 'not-found') {
-    return {
-      kind: 'unknown',
-      reason: `no transcript ${sessionId}.jsonl under ${tildeText(found.searched)}`,
-    };
-  }
-  let messages: ReturnType<typeof extractTranscriptMessages>;
-  try {
-    messages = extractTranscriptMessages(found.path);
-  } catch (error) {
-    return {
-      kind: 'unknown',
-      reason: `its transcript ${tildeText(found.path)} could not be read: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-  const note =
-    messages.failures.find((failure) => failure.startsWith('resumeCommand')) ??
-    null;
-  if (messages.resumeCommand == null || messages.resumeCwd == null) {
-    return {
-      kind: 'unknown',
-      reason:
-        note ??
-        `no record of ${tildeText(found.path)} names a working directory`,
-    };
-  }
-  const root = resolveRepoRoot(messages.resumeCwd, cache).root;
-  return {
-    checkout: messages.resumeCwd,
-    command: messages.resumeCommand,
-    kind: 'found',
-    repo: root == null ? null : basename(root),
-    warning: note,
-  };
-}
+// realResumeOf lives in session-tracked.ts since home-base-5igc3.80 (D1), so
+// the statusline's tracked judgment uses the same lookup.
 
 function realAppendLog(path: string): (line: CloseLogLine) => string | null {
   return (line) => {
@@ -1026,9 +967,7 @@ async function assess(
     resume = deps.resumeOf(sessionId);
     if (resume.kind === 'unknown') {
       kinds.push('noResume');
-      reasons.push(
-        `no resume command could be built for session ${sessionId} (${resume.reason}), so closing it could not be undone by hand`,
-      );
+      reasons.push(noResumeReason(sessionId, resume.reason));
     }
   }
   const pids = [...new Set(gate.claude.map((proc) => proc.pid))];

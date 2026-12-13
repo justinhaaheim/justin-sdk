@@ -115,7 +115,14 @@ export function summaryFigureOf(cost: WindowChainCost<unknown>): SummaryFigure {
   };
 }
 
-function resetFigureOf(read: ChainCostRead['sinceReset']): SummaryResetFigure {
+/**
+ * The since-reset figure from the engine's cost. Exported for home-base's
+ * `triage chain-costs` (home-base-5igc3.76.1 B3), which prices chains with no
+ * current summary and prints them in the summary's shapes: one conversion.
+ */
+export function resetFigureOf(
+  read: ChainCostRead['sinceReset'],
+): SummaryResetFigure {
   switch (read.kind) {
     case 'none':
       return {kind: 'none'};

@@ -62,8 +62,14 @@ export interface AnsweredQuestion {
   title: string;
 }
 
+/** After a question that sits on an earlier session of the chain (home-base-5igc3.75 S3, J3 a). */
+export const EARLIER_SESSION_NOTE =
+  '(left on an earlier session of this work, not carried to this one)';
+
 export interface ListedQuestion {
   id: string;
+  /** True when it sits on an earlier session of the chain (J3 a); absent or false: on this one. */
+  leftOnEarlierSession?: boolean;
   /** 0 to 4, or null when the question's priority is not known. */
   priority: null | number;
   title: string;
@@ -93,7 +99,9 @@ function priorityText(priority: null | number): string {
 }
 
 function listedLine(question: ListedQuestion): string {
-  return `- ${question.id} (${priorityText(question.priority)}): ${oneLineTitle(question.title)}`;
+  const note =
+    question.leftOnEarlierSession === true ? ` ${EARLIER_SESSION_NOTE}` : '';
+  return `- ${question.id} (${priorityText(question.priority)}): ${oneLineTitle(question.title)}${note}`;
 }
 
 function answeredLines(question: AnsweredQuestion): string[] {

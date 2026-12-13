@@ -620,12 +620,113 @@ function unreadableOf(model: SessionModel): string | null {
   return parts.length === 0 ? null : [...new Set(parts)].join('; ');
 }
 
+/** One closed question of a session the window hid, as `thread inbox --json` prints it. */
+export interface HiddenClosedQuestion {
+  closeReason: string | null;
+  /** br's closing time as the export holds it; null when it holds none. */
+  closedAt: string | null;
+  id: string;
+  labels: string[];
+  priority: number | null;
+  title: string;
+}
+
+/**
+ * One session the window hid by age that holds a question closed inside the
+ * window, or whose questions could not be read (`questions` null, with
+ * `reason`).
+ */
+export interface HiddenClosedSession {
+  lastActivityAt: string | null;
+  /** The session bead's title; null when no bead or export names it. */
+  name: string | null;
+  questions: HiddenClosedQuestion[] | null;
+  reason: string | null;
+  repo: string | null;
+  sessionBeadId: string | null;
+  sessionId: string;
+  statusKind: SessionStatus['kind'];
+}
+
+/**
+ * home-base-5igc3.77 step 1 (F3 of its design): the window is session
+ * activity, not when a question closed, so an answer to a question of a
+ * session that went quiet would leave every list that reads the window.
+ */
+export interface ClosedInHiddenSessions {
+  /** The window, in days (`--days`). */
+  days: number;
+  sessions: HiddenClosedSession[];
+}
+
+/**
+ * The questions of one hidden session closed at or after `sinceMs`, or why
+ * they cannot be read; null when it holds none. A closing time that cannot be
+ * read counts as inside the window: undated is never proof of old (the rule
+ * the age filter keeps for an undated session). No new read: the model is
+ * the one the inbox already loaded.
+ */
+export function hiddenClosedOf(input: {
+  lastActivityAt: string | null;
+  model: SessionModel;
+  repo: string | null;
+  sinceMs: number;
+  statusKind: SessionStatus['kind'];
+}): HiddenClosedSession | null {
+  const {model} = input;
+  const base = {
+    lastActivityAt: input.lastActivityAt,
+    name: model.beads.session?.title ?? model.exportBehind?.title ?? null,
+    repo: input.repo,
+    sessionBeadId: model.beads.session?.id ?? null,
+    sessionId: model.sessionId,
+    statusKind: input.statusKind,
+  };
+  const unread: string[] = [];
+  if (model.exportBehind != null) {
+    unread.push('its beads export is behind its database');
+  }
+  if (model.beads.problems.length > 0) {
+    unread.push(
+      `a beads export could not be read: ${model.beads.problems.join('; ')}`,
+    );
+  }
+  if (unread.length > 0) {
+    return {...base, questions: null, reason: unread.join('; ')};
+  }
+  const questions = model.beads.questions.flatMap(
+    (question): HiddenClosedQuestion[] => {
+      if (question.status !== 'closed') return [];
+      const closedMs =
+        question.closedAt == null ? null : parseInstant(question.closedAt);
+      if (closedMs != null && closedMs < input.sinceMs) return [];
+      return [
+        {
+          closeReason: question.closeReason,
+          closedAt: question.closedAt,
+          id: question.id,
+          labels: question.labels,
+          priority: question.priority,
+          title: question.title,
+        },
+      ];
+    },
+  );
+  return questions.length === 0 ? null : {...base, questions, reason: null};
+}
+
 export interface InboxRead {
   /**
    * home-base-kwand.2: what was open before the last restart, per session, or
    * why it could not be told. The facts cover sessions with no row too.
    */
   beforeRestart: BeforeRestartRead;
+  /**
+   * home-base-5igc3.77 step 1: the questions closed inside the window in
+   * sessions the window hid by age. Absent from a read built by hand: not
+   * read, which the JSON prints as null.
+   */
+  closedInHiddenSessions?: ClosedInHiddenSessions;
   /** Index lines that could not be parsed: named, never dropped silently. */
   corrupt: {lineNumber: number; reason: string}[];
   /**
@@ -969,6 +1070,7 @@ async function readInboxOnce(input: {
   const wantRepo = input.repo?.trim().toLowerCase() ?? null;
   const rows: InboxRow[] = [];
   const hiddenByAge: Partial<Record<SessionStatus['kind'], number>> = {};
+  const hiddenClosed: HiddenClosedSession[] = [];
   const candidates: {
     activity: string | null;
     indexed: (typeof index.sessions)[number];
@@ -1301,6 +1403,16 @@ async function readInboxOnce(input: {
       );
     if (hiddenByOtherRules && !keptByRecords) {
       hiddenByAge[status.kind] = (hiddenByAge[status.kind] ?? 0) + 1;
+      // home-base-5igc3.77 step 1: its questions closed inside the window
+      // stay findable, from the model already loaded.
+      const closed = hiddenClosedOf({
+        lastActivityAt,
+        model,
+        repo: sighting.repo,
+        sinceMs: since,
+        statusKind: status.kind,
+      });
+      if (closed != null) hiddenClosed.push(closed);
       continue;
     }
     // home-base-kwand.8 (G4): older than the window and shown anyway: which
@@ -1535,6 +1647,7 @@ async function readInboxOnce(input: {
     kind: 'read',
     read: {
       beforeRestart,
+      closedInHiddenSessions: {days: input.days, sessions: hiddenClosed},
       corrupt: index.corrupt.map((line) => ({
         lineNumber: line.lineNumber,
         reason: line.reason,
@@ -2674,6 +2787,9 @@ export function inboxJson(
     // home-base-kwand.2: every session of the before set, grouped by the state
     // now, those with no row in this inbox included; or why it is unknown.
     beforeRestart: beforeRestartJson(read),
+    // home-base-5igc3.77 step 1: questions closed inside the window in
+    // sessions it hid by age; null when this read did not collect them.
+    closedInHiddenSessions: read.closedInHiddenSessions ?? null,
     corrupt: read.corrupt,
     hiddenByAge: read.hiddenByAge,
     // home-base-kwand.8 (G4): `--idle-for` and what it left out (active
