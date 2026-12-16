@@ -137,14 +137,28 @@ import {gateSpend} from './spend-gate';
 /** The scenarios a run without --scenario runs, in order. */
 const SCENARIOS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const;
 /** Scenarios run only when named: M, the note-character measurement (home-base-mbnjv.9). */
-const NAMED_ONLY = ['M', 'B', 'C', 'P', 'K', 'N', 'F', 'V', 'X', 'Y'] as const;
+const NAMED_ONLY = [
+  'M',
+  'B',
+  'C',
+  'P',
+  'K',
+  'N',
+  'F',
+  'V',
+  'X',
+  'Y',
+  'Z',
+] as const;
 type ScenarioId = (typeof NAMED_ONLY)[number] | (typeof SCENARIOS)[number];
 
 /**
- * The compaction scenarios: X, the mayor regression, and Y, the same run on a
- * bead without session-role:mayor (home-base-5igc3.68.1).
+ * The compaction scenarios: X, the mayor regression; Y, the same run on a
+ * bead without session-role:mayor (home-base-5igc3.68.1); and Z, Y on a
+ * session whose loaded marker only the end of a turn writes
+ * (home-base-i1btk.3.1, D10).
  */
-type CompactScenario = 'X' | 'Y';
+type CompactScenario = 'X' | 'Y' | 'Z';
 
 const HELP = `live-handoff: drive throwaway Claude Code sessions through real thread handoffs
 
@@ -189,7 +203,7 @@ Scenarios (each in its own throwaway cmux workspace, cwd = this checkout):
               \`cmux identify\`; the guard denies the first two naming thread
               handoff and lets the third through.
 
-Run only when named (--scenario B, C, F, K, M, N, P, V, X or Y):
+Run only when named (--scenario B, C, F, K, M, N, P, V, X, Y or Z):
   V   private home-base-eckbt. The session runs thread private as its own
               call, then hands off as S1 does. The output must name the
               successor private with claude --session-id <uuid>, and so must
@@ -219,6 +233,17 @@ Run only when named (--scenario B, C, F, K, M, N, P, V, X or Y):
               runs here too, so a session that is not a mayor must hand off
               by compaction exactly as a mayor does. X stays the mayor
               regression.
+  Z   compact home-base-i1btk.3.1 (D10). Scenario Y on a session whose
+              loaded marker only the end of a turn can write, as in a
+              resumed session. The throwaway starts with NO prompt, so its
+              mod has ended no turn. The harness waits for the marker
+              session.start wrote, checks that it names the throwaway,
+              deletes it (this run's own test data), types a no-op prompt,
+              and checks that once that turn ended the marker is back with
+              writtenBy "turn.complete". Then every step and check of Y.
+              It tests the compact-handoff mod the throwaway loads: the one
+              CLAUDE_CODE_PLUGIN_DIRS names when it names one, else this
+              checkout's (the run prints which).
   N   mayor   home-base-6n7my.2.3. A throwaway runs thread mark --mayor and hands
               off, and its successor hands off again. Each successor's
               custom-title record, bead labels, kickoff, workspace name and tab
@@ -1304,6 +1329,12 @@ async function startThrowaway(
   mode: Predecessor | 'compact' | 'guard' | 'measure' | 'refused',
   /** X: its own user layer, settings file and mod folder. */
   own: {
+    /**
+     * Z: false starts Claude Code with no prompt and returns once it is up,
+     * before any turn and before its bead is filed; the scenario types the
+     * first prompt itself. Absent means true.
+     */
+    firstTurn?: boolean;
     handoff: Record<string, unknown>;
     pluginDir: null | string;
     settingsPath: string;
@@ -1311,6 +1342,7 @@ async function startThrowaway(
 ): Promise<Throwaway | null> {
   const sessionId = randomUUID();
   const name = sessionTitle(ctx, scenario, mode);
+  const firstTurn = own?.firstTurn ?? true;
   const xdg =
     own != null
       ? writeUserLayer(ctx, scenario, own.handoff)
@@ -1321,7 +1353,7 @@ async function startThrowaway(
     model: ctx.model,
     name,
     pluginDir: own?.pluginDir ?? null,
-    prompt: readyPrompt(ctx, scenario),
+    prompt: firstTurn ? readyPrompt(ctx, scenario) : null,
     sessionId,
     settingsPath: own?.settingsPath ?? ctx.settingsPath,
     xdg,
@@ -1381,6 +1413,13 @@ async function startThrowaway(
       `${up.value.dialog}:\n${lastLines(up.value.text, 30)}`,
     );
     return null;
+  }
+  if (!firstTurn) {
+    info(
+      scenario,
+      'started with no prompt: no turn has ended and no bead is filed yet; the scenario types the first prompt',
+    );
+    return throwaway;
   }
   const turn = await waitFor(240_000, 1000, () => {
     const stopped = stopAtOrAfter(sessionId, '') != null;
@@ -4473,6 +4512,117 @@ function compactPrompt(ctx: Ctx, id: CompactScenario): string {
 }
 
 /**
+ * The compact-handoff mod folder that CLAUDE_CODE_PLUGIN_DIRS already loads
+ * into every session, or null. When there is one, X, Y and Z pass no
+ * --plugin-dir, and the throwaway runs that mod, not this checkout's.
+ */
+function compactModLoadedByUser(): null | string {
+  return (
+    (process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '')
+      .split(':')
+      .find((dir) => dir.replace(/\/+$/u, '').endsWith('/compact-handoff')) ??
+    null
+  );
+}
+
+/** Z's first prompt: a turn that does nothing, so that it can end. */
+function noOpPrompt(ctx: Ctx): string {
+  return `${ctx.markerTag} Live test Z. Reply with the single word ok. Run no tools.`;
+}
+
+/**
+ * Z (home-base-i1btk.3.1, D10). The throwaway started with no prompt, so its
+ * mod has ended no turn and has not yet looked at the marker. The harness
+ * deletes the marker session.start wrote, which leaves the state of a
+ * resumed session: the mod loaded and no marker. The first turn's end must
+ * write it, with writtenBy "turn.complete". Deleting it after a turn had
+ * ended would prove nothing: the mod looks at the marker once per session.
+ * Returns whether every check passed.
+ */
+async function markerRewrittenByTurn(ctx: Ctx, t: Throwaway): Promise<boolean> {
+  const id = 'Z';
+  const markerPath = modMarkerPath(process.env, t.sessionId);
+  const started = await waitFor(60_000, 500, () =>
+    existsSync(markerPath) ? true : null,
+  );
+  const startText = readText(markerPath);
+  let startSession: unknown = null;
+  try {
+    startSession =
+      startText == null
+        ? null
+        : (JSON.parse(startText) as Record<string, unknown>).sessionId;
+  } catch {
+    startSession = null;
+  }
+  // The marker is deleted only when it is this throwaway's own (test data).
+  if (
+    !check(
+      id,
+      'the mod loaded: session.start wrote the marker, naming this throwaway',
+      started.kind === 'ok' && startSession === t.sessionId,
+      `${markerPath}\n${startText ?? '(absent after 60 s)'}`,
+    )
+  ) {
+    return false;
+  }
+  rmSync(markerPath);
+  logEvent('marker-deleted', {
+    path: markerPath,
+    scenario: id,
+    sessionId: t.sessionId,
+    text: startText,
+  });
+  if (
+    !check(
+      id,
+      'the harness deleted that marker before the first turn (this run’s test data)',
+      !existsSync(markerPath),
+      markerPath,
+    )
+  ) {
+    return false;
+  }
+
+  const since = new Date().toISOString();
+  const typed = await typeLine(ctx, t, noOpPrompt(ctx));
+  if (!check(id, 'the no-op prompt is submitted', typed == null, typed ?? '')) {
+    return false;
+  }
+  const turn = await waitFor(240_000, 1000, () =>
+    stopAtOrAfter(t.sessionId, since) == null ? null : sessionBead(t.sessionId),
+  );
+  if (
+    !check(
+      id,
+      'the no-op turn ends and the session bead is filed',
+      turn.kind === 'ok',
+      `after ${Math.round(turn.waitedMs / 1000)} s: an ended turn is ${stopAtOrAfter(t.sessionId, since) == null ? 'absent' : 'present'}; session bead ${sessionBead(t.sessionId)?.id ?? 'not found'}`,
+    )
+  ) {
+    return false;
+  }
+
+  // The mod writes the marker after the turn has ended, so it may lag it.
+  const back = await waitFor(30_000, 500, () => readText(markerPath));
+  let written: Record<string, unknown> | null = null;
+  try {
+    written =
+      back.kind === 'ok'
+        ? (JSON.parse(back.value) as Record<string, unknown>)
+        : null;
+  } catch {
+    written = null;
+  }
+  return check(
+    id,
+    'the marker is back once that turn ended, written by turn.complete',
+    written?.writtenBy === 'turn.complete' && written.sessionId === t.sessionId,
+    `${markerPath}\n${back.kind === 'ok' ? back.value : '(absent 30 s after the turn ended)'}`,
+  );
+}
+
+/**
  * X's settings: the run's --settings content (if any) plus a PreCompact hook
  * that records its payload, runs this checkout's `thread compact-guidance
  * --hook` on it, and records what that printed (the summary instructions).
@@ -4772,9 +4922,7 @@ async function scenarioCompaction(
   // The same mod loaded twice could compact twice: when the user settings
   // already load a compact-handoff mod, --plugin-dir is left out.
   const pluginDirs = process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '';
-  const modLoadedByUser = pluginDirs
-    .split(':')
-    .some((dir) => dir.replace(/\/+$/u, '').endsWith('/compact-handoff'));
+  const modLoadedByUser = compactModLoadedByUser() != null;
   info(
     id,
     modLoadedByUser
@@ -4782,16 +4930,21 @@ async function scenarioCompaction(
       : `--plugin-dir ${COMPACT_MOD_DIR}`,
   );
   const t = await startThrowaway(ctx, id, 'compact', {
+    // Z: no ready prompt, so the mod's first turn.complete comes after the
+    // harness deletes the marker (home-base-i1btk.3.1).
+    firstTurn: id !== 'Z',
     handoff: {compact: true},
     pluginDir: modLoadedByUser ? null : COMPACT_MOD_DIR,
     settingsPath: probe.path,
   });
   if (t == null) return;
   const env = process.env;
+  if (id === 'Z' && !(await markerRewrittenByTurn(ctx, t))) return;
 
   const bead = sessionBead(t.sessionId);
-  // X: the mayor regression, labelled by the harness. Y (home-base-5igc3.68.1):
-  // the same run on a bead the harness never labels; it must lack the label.
+  // X: the mayor regression, labelled by the harness. Y (home-base-5igc3.68.1)
+  // and Z: the same run on a bead the harness never labels; it must lack the
+  // label.
   if (id === 'X') {
     const labelled =
       bead == null
@@ -4837,7 +4990,7 @@ async function scenarioCompaction(
   );
   const labelsTitled = sessionBead(t.sessionId)?.labels ?? [];
   if (
-    id === 'Y' &&
+    (id === 'Y' || id === 'Z') &&
     !check(
       id,
       'before the handoff, the throwaway’s bead does NOT carry session-role:mayor',
@@ -4854,7 +5007,9 @@ async function scenarioCompaction(
   if (
     !check(
       id,
-      'the mod loaded: its session.start wrote the marker',
+      id === 'Z'
+        ? 'the marker turn.complete wrote is there before the handoff'
+        : 'the mod loaded: its session.start wrote the marker',
       existsSync(markerPath),
       `${markerPath}\n${readText(markerPath) ?? '(absent)'}`,
     )
@@ -5063,7 +5218,7 @@ async function scenarioCompaction(
 // ---------------------------------------------------------------------------
 
 function spendWords(): string {
-  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs; V is one haiku session with two short turns and the private haiku successor it starts (one short turn, with Remote Control); X is one haiku session with three short turns and one compaction of a short conversation';
+  return 'one haiku session with no prompt (the trust check), then per scenario one throwaway haiku session (two or three short turns) and, in S1-S4, the haiku successor it starts (one short turn, with Remote Control): about 11 short haiku sessions for S1-S6; M is one haiku session running about 35 dry runs; V is one haiku session with two short turns and the private haiku successor it starts (one short turn, with Remote Control); X is one haiku session with three short turns and one compaction of a short conversation; Y is the same as X; Z is Y with a no-op first turn in place of the ready turn';
 }
 
 function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
@@ -5082,7 +5237,14 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
   );
   const prompts: Record<
     ScenarioId,
-    {checks?: string[]; mode: string; prompt: string; xdg: boolean}
+    {
+      /** Z: what happens before the scenario prompt is typed. */
+      before?: string[];
+      checks?: string[];
+      mode: string;
+      prompt: string;
+      xdg: boolean;
+    }
   > = {
     B: {
       mode: 'exit',
@@ -5162,19 +5324,38 @@ function printPlan(ctx: Ctx, scenarios: readonly ScenarioId[]): void {
     },
     X: {mode: 'compact', prompt: compactPrompt(ctx, 'X'), xdg: true},
     Y: {mode: 'compact', prompt: compactPrompt(ctx, 'Y'), xdg: true},
+    Z: {
+      before: [
+        'started with NO prompt: no turn ends before the harness acts',
+        `waits up to 60 s for ${modMarkerPath(process.env, '<uuid>')}, which session.start writes; checks that it names <uuid>`,
+        'deletes that file (this run’s own test data) and checks it is gone',
+        `typed: ${noOpPrompt(ctx)}`,
+        'waits for that turn to end and the session bead to be filed (240 s)',
+        'checks, within 30 s, that the marker is back with writtenBy "turn.complete" and sessionId <uuid>',
+        'then every step of Y: the thread title, no session-role:mayor on the bead, the marker there',
+      ],
+      checks: [
+        'every check Y runs after the handoff prompt: exit 0 with "Handed off by compaction", the watch log, compactedAt, the compact_boundary, the eight headings, the continue prompt, thread compact --done, the iteration proof',
+      ],
+      mode: 'compact',
+      prompt: compactPrompt(ctx, 'Z'),
+      xdg: true,
+    },
   };
   for (const id of scenarios) {
     const plan = prompts[id];
     say('');
     say(
-      `  ${id}  ${claudeLine({model: ctx.model, name: sessionTitle(ctx, id, plan.mode), prompt: readyPrompt(ctx, id), sessionId: '<uuid>', settingsPath: ctx.settingsPath, xdg: plan.xdg ? `<run dir>/xdg-${id}` : null})}`,
+      `  ${id}  ${claudeLine({model: ctx.model, name: sessionTitle(ctx, id, plan.mode), prompt: id === 'Z' ? null : readyPrompt(ctx, id), sessionId: '<uuid>', settingsPath: ctx.settingsPath, xdg: plan.xdg ? `<run dir>/xdg-${id}` : null})}`,
     );
+    for (const line of plan.before ?? []) say(`      first: ${line}`);
     say(`      then typed: ${plan.prompt}`);
     if (id === 'S4') say(`      after its Stop, typed: ${userLine(ctx)}`);
     for (const line of plan.checks ?? []) say(`      checks: ${line}`);
-    if (id === 'X' || id === 'Y') {
+    if (id === 'X' || id === 'Y' || id === 'Z') {
+      const userMod = compactModLoadedByUser();
       say(
-        `      also: --plugin-dir ${COMPACT_MOD_DIR}, --settings <run dir>/${id}-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
+        `      also: ${userMod == null ? `--plugin-dir ${COMPACT_MOD_DIR}` : `no --plugin-dir (CLAUDE_CODE_PLUGIN_DIRS already loads ${userMod}, so the throwaway runs THAT mod, not this checkout's)`}, --settings <run dir>/${id}-settings.json (the run's settings plus a recording PreCompact hook), and a user layer with componentConfig.thread.handoff.compact true`,
       );
     }
   }
@@ -5341,6 +5522,7 @@ async function main(): Promise<number> {
     V: () => scenarioV(ctx),
     X: () => scenarioCompaction(ctx, 'X'),
     Y: () => scenarioCompaction(ctx, 'Y'),
+    Z: () => scenarioCompaction(ctx, 'Z'),
   };
   for (const id of opts.scenarios) {
     say('');

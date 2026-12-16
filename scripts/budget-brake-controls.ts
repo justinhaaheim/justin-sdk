@@ -125,25 +125,34 @@ const CONTROLS: Control[] = [
     replace: 'false;',
   },
   {
-    expectFail: 'notify mode: the 100 % heads-up says nothing pauses',
+    expectFail: 'notify mode: the 100 % heads-up is the beta text',
     file: NOTICE,
     find: "if (input.mode === 'enforce') {",
-    name: 'NC14 the 100 % line is mode-blind again: notify is told tool calls will pause (home-base-5igc3.68.2)',
+    name: 'NC14 the notice is mode-blind: notify gets the enforce text and is told tool calls will pause (home-base-5igc3.68.2, 5igc3.92)',
     replace: 'if (true) {',
   },
   {
     expectFail: 'enforce mode: the 100 % heads-up names the pause',
     file: NOTICE,
     find: "if (input.mode === 'enforce') {",
-    name: 'NC15 enforce is told nothing pauses (home-base-5igc3.68.2)',
+    name: 'NC15 enforce gets the beta text and is not told about the pause (home-base-5igc3.68.2, 5igc3.92)',
     replace: 'if (false) {',
   },
   {
-    expectFail: 'a mayor chain in notify mode gets the same mayor line',
+    expectFail: 'a mayor chain is told it is never paused',
     file: NOTICE,
     find: 'if (input.isMayor) return',
-    name: 'NC16 a mayor chain gets the non-mayor 100 % line (home-base-5igc3.68.2)',
+    name: 'NC16 in enforce, a mayor chain gets the non-mayor 100 % line (home-base-5igc3.68.2)',
     replace: 'if (input.isMayor && false) return',
+  },
+  {
+    expectFail:
+      'notify mode: the 100 % heads-up is the beta text, word for word',
+    file: NOTICE,
+    find: "'Budget requests are for experimentation only and should be considered strictly non-blocking until further notice.',",
+    name: "NC17 Justin's beta wording drifts (home-base-5igc3.92)",
+    replace:
+      "'Budget requests are for experimentation only and should be considered non-blocking until further notice.',",
   },
 ];
 

@@ -36,6 +36,12 @@
  * other session, and every subagent, gets WRAP_UP_DIRECTIVE. See
  * wrapUpDirectiveFor.
  *
+ * SHORT TEXTS, OFF BY DEFAULT (home-base-5igc3.93): with `shortNotices` on,
+ * every notice is formatShortNotice's text and every directive one of the
+ * SHORT_* directives; off, the text is formatNotice's, unchanged. Both carry
+ * the marker and the `notice-at=` token in the same places, so the state scan
+ * below reads either.
+ *
  * WHERE THE NUMBER COMES FROM: every assistant entry in the transcript carries
  * `message.usage`, and the context size of that API call is
  *   input_tokens + cache_creation_input_tokens + cache_read_input_tokens
@@ -105,7 +111,14 @@
 // Type-only, so erased: sdk-config imports zod, and this module must not (D5).
 import type {EnvLike} from './sdk-config';
 
-import {closeSync, openSync, readFileSync, readSync, statSync} from 'fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'fs';
 import {join, resolve} from 'path';
 
 // health-notices and thread-rules import only node builtins, and thread/defaults
@@ -171,9 +184,17 @@ export const WRAP_UP_OPENING = 'This is the wind-down notice';
 export const LEGACY_WRAP_UP_OPENING =
   'Wrap up your session at the next available opportunity';
 
+/**
+ * The opening of the short wind-down directives (home-base-5igc3.93), written
+ * only with `shortNotices` on. Read with the others: a session told in the
+ * short form must not be told again in either form.
+ */
+export const SHORT_WRAP_UP_OPENING = 'Wind-down notice:';
+
 /** Every opening that marks a notice as carrying the directive. */
 export const WRAP_UP_OPENINGS: readonly string[] = [
   WRAP_UP_OPENING,
+  SHORT_WRAP_UP_OPENING,
   LEGACY_WRAP_UP_OPENING,
 ];
 
@@ -207,6 +228,37 @@ export const HANDOFF_RULE_PATH = `${THREAD_RULES_DIR}/${HANDOFF_RULE_FILE}`;
  * sandbox, and inside it the handoff cannot reach cmux (sdk-invocation.ts).
  */
 export const HANDOFF_WRAP_UP_DIRECTIVE = `${WRAP_UP_OPENING}. It is not a limit: finish the work in progress, then, at the next good stopping point, hand off as ${HANDOFF_RULE_PATH} describes: run \`${SDK_HANDOFF_CALL} --note "<one line the next session must know>"\` bare, from the repository root, with nothing before or after it.`;
+
+/*
+ * THE SHORT DIRECTIVES (home-base-5igc3.93), written only with `shortNotices`
+ * on. Each keeps what history shows matters: finish the work in progress, then
+ * hand off at the next good stopping point (a session stopping mid-work was
+ * the failure "It is not a limit" was written for). shortWrapUpDirectiveFor
+ * picks one, the way wrapUpDirectiveFor picks a long one.
+ */
+
+/** A subagent, and a session where `thread handoff` starts no successor. */
+export const SHORT_WRAP_UP_DIRECTIVE = `${SHORT_WRAP_UP_OPENING} finish the work in progress, then hand off at the next good stopping point.`;
+
+/**
+ * A session with the successor knob on whose repo HAS the handoff rule file.
+ * It points to the rule instead of repeating the call. The rule is installed
+ * by the thread-rules component, from the successor knob as it stood at
+ * install time, while this hook reads the knob live (user file and project
+ * file), so the two can disagree: a user file switched on after the install,
+ * or a repo without thread-rules. That is why the file is checked on disk
+ * before it is named (handoffRuleInstalled); a rule file present at session
+ * start is loaded with the other .claude/rules files (it has no `paths:`
+ * frontmatter), and one written later can still be read by its path.
+ */
+export const SHORT_HANDOFF_RULE_WRAP_UP_DIRECTIVE = `${SHORT_WRAP_UP_OPENING} finish the work in progress, then hand off at the next good stopping point, as ${HANDOFF_RULE_PATH} says.`;
+
+/**
+ * The same session where the rule file is not there, or could not be seen:
+ * the call itself, spelled as the long directive spells it (by path, bare,
+ * from the repository root: see HANDOFF_WRAP_UP_DIRECTIVE).
+ */
+export const SHORT_HANDOFF_CALL_WRAP_UP_DIRECTIVE = `${SHORT_WRAP_UP_OPENING} finish the work in progress, then hand off at the next good stopping point: run \`${SDK_HANDOFF_CALL} --note "<one line>"\` bare, from the repository root.`;
 
 /**
  * The knobs, minus `enabled`. Written out as its own interface because a ROLE
@@ -284,6 +336,16 @@ export interface UsageCheckConfig extends UsageCheckRoleConfig {
    */
   fyiToModel?: boolean;
   roles?: {player?: UsageCheckRoleConfig | null} | null;
+  /**
+   * Whether notices use the short texts (home-base-5igc3.93; Justin,
+   * 2026-12-16: the token count notices are "too long by a factor of like 4").
+   * False, the default, is today's text byte for byte (formatNotice). True
+   * writes formatShortNotice's text for every notice this hook sends, to a
+   * session or a subagent, FYI or wind-down. A boolean in the project file
+   * wins, then one in the user file; anything else says nothing. Not a role
+   * knob: one switch for every reader.
+   */
+  shortNotices?: boolean;
 }
 
 /**
@@ -372,6 +434,7 @@ export const USAGE_CHECK_DEFAULTS: {
   fyiToModel: boolean;
   reArmDropFraction: number;
   setpoints: number[];
+  shortNotices: boolean;
   wrapUpAt: number | null;
 } = {
   enabled: true,
@@ -382,6 +445,8 @@ export const USAGE_CHECK_DEFAULTS: {
     SETPOINT_INTERVAL_TOKENS,
     SETPOINT_CEILING_TOKENS,
   ),
+  // home-base-5igc3.93: the long texts until Justin turns the short ones on.
+  shortNotices: false,
   wrapUpAt: null,
 };
 
@@ -572,6 +637,14 @@ export function layerUsageCheckConfig(
         ? user.fyiToModel
         : undefined;
   if (fyiToModel !== undefined) layered.fyiToModel = fyiToModel;
+  // home-base-5igc3.93: the same rule as fyiToModel.
+  const shortNotices =
+    typeof project.shortNotices === 'boolean'
+      ? project.shortNotices
+      : typeof user.shortNotices === 'boolean'
+        ? user.shortNotices
+        : undefined;
+  if (shortNotices !== undefined) layered.shortNotices = shortNotices;
   const projectPlayer = playerBlockOf(project);
   const userPlayer = playerBlockOf(user);
   if (projectPlayer != null || userPlayer != null) {
@@ -1700,6 +1773,142 @@ export function wrapUpDirectiveFor(args: {
     : WRAP_UP_DIRECTIVE;
 }
 
+// ---------------------------------------------------------------------------
+// Short notices (home-base-5igc3.93)
+// ---------------------------------------------------------------------------
+
+/** Whether the layered config turns the short texts on. Only `true` does. */
+export function shortNoticesOn(config: UsageCheckConfig): boolean {
+  return config.shortNotices === true;
+}
+
+/**
+ * The opening of a short notice's count sentence, for a session and for a
+ * subagent. noticeStyleOf reads them, so they are the writer's and the
+ * reader's one spelling. "context" is load-bearing in both, for the reason
+ * formatNotice gives: "usage" elsewhere means subscription quota.
+ */
+export const SHORT_SESSION_COUNT_OPENING = 'Context:';
+export const SHORT_SUBAGENT_COUNT_OPENING = 'Your own context:';
+
+/**
+ * A token count in thousands, rounded DOWN, for the short texts: 400,125 is
+ * "400k" and 499,999 is "499k", so a count never reads as a threshold it has
+ * not reached. Below 1,000 the exact number.
+ */
+export function formatThousands(value: number): string {
+  const rounded = Math.floor(value);
+  return rounded < 1_000
+    ? formatTokens(rounded)
+    : `${formatTokens(Math.floor(rounded / 1_000))}k`;
+}
+
+/** A threshold for the short texts: "500k" when whole thousands, else exact. */
+function formatThreshold(value: number): string {
+  return value % 1_000 === 0
+    ? `${formatTokens(value / 1_000)}k`
+    : formatTokens(value);
+}
+
+/**
+ * What a short FYI says about the wind-down notice. Every variant says "not a
+ * limit" (a session handed itself off at 201,607 tokens on 2026-10-19 because
+ * a notice read like one; see NOTICE_FYI), and 'set' and 'unread' forbid a
+ * wind-down or handoff in so many words, as Justin put it on 2026-11-15.
+ */
+export function shortWindDownSentence(windDown: WindDownThreshold): string {
+  switch (windDown.kind) {
+    case 'set':
+      return `Not a limit: do not wind down or hand off before the wind-down notice at ${formatThreshold(windDown.at)}.`;
+    case 'none':
+      return 'FYI, not a limit: no action needed.';
+    case 'unread':
+      return 'Not a limit: do not wind down or hand off unless told to.';
+  }
+}
+
+/**
+ * The short notice. Same machinery as formatNotice, fewer words: the marker
+ * first and the `notice-at=` token last on the first line, so the state scan
+ * (SETPOINT_TOKEN, noticeCarriesWrapUp) reads it exactly as it reads a long
+ * one, and the wind-down directive, when due, as the second line. A
+ * subagent's count says the number is its own, not the parent's (1r6d.23).
+ *
+ * No cadence ("sent every 100,000 tokens") and no exact count: neither is
+ * something a reader acts on, and Justin asked for "something very simple"
+ * (2026-12-16).
+ */
+export function formatShortNotice(
+  decision: UsageDecision,
+  subject: NoticeSubject,
+  directive: string,
+  windDown: WindDownThreshold,
+): string {
+  const tokens = formatThousands(decision.contextTokens);
+  const count =
+    subject.scope === 'session'
+      ? `${SHORT_SESSION_COUNT_OPENING} ${tokens} tokens.`
+      : `${SHORT_SUBAGENT_COUNT_OPENING} ${tokens} tokens (not the parent's).`;
+  const token = `(${NOTICE_TOKEN_NAME}=${decision.setpoint})`;
+  if (decision.wrapUp) {
+    return `${[USAGE_CHECK_MARKER, count, token].join(' ')}\n${directive}`;
+  }
+  return [
+    USAGE_CHECK_MARKER,
+    count,
+    shortWindDownSentence(windDown),
+    token,
+  ].join(' ');
+}
+
+/** Whether `<projectRoot>/.claude/rules/justin-sdk/handoff.md` is there. A failed check is "not there". */
+export function handoffRuleInstalled(projectRoot: string): boolean {
+  return existsSync(join(projectRoot, HANDOFF_RULE_PATH));
+}
+
+/**
+ * Which short directive this reader gets: the choice wrapUpDirectiveFor makes,
+ * plus, for a session whose `thread handoff` starts a successor, whether the
+ * handoff rule file is there to point to (see
+ * SHORT_HANDOFF_RULE_WRAP_UP_DIRECTIVE). `ruleInstalled` is asked only then.
+ * When the rule cannot be seen, the call is spelled out: a pointer to a file
+ * that is not there would leave the session without the command.
+ */
+export function shortWrapUpDirectiveFor(args: {
+  handoffSuccessor: boolean;
+  ruleInstalled: () => boolean;
+  scope: MeasurementScope;
+}): string {
+  if (args.scope !== 'session' || !args.handoffSuccessor) {
+    return SHORT_WRAP_UP_DIRECTIVE;
+  }
+  return args.ruleInstalled()
+    ? SHORT_HANDOFF_RULE_WRAP_UP_DIRECTIVE
+    : SHORT_HANDOFF_CALL_WRAP_UP_DIRECTIVE;
+}
+
+/**
+ * Which texts a notice was written in, read from the notice: 'short' when the
+ * marker is followed by a short count opening, 'long' when by "This " (every
+ * long notice ever written: "This session has used", "This session has now
+ * used", "This player subagent has used"), 'unknown' otherwise. home-base's
+ * context-audit splits its early-handoff and wind-down measures by it.
+ */
+export type NoticeStyle = 'long' | 'short' | 'unknown';
+
+export function noticeStyleOf(content: string): NoticeStyle {
+  const at = content.indexOf(USAGE_CHECK_MARKER);
+  if (at === -1) return 'unknown';
+  const after = at + USAGE_CHECK_MARKER.length + 1;
+  if (
+    content.startsWith(SHORT_SESSION_COUNT_OPENING, after) ||
+    content.startsWith(SHORT_SUBAGENT_COUNT_OPENING, after)
+  ) {
+    return 'short';
+  }
+  return content.startsWith('This ', after) ? 'long' : 'unknown';
+}
+
 /**
  * Whether this notice goes into the model's context (home-base-jj6lf.6; epic
  * home-base-jj6lf D5). Only a top-level session's FYI notice, in a repo whose
@@ -1840,16 +2049,29 @@ export function runUsageCheck(args?: {
     return 0;
   }
 
-  const notice = formatNotice(
-    decision,
-    {agentType: input.agent_type, scope: target.kind},
-    config.setpoints,
-    wrapUpDirectiveFor({
-      handoffSuccessor: layers.handoffSuccessor,
-      scope: target.kind,
-    }),
-    windDownThresholdFor({layers, role, wrapUpAt: config.wrapUpAt}),
-  );
+  // home-base-5igc3.93: the knob branches here, at the call site, so with it
+  // off the long path below is exactly the code that ran before it existed.
+  const notice = shortNoticesOn(layers.config)
+    ? formatShortNotice(
+        decision,
+        {agentType: input.agent_type, scope: target.kind},
+        shortWrapUpDirectiveFor({
+          handoffSuccessor: layers.handoffSuccessor,
+          ruleInstalled: () => handoffRuleInstalled(projectRoot),
+          scope: target.kind,
+        }),
+        windDownThresholdFor({layers, role, wrapUpAt: config.wrapUpAt}),
+      )
+    : formatNotice(
+        decision,
+        {agentType: input.agent_type, scope: target.kind},
+        config.setpoints,
+        wrapUpDirectiveFor({
+          handoffSuccessor: layers.handoffSuccessor,
+          scope: target.kind,
+        }),
+        windDownThresholdFor({layers, role, wrapUpAt: config.wrapUpAt}),
+      );
 
   // Emit BOTH channels, exactly as time-check does and for the same reason:
   // `systemMessage` renders in Justin's terminal but never enters the model's

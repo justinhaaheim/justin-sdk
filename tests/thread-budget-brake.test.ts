@@ -231,16 +231,24 @@ const MAYOR_FULL_TEXT = [
   'This chain has reached its budget. The mayor is never paused.',
 ].join('\n');
 
-/** Notify never pauses, so its 100 % heads-up says so (home-base-5igc3.68.2). */
-const NOTIFY_FULL_TEXT = [
-  'Budget heads-up: this session chain has spent $250.00 of its $200.00 usage budget (125 %).',
-  '',
-  'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
-  '',
-  ASK_LINE,
-  '',
-  'This chain has reached its budget. Nothing pauses: this budget only sends heads-ups.',
-].join('\n');
+/**
+ * Every mode but enforce gets Justin's text, word for word (home-base-5igc3.92,
+ * his answer to Q683, 2026-12-16): the same at 75 % and 100 %, mayor or not.
+ * The spend sentence is its one slot, passed in whole by each test.
+ */
+function notifyText(spendSentence: string): string {
+  return [
+    'Budget (beta): This is an experimental tool. Do NOT stop your work or ask a blocking question related to the budget.',
+    '',
+    `${spendSentence} At your next opportunity estimate how much additional usage will be needed to complete the open requests in this chain, and submit a request for additional budget with the command \`bun run justin-sdk thread budget ask --usd <N> --why <rationale>\`.`,
+    '',
+    'Budget requests are for experimentation only and should be considered strictly non-blocking until further notice.',
+  ].join('\n');
+}
+
+const NOTIFY_FULL_TEXT = notifyText(
+  'This chain has used $250.00 of budgeted usage.',
+);
 
 describe('the heads-ups (B4)', () => {
   test('the warn heads-up fires once at warnPercent, word for word, mirrored to Justin', async () => {
@@ -322,10 +330,22 @@ describe('the heads-ups (B4)', () => {
     expect((await run('PostToolBatch', T0)).notice).toBe('full');
   });
 
-  // home-base-5igc3.68.2: the 100 % line follows the mode, since only enforce
-  // pauses. Each of the three has a negative control in
-  // scripts/budget-brake-controls.ts (NC14 to NC16).
-  test('notify mode: the 100 % heads-up says nothing pauses, word for word', async () => {
+  // home-base-5igc3.92: every mode but enforce gets Justin's beta text, and
+  // enforce keeps its own. Negative controls in scripts/budget-brake-controls.ts:
+  // NC14 (notify gets the enforce text), NC15 (enforce gets the beta text),
+  // NC16 (the enforce mayor line) and NC17 (his wording drifts).
+  test('notify mode: the 75 % heads-up is the beta text, word for word', async () => {
+    knobs = {...knobs, mode: 'notify'};
+    verdict = over({spentUsd: 150});
+    const warn = await run('PostToolBatch', T0);
+    expect(warn.notice).toBe('warn');
+    const out = contextOf(warn.stdout);
+    const text = notifyText('This chain has used $150.00 of budgeted usage.');
+    expect(out.additionalContext).toBe(text);
+    expect(out.systemMessage).toBe(text);
+  });
+
+  test('notify mode: the 100 % heads-up is the beta text, word for word', async () => {
     knobs = {...knobs, mode: 'notify'};
     const full = await run('PostToolBatch', T0);
     expect(full.notice).toBe('full');
@@ -333,6 +353,20 @@ describe('the heads-ups (B4)', () => {
     expect(out.additionalContext).not.toContain('will pause');
     expect(out.additionalContext).toBe(NOTIFY_FULL_TEXT);
     expect(out.systemMessage).toBe(NOTIFY_FULL_TEXT);
+    // D6: no line ends in a space.
+    expect(
+      out.additionalContext.split('\n').filter((line) => line.endsWith(' ')),
+    ).toEqual([]);
+  });
+
+  test('notify mode: a spend that may be higher says at least, word for word', async () => {
+    knobs = {...knobs, mode: 'notify'};
+    verdict = over({spentAtLeast: ['a transcript could not be read']});
+    const full = await run('PostToolBatch', T0);
+    expect(full.notice).toBe('full');
+    expect(contextOf(full.stdout).additionalContext).toBe(
+      notifyText('This chain has used at least $250.00 of budgeted usage.'),
+    );
   });
 
   test('enforce mode: the 100 % heads-up names the pause, word for word', async () => {
@@ -342,11 +376,13 @@ describe('the heads-ups (B4)', () => {
     expect(contextOf(full.stdout).additionalContext).toBe(FULL_TEXT);
   });
 
-  test('a mayor chain in notify mode gets the same mayor line', async () => {
+  test('notify mode: a mayor chain gets the same beta text, word for word', async () => {
     knobs = {...knobs, mode: 'notify'};
     verdict = over({isMayor: true});
     const full = await run('PostToolBatch', T0);
-    expect(contextOf(full.stdout).additionalContext).toBe(MAYOR_FULL_TEXT);
+    const out = contextOf(full.stdout);
+    expect(out.additionalContext).toBe(NOTIFY_FULL_TEXT);
+    expect(out.systemMessage).toBe(NOTIFY_FULL_TEXT);
   });
 });
 
@@ -778,9 +814,11 @@ describe('the weekly budget (home-base-5igc3.41)', () => {
     verdict = overWeekly();
     const sent = await run('PostToolBatch', T0);
     expect(sent.notice).toBe('full');
-    // home-base-5igc3.68.2: the weekly 100 % line says nothing pauses too.
-    expect(sent.stdout).toContain(
-      'This chain has reached its weekly budget. Nothing pauses: this budget only sends heads-ups.',
+    // home-base-5igc3.92 D4: the beta text, its spend sentence naming the week.
+    expect(contextOf(sent.stdout).additionalContext).toBe(
+      notifyText(
+        'This chain has used $110.00 of budgeted usage this usage week.',
+      ),
     );
     expect(sent.stdout).not.toContain('will pause');
     const late = await run('PreToolUse', T0 + 16 * MIN);

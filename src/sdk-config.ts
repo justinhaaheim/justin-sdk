@@ -940,6 +940,12 @@ const componentConfigSchema = z
           .describe(
             'Ascending token thresholds; each announces once. null disables the ladder; absent takes the generated default.',
           ),
+        shortNotices: z
+          .boolean()
+          .optional()
+          .describe(
+            'SHORT NOTICE TEXTS (home-base-5igc3.93, built 2026-12-16). DEFAULT FALSE: every notice reads as before. True: every notice, FYI and wind-down, to a session or a subagent, uses the short text, about half as long, e.g. "[Automated Usage Check] Context: 400k tokens. Not a limit: do not wind down or hand off before the wind-down notice at 500k. (notice-at=400000)". Read from the project file, then the user file.',
+          ),
         wrapUpAt: z
           .number()
           .nullable()
@@ -1249,6 +1255,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     // top-level value", so printing one would document a value that does not
     // exist.
     setpoints: USAGE_CHECK_DEFAULTS.setpoints,
+    shortNotices: USAGE_CHECK_DEFAULTS.shortNotices,
     wrapUpAt: USAGE_CHECK_DEFAULTS.wrapUpAt,
   },
 } as const;

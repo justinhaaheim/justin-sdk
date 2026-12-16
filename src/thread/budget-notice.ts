@@ -200,23 +200,74 @@ export const BUDGET_ASK_COMMAND =
   "bun run justin-sdk thread budget ask --usd <N> --why '<what you will build, why it is worth it, how you estimated>'";
 
 /**
- * The last line of the 100 % heads-up. Only mode `enforce` ever pauses: the
- * brake's PreToolUse returns at once in every other mode (budget-brake.ts).
- * So a notify chain is told that nothing pauses, never that tool calls will
- * (home-base-5igc3.68.2). The mayor line is the same in every mode.
+ * The last line of the enforce-mode 100 % heads-up. Only mode `enforce` ever
+ * pauses: the brake's PreToolUse returns at once in every other mode
+ * (budget-brake.ts), and every other mode gets `betaNoticeText` instead
+ * (home-base-5igc3.92 D1). The mayor is never paused.
  */
 function fullThresholdLine(input: {
   graceMinutes: number;
   isMayor: boolean;
-  mode: BudgetMode;
   which: string;
 }): string {
   const reached = `This chain has reached its ${input.which}.`;
   if (input.isMayor) return `${reached} The mayor is never paused.`;
-  if (input.mode === 'enforce') {
-    return `${reached} If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`;
+  return `${reached} If Justin has not typed in this chain for ${input.graceMinutes} minutes, tool calls will pause until he approves more, but not sooner than ${TOLD_BEFORE_PAUSE_MINUTES} minutes after this notice.`;
+}
+
+/**
+ * The notice in every mode but `enforce` (home-base-5igc3.92): Justin's text,
+ * word for word (his answer to Q683, 2026-12-16), after a session stopped and
+ * filed a P0 because the old notice asked it to request more money. The same
+ * text at 75 % and 100 % (D2), for the mayor too (D7). The spend is the one
+ * slot (D3); the weekly budget adds "this usage week" (D4). The command is his
+ * spelling, not BUDGET_ASK_COMMAND (D5).
+ */
+function betaNoticeText(input: {spent: string; weekly: boolean}): string {
+  const used = input.weekly
+    ? `This chain has used ${input.spent} of budgeted usage this usage week.`
+    : `This chain has used ${input.spent} of budgeted usage.`;
+  return [
+    'Budget (beta): This is an experimental tool. Do NOT stop your work or ask a blocking question related to the budget.',
+    '',
+    `${used} At your next opportunity estimate how much additional usage will be needed to complete the open requests in this chain, and submit a request for additional budget with the command \`bun run justin-sdk thread budget ask --usd <N> --why <rationale>\`.`,
+    '',
+    'Budget requests are for experimentation only and should be considered strictly non-blocking until further notice.',
+  ].join('\n');
+}
+
+/** The enforce-mode heads-up, unchanged since home-base-5igc3.68.2. */
+function enforceNoticeText(input: {
+  budgetUsd: number;
+  graceMinutes: number;
+  isMayor: boolean;
+  percent: number;
+  spent: string;
+  threshold: NoticeThreshold;
+  weekly: boolean;
+}): string {
+  const {spent, weekly} = input;
+  const which = weekly ? 'weekly budget' : 'budget';
+  const lines = [
+    weekly
+      ? `Budget heads-up: this session chain has spent ${spent} this usage week, of its ${money(input.budgetUsd)} weekly usage budget (${Math.floor(input.percent)} %).`
+      : `Budget heads-up: this session chain has spent ${spent} of its ${money(input.budgetUsd)} usage budget (${Math.floor(input.percent)} %).`,
+    '',
+    'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
+    '',
+    `If you expect to need more, run \`${BUDGET_ASK_COMMAND}\`, send the push text it prints with your PushNotification tool, then carry on.`,
+  ];
+  if (input.threshold === 'full') {
+    lines.push(
+      '',
+      fullThresholdLine({
+        graceMinutes: input.graceMinutes,
+        isMayor: input.isMayor,
+        which,
+      }),
+    );
   }
-  return `${reached} Nothing pauses: this budget only sends heads-ups.`;
+  return lines.join('\n');
 }
 
 /** The heads-up, a fixed template (B4). Tested word for word. */
@@ -235,26 +286,11 @@ export function noticeText(input: {
 }): string {
   const spent = `${input.spentAtLeast ? 'at least ' : ''}${money(input.spentUsd)}`;
   const weekly = input.scope === 'weekly';
-  const which = weekly ? 'weekly budget' : 'budget';
-  const lines = [
-    weekly
-      ? `Budget heads-up: this session chain has spent ${spent} this usage week, of its ${money(input.budgetUsd)} weekly usage budget (${Math.floor(input.percent)} %).`
-      : `Budget heads-up: this session chain has spent ${spent} of its ${money(input.budgetUsd)} usage budget (${Math.floor(input.percent)} %).`,
-    '',
-    'This is a heads-up, not a stop. Keep working on what you are doing. There is no hidden limit to anticipate.',
-    '',
-    `If you expect to need more, run \`${BUDGET_ASK_COMMAND}\`, send the push text it prints with your PushNotification tool, then carry on.`,
-  ];
-  if (input.threshold === 'full') {
-    lines.push(
-      '',
-      fullThresholdLine({
-        graceMinutes: input.graceMinutes,
-        isMayor: input.isMayor,
-        mode: input.mode,
-        which,
-      }),
-    );
+  // The one mode decision (home-base-5igc3.92 D1). Controls NC14 and NC15 in
+  // scripts/budget-brake-controls.ts break this exact line: keep it the only
+  // line in this file spelled so.
+  if (input.mode === 'enforce') {
+    return enforceNoticeText({...input, spent, weekly});
   }
-  return lines.join('\n');
+  return betaNoticeText({spent, weekly});
 }
