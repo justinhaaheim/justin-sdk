@@ -55,6 +55,11 @@ import {formatRepoState, runDivergenceCheck} from './repo-status/prime-view';
 import {prettierMarkdown} from './rules/rules-file';
 // From the leaf, not from handoff-number.ts, whose imports reach zod.
 import {MAYOR_SUCCESSOR_SENTENCE} from './thread/mayor-sentence';
+// node builtins and the light reader only (home-base-5igc3.100.4).
+import {
+  composeToolInstallsSection,
+  type ToolInstallsSectionOptions,
+} from './tool-install/session-notice';
 import {userSettingsPath} from './user-level-hook';
 
 type EnvLike = Record<string, string | undefined>;
@@ -567,6 +572,12 @@ export interface RepoStateComposeOptions extends JobHealthSectionOptions {
    * Default `always`: shows and records nothing, the cautious side (D3).
    */
   jobsNotice?: JobsNoticeRule;
+  /**
+   * The tool installs lister (tests). Default: the SDK reader's
+   * `listInstallsWithStatus`. `env`, `now` and `timeZone` above apply to the
+   * installs section too.
+   */
+  listToolInstalls?: ToolInstallsSectionOptions['list'];
 }
 
 /**
@@ -600,7 +611,9 @@ function jobsSectionUnderRule(options: RepoStateComposeOptions): string {
  * What the first prompt gets: the repo-state block above, then, in a repo that
  * opted in, the jobs section (home-base-9dcx9.2): which recurring jobs on this
  * Mac are broken, under the rule `options.jobsNotice` names
- * (home-base-lv87w.2). '' only when both parts are empty.
+ * (home-base-lv87w.2); then the tool installs section (home-base-5igc3.100
+ * D9): one line per install this repo's `.mcp.json` runs that is behind its
+ * remote or could not be checked. '' only when every part is empty.
  */
 export function composeRepoState(
   projectRoot: string,
@@ -613,5 +626,16 @@ export function composeRepoState(
   if (jobHealthSessionNoticeOn(projectRoot)) {
     parts.push(jobsSectionUnderRule(options));
   }
+  // home-base-5igc3.100 D9: on by default, `componentConfig["tool-installs"]
+  // .sessionNotice` false in the repo or user config turns it off. Reads
+  // files only (no git, no network), and never throws.
+  parts.push(
+    composeToolInstallsSection(projectRoot, {
+      env: options.env,
+      list: options.listToolInstalls,
+      now: options.now,
+      timeZone: options.timeZone,
+    }),
+  );
   return parts.filter((part) => part !== '').join('\n\n');
 }

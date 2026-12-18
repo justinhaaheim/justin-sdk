@@ -32,6 +32,8 @@ import {fileAuditCommand} from './file-audit/command';
 // loads (home-base-9uobg.2).
 import {quietCommand} from './quiet/command';
 import {simAudioCommand} from './sim-audio/command';
+// By reference, like sim-audio: each handler loads run.ts on demand.
+import {toolCommand} from './tool-install/command';
 import {runFix} from './fix';
 import {forensicsCommand} from './forensics/command';
 import {runInit} from './init';
@@ -1345,6 +1347,7 @@ void yargs(ARGV)
   .command(fileAuditCommand)
   .command(quietCommand)
   .command(simAudioCommand)
+  .command(toolCommand)
   .command(xcodeDerivedDataCommand)
   .demandCommand(1, 'Please specify a command')
   .strict()

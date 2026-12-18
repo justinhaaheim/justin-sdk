@@ -84,6 +84,11 @@ import {
 } from './thread/defaults';
 import {readTextMemoized} from './thread/file-memo';
 import {TIME_CHECK_DEFAULTS} from './time-check';
+import {
+  LOCAL_INSTALL_DEFAULT_BRANCH,
+  LOCAL_INSTALL_SHAPE,
+} from './tool-install/local-install-config';
+import {TOOL_INSTALLS_SESSION_NOTICE_DEFAULT} from './tool-install/session-notice';
 import {USAGE_CHECK_DEFAULTS} from './usage-check';
 
 /** Environment as this module consumes it — `process.env` is assignable. */
@@ -303,6 +308,16 @@ const componentConfigSchema = z
       .optional()
       .describe(
         'job-health: the broken-recurring-jobs notice at the start of a session.',
+      ),
+    // home-base-5igc3.100 D3: how `justin-sdk tool install` sets up and checks
+    // this repo. Read and checked strictly by tool-install/local-install-
+    // config.ts from the commit being installed; the same keys are listed
+    // here, loose, so `config schema` and doctor name them.
+    'local-install': z
+      .looseObject(LOCAL_INSTALL_SHAPE)
+      .optional()
+      .describe(
+        "local-install: how `justin-sdk tool install` installs this repo as a tool under `<data>/<name>/current` (`<data>` is $XDG_DATA_HOME or ~/.local/share), and how `tool upgrade` sets up and checks each new commit (home-base-5igc3.100 D3). Project file only, and read from the commit being installed, so each commit's own setup and check run. A repo without this block is refused by `tool install`.",
       ),
     // Read by `justin-sdk mac-build` through mac-build-config.ts, which checks
     // the values itself (it must stay zod-free: prime.ts gates the component on
@@ -896,6 +911,22 @@ const componentConfigSchema = z
       })
       .optional()
       .describe('time-check: the elapsed-time notice.'),
+    // home-base-5igc3.100 D9: the first-prompt line about tool installs. Read
+    // by hand (tool-install/session-notice.ts toolInstallsSessionNoticeOn),
+    // never through this schema: the first-prompt hook must not load zod.
+    'tool-installs': z
+      .looseObject({
+        sessionNotice: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether the first-prompt repo-state block (`repo-state --hook`, and session-start when that hook cannot be armed) ends with one line per tool install this repo's `.mcp.json` runs (a string naming `<data>/<name>/current`, where `<data>` is `$XDG_DATA_HOME` or `~/.local/share`) that is behind its remote, at any age, or could not be checked, read from the records `justin-sdk tool fetch` writes (home-base-5igc3.100 D9). It reads files only: no git, no network. A named path that holds no install gets a line too; an install that is up to date gets none. Absent or true (DEFAULT): on. false in the USER file (`~/.config/justin-sdk/config.json`) turns it off in every repo; false in a repo's justin-sdk.config.json turns it off in that repo. Read at every first prompt, so a change applies to the next session.",
+          ),
+      })
+      .optional()
+      .describe(
+        'tool-installs: the first-prompt line about tool installs this repo runs.',
+      ),
     'usage-check': z
       .looseObject({
         enabled: z
@@ -1201,6 +1232,12 @@ export const DEFAULT_COMPONENT_CONFIG = {
     tsCheckOnCommit: TS_CHECK_ON_COMMIT_DEFAULT,
   },
   'job-health': {sessionNotice: false},
+  // `name` has no printed default: it is derived from the origin URL.
+  'local-install': {
+    branch: LOCAL_INSTALL_DEFAULT_BRANCH,
+    check: [],
+    setup: [],
+  },
   quiet: {sessionNotice: QUIET_SESSION_NOTICE_DEFAULT},
   thread: {
     answerUi: THREAD_DEFAULT_ANSWER_UI,
@@ -1247,6 +1284,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     gapHours: TIME_CHECK_DEFAULTS.gapHours,
     notifyOnNewDayBoundaryHour: TIME_CHECK_DEFAULTS.notifyOnNewDayBoundaryHour,
   },
+  'tool-installs': {sessionNotice: TOOL_INSTALLS_SESSION_NOTICE_DEFAULT},
   'usage-check': {
     enabled: USAGE_CHECK_DEFAULTS.enabled,
     fyiToModel: USAGE_CHECK_DEFAULTS.fyiToModel,

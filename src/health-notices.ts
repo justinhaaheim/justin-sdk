@@ -233,6 +233,10 @@ export const NEVER_COMMANDS = [
   'sweep',
   'thread',
   'time-check',
+  // `tool fetch --all` is the hourly `tool-fetch` chore under launchd, and
+  // `tool list --json` is read by programs (home-base-5igc3.100): a notice is
+  // noise there, and its probe would add a network call to an hourly job.
+  'tool',
   'update',
   'usage-check',
   'usage-now',
@@ -284,6 +288,7 @@ export const ALL_COMMANDS = [
   'sync-rules',
   'thread',
   'time-check',
+  'tool',
   'update',
   'usage-check',
   'usage-now',
@@ -488,6 +493,18 @@ export function xdgConfigHome(env: EnvLike = process.env): string {
   const fromEnv = env.XDG_CONFIG_HOME;
   if (fromEnv != null && fromEnv.length > 0) return fromEnv;
   return resolve(homeDir(env), '.config');
+}
+
+/**
+ * `$XDG_DATA_HOME`, or `$HOME/.local/share` — where tool installs live
+ * (home-base-5igc3.100 D1: `<data>/<name>/current/`). Same HOME fallback as
+ * {@link xdgStateHome}, for the same reason: an empty HOME must never turn
+ * this into a path under the current working directory.
+ */
+export function xdgDataHome(env: EnvLike = process.env): string {
+  const fromEnv = env.XDG_DATA_HOME;
+  if (fromEnv != null && fromEnv.length > 0) return fromEnv;
+  return resolve(homeDir(env), '.local', 'share');
 }
 
 export function healthNoticesPaths(

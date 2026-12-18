@@ -434,8 +434,11 @@ describe('doctor SDK_VERSION', () => {
  * only matches statement-position imports — which is exactly the distinction
  * under test.
  */
-function staticImportGraph(entry: string): Set<string> {
-  const seen = new Set<string>();
+function staticImportGraph(
+  entry: string,
+  /** Filled with every source file the walk reached, when given. */
+  seen: Set<string> = new Set<string>(),
+): Set<string> {
   const bare = new Set<string>();
   const queue = [entry];
 
@@ -506,6 +509,25 @@ describe('the CLI hot path', () => {
     // Not vacuous: `os` is imported only by health-notices.ts, so finding it
     // proves the walk followed usage-check's import of that module.
     expect(bare.has('os')).toBe(true);
+  });
+
+  test('the first-prompt installs section reaches node builtins only, and the command tree loads it statically (home-base-5igc3.100.4)', () => {
+    // repo-state --hook runs it on the first prompt of every session in every
+    // enrolled repo: no zod, no yargs, no child_process. Its graph includes
+    // the tool-installs reader, so a heavy import added there fails here too.
+    const notice = join(SRC, 'tool-install', 'session-notice.ts');
+    const files = new Set<string>();
+    expect([...staticImportGraph(notice, files)].sort()).toEqual([
+      'fs',
+      'os',
+      'path',
+    ]);
+    expect(files.has(join(SRC, 'tool-install', 'tool-installs.ts'))).toBe(true);
+    // And it is on the static path from cli-main.ts (through first-prompt.ts),
+    // so the zod rule at the top of this block covers it as well.
+    const fromCli = new Set<string>();
+    staticImportGraph(CLI_MAIN, fromCli);
+    expect(fromCli.has(notice)).toBe(true);
   });
 
   test('sdk-config DOES import zod statically — so the check above is meaningful', () => {

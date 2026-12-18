@@ -3798,6 +3798,35 @@ export const threadCommand: CommandModule = {
         },
       )
       .command(
+        'questions',
+        'One session chain’s open questions, read-only: the set `thread status` prints under "Questions for you", most urgent first (priority, then oldest). Each: id (Q583, or the bead id when it has none), bead, priority, title, form, the recommended option, when it was filed. Read by the open-questions mod (home-base mods/open-questions). Exit 0 listed (or the session has no session bead: tracked false) · 1 could not read, the reason on stderr and nothing on stdout.',
+        (yy) =>
+          yy
+            .option('json', {
+              default: false,
+              describe:
+                'Print one JSON line: {ok, tracked, sessionId, questions: [{id, beadId, priority, title, form, recommended: {letter, label} | null, createdAt}]}. A session with no session bead prints tracked false and no questions.',
+              type: 'boolean' as const,
+            })
+            .option('session', {
+              describe:
+                'The Claude session id whose chain to read (default: $CLAUDE_CODE_SESSION_ID)',
+              type: 'string' as const,
+            })
+            .epilogue(
+              'Built for home-base-5igc3.95.1 (decision D4 of home-base-5igc3.95). It reads the sessions index and the beads exports it names, never the beads databases, so it costs one file read per database. A question carried over by a handoff carries the successor’s sid: label, so the newest session of a chain lists the whole chain’s open questions. An export that cannot be read, a session bead missing from its export, or a corrupt sessions index line naming the session is a failure (exit 1), never an empty list. A question whose description does not parse is listed with form and recommended null.',
+            ),
+        async (argv) => {
+          const {runThreadQuestions} = await import('./open-questions');
+          process.exit(
+            runThreadQuestions({
+              json: argv.json === true,
+              sessionId: argv.session ?? null,
+            }),
+          );
+        },
+      )
+      .command(
         'estimate <goal>',
         'Record what you expect a goal (a request or epic bead) to cost, in dollars at list price with subagents included, and why. Appends one line to <threads state dir>/budget/estimates.jsonl; a re-estimate is a new line. Observe only: nothing is refused or slowed by it. Exit 0 recorded · 1 the goal could not be checked or the line could not be written · 2 refused, nothing written · 3 the knob is off, nothing written.',
         (yy) =>
