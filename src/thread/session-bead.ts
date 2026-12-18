@@ -25,8 +25,10 @@ import {
   brUpdate,
   describeBrFailed,
   findBeadsWorkspace,
+  isBdWorkspaceDir,
   resolveRecordedBeadsDb,
 } from '../beads/br';
+import {crossStoreWrite} from './cross-store';
 import {readGitFacts} from './facts';
 import {
   appendSessionSighting,
@@ -627,6 +629,14 @@ export function resolveSession(input: {
   // wrote has beadsDir === <checkoutPath>/.beads, so a DB found there proves
   // the checkout exists, and a DB in the primary outlives its worktree.
   const db = resolveRecordedBeadsDb(known.beadsDir);
+  if (db.kind === 'none' && isBdWorkspaceDir(known.beadsDir)) {
+    // home-base-5igc3.97.2: a bd workspace the tools cannot open (no tracker
+    // knob, or no store of its own) is that, never a missing checkout.
+    return {
+      kind: 'failed',
+      reason: `the sessions index names ${known.beadId} in ${known.beadsDir}, a bd (Dolt) workspace this SDK does not open: ${db.reason}`,
+    };
+  }
   if (db.kind === 'none') {
     return {
       beadId: known.beadId,
@@ -921,14 +931,28 @@ export function ensureSessionBead(
     // A failure leaves the child's spawned-by: label, which the walk from the
     // child still follows; it is named here, in capture.jsonl.
     const childLabel = `${SPAWNED_LABEL_PREFIX}${created.id}`;
-    const linked = brUpdate({db: parent.db, env}, parent.beadId, {
-      addLabels: [childLabel],
+    // home-base-5igc3.97 D10(a): a private session never writes into another
+    // repo's store; its own spawned-by: label still links it.
+    const gate = crossStoreWrite({
+      cwds: [input.cwd],
+      env,
+      ownDbs: [workspace.db],
+      sessionId,
+      targetDb: parent.db,
+      what: `the label ${childLabel} on ${parent.beadId}`,
     });
-    notes.push(
-      linked.kind === 'ok'
-        ? `spawned by ${parent.beadId} (${childLabel} written there)`
-        : `spawned by ${parent.beadId}, but ${childLabel} was NOT written there: ${describeBrFailed(linked)}`,
-    );
+    if (gate.kind === 'skipped') {
+      notes.push(`spawned by ${parent.beadId}, but ${gate.reason}`);
+    } else {
+      const linked = brUpdate({db: parent.db, env}, parent.beadId, {
+        addLabels: [childLabel],
+      });
+      notes.push(
+        linked.kind === 'ok'
+          ? `spawned by ${parent.beadId} (${childLabel} written there)`
+          : `spawned by ${parent.beadId}, but ${childLabel} was NOT written there: ${describeBrFailed(linked)}`,
+      );
+    }
   }
   return {
     beadId: created.id,

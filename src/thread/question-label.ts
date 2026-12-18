@@ -43,6 +43,7 @@ import {
   RECORD_BEAD_TYPE,
   REPLY_LABEL,
 } from './ask-format';
+import {crossStoreWrite, crossStoreWriter} from './cross-store';
 import {
   EXPORT_MAY_TRAIL,
   locatedWords,
@@ -313,11 +314,15 @@ export function findArchivableAtSource(
 export type LabelOp = 'add' | 'remove';
 
 export interface LabelOptions {
+  /** The command's working directory (the cross-store gate's writer); default process.cwd(). */
+  cwd?: string;
   dryRun: boolean;
   env: EnvLike;
   label: string;
   op: LabelOp;
   question: string;
+  /** The writing session; default CLAUDE_CODE_SESSION_ID (tests pass it). */
+  sessionId?: null | string;
 }
 
 /** `thread label --json`: always these keys; null is "not established". */
@@ -395,6 +400,27 @@ export function labelQuestion(options: LabelOptions): LabelOutcome {
   if ((op === 'add') === has) {
     const reason = `${who} ${has ? 'already carries' : 'does not carry'} ${shown} (${label}); nothing was written`;
     return {exitCode: 0, json: {...json, reason}, lines: [`${reason}.`]};
+  }
+  // home-base-5igc3.97.4 F8 (D10(a)): a private session never labels a
+  // question in another repo's store. Checked before the dry run returns, so
+  // a dry run that passes is one the real run passes too (item-archive.ts).
+  const gate = crossStoreWrite({
+    ...crossStoreWriter({
+      cwd: options.cwd ?? process.cwd(),
+      env,
+      sessionId: options.sessionId,
+    }),
+    env,
+    targetDb: found.database,
+    what: `the label ${label} on ${who}`,
+  });
+  if (gate.kind === 'skipped') {
+    const reason = `${gate.reason}. Nothing was written.`;
+    return {
+      exitCode: 1,
+      json: {...json, reason, refused: true},
+      lines: [`thread label: ${reason}`],
+    };
   }
   const where = [
     `  Question: ${who} ${issue.title}`,

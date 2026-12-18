@@ -678,6 +678,12 @@ const componentConfigSchema = z
           .describe(
             'PINNED PROJECTS (home-base-yukaf.9 D-PINS, built 2026-10-18). DEFAULT []. Repo folder names (as `thread inbox` shows them, e.g. "home-base") that `thread inbox --by-repo` and the threads TUI’s "by repo" grouping (g) list first, in this order; the other repos follow, newest session first. Matched ignoring case; a pinned repo with no session in view adds nothing. A later config layer replaces the list. Only reorders: nothing is hidden or added.',
           ),
+        privateInInbox: z
+          .boolean()
+          .optional()
+          .describe(
+            'PRIVATE SESSIONS IN THE INBOX (home-base-5igc3.97 D10(b), built 2026-12-18). DEFAULT false. Read from the USER file only; a project file’s value changes nothing. False: `thread inbox` (and Triage, which reads it), the threads dashboard and the mayor’s views leave out every session that `sessionPrivacy` calls private (in a repo `privateRepos` lists, marked with `thread private`, or whose privacy cannot be told, such as when the user file cannot be read), and say in one line how many were hidden and why. True shows them like any other session. Other commands that read the inbox to act (open, close, continue) are unchanged.',
+          ),
         privateRepos: z
           .array(z.string())
           .optional()
@@ -866,6 +872,12 @@ const componentConfigSchema = z
           .optional()
           .describe(
             'SESSION TITLE AS A SUMMARY (home-base-ys9t7.9.1, built 2026-10-30). DEFAULT FALSE. When true, every time a session’s title is set (`thread title`, the first request’s auto-title, or a successor inheriting its predecessor’s title) the session bead gets a `title-set:<time>` label, and `thread status` lists a "What to mark" item asking for a short summary of everything the session, and the sessions it continues, asked for and talked about, whenever requests were filed after the title was last set. The title is what the inbox shows and what `nameWorkspaces` names the cmux workspace after. Off: the old auto-title item only, and no label.',
+          ),
+        tracker: z
+          .string()
+          .optional()
+          .describe(
+            'TRACKER (home-base-5igc3.97 D3, built 2026-12-18). DEFAULT "br". Which tracker holds this repo’s beads: "br" (beads_rust) or "bd" (bd 1.1.0, embedded Dolt). Read only where `.beads/` holds no *.db file: with "bd" and a bd workspace there (metadata.json backend or database "dolt", and a `.beads/embeddeddolt` directory), every session-bead read and write goes to that bd store, through the repo’s own `node_modules/@beads/bd`. "bd" anywhere else is a failure naming both facts; a bd workspace without "bd" has no session beads, as before; a bd workspace that also holds a *.db file is a failure whatever this says. A br repo never reads it. Any other value is named as a config problem. Set it in the repo’s justin-sdk.config.json; removing it is the off switch.',
           ),
         trimGuard: z
           .boolean()

@@ -69,6 +69,7 @@ import {
   writeAnswerAfterDefault,
 } from './answer-after-default';
 import {QUESTION_BEAD_TYPE} from './ask-format';
+import {crossStoreWrite, crossStoreWriter} from './cross-store';
 import {
   EXPORT_MAY_TRAIL,
   locatedWords,
@@ -417,9 +418,16 @@ function shortIdOfLabels(labels: readonly string[]): null | string {
  */
 export function relayAnswer(input: {
   ask: string;
+  /**
+   * The working directory of the command (home-base-5igc3.97 D10(a)): with
+   * no session, what decides whether it may write into another repo.
+   */
+  cwd?: null | string;
   dryRun?: boolean;
   env: EnvLike;
   reason: string;
+  /** The writing session; absent, CLAUDE_CODE_SESSION_ID (cross-store.ts). */
+  sessionId?: null | string;
   /**
    * His answer's text (home-base-qzftf.34 DU5): with it, a question closed as
    * default used takes the answer; without it, it is refused as closed.
@@ -505,6 +513,22 @@ export function relayAnswer(input: {
     afterDefault != null,
   );
   if (refusal != null) return refused(`${refusal}. Nothing was recorded.`);
+  // home-base-5igc3.97 D10(a): a private session never writes an answer into
+  // another repo's store. Checked before the dry run returns, so a dry run
+  // that passes is one the real relay passes too.
+  const gate = crossStoreWrite({
+    ...crossStoreWriter({
+      cwd: input.cwd ?? null,
+      env,
+      sessionId: input.sessionId,
+    }),
+    env,
+    targetDb: candidate.db,
+    what: `the answer to ${id}`,
+  });
+  if (gate.kind === 'skipped') {
+    return refused(`${gate.reason}. Nothing was recorded.`);
+  }
   const write: RelayWrite = {
     db: candidate.db,
     id,

@@ -55,6 +55,7 @@ import {
 import {sdkRun} from '../sdk-invocation';
 import {FYI_LABEL, REPLY_LABEL} from './ask-format';
 import {readCaptureLockHolder} from './capture-lock';
+import {crossStoreGate, crossStoreWrite, crossStoreWriter} from './cross-store';
 import {carriedLines, describePickUp, pickUpHandoff} from './handoff-pickup';
 import {
   chainRequestList,
@@ -494,12 +495,29 @@ async function markOverarching(input: {
     );
     return {failures, overarching: {id: filed.id, unmarked}, renamedSession};
   }
+  // home-base-5igc3.97 D10(a): a chain member's request in another repo's
+  // store keeps its mark when this session is private.
+  const gate = crossStoreGate(
+    crossStoreWriter({
+      cwd: input.cwd,
+      env,
+      sessionId: session.sessionId,
+    }),
+    env,
+  );
   for (const request of chainRequestList(chain)) {
     if (request.id === filed.id || !isOverarching(request)) continue;
     const db = resolveRecordedBeadsDb(request.beadsDir);
     if (db.kind !== 'found') {
       failures.push(
         `${request.id} is still marked overarching: its beads DB (${request.beadsDir}) could not be found${db.kind === 'failed' ? ` (${db.reason})` : ''}`,
+      );
+      continue;
+    }
+    const verdict = gate(db.db, `the unmarking of ${request.id}`);
+    if (verdict.kind === 'skipped') {
+      failures.push(
+        `${request.id} is still marked overarching: ${verdict.reason}`,
       );
       continue;
     }
@@ -836,6 +854,20 @@ export async function fileRequest(
         message: `refused — ${id} is a light record (label ${recordLabel}) for Justin's triage inbox, not work, so it cannot be a request. Nothing was changed. To track work it names, file a new request.`,
       };
     }
+    // home-base-5igc3.97 D10(a): a private session never adopts a bead of
+    // another repo's store (the request and sid: labels would leave it).
+    const gate = crossStoreWrite({
+      cwds: [cwd, usable.kind === 'found' ? usable.checkoutPath : null],
+      env,
+      ownDbs: [
+        usable.kind === 'found' ? usable.db : null,
+        options.here === true && space.kind === 'found' ? space.db : null,
+      ],
+      sessionId,
+      targetDb: found.place.db,
+      what: `the adoption of ${id}`,
+    });
+    if (gate.kind === 'skipped') return {kind: 'failed', reason: gate.reason};
     const adopted = adoptBead({
       db: found.place.db,
       env,
@@ -1225,6 +1257,21 @@ export async function renameSession(
         return {
           kind: 'failed',
           reason: `the title is unchanged: the beads DB of the overarching request ${picked.id} (${picked.beadsDir}) could not be found${db.kind === 'failed' ? ` (${db.reason})` : ''}`,
+        };
+      }
+      // home-base-5igc3.97 D10(a): the overarching request in another repo's
+      // store is not retitled by a private session, so neither is the session
+      // (D2: the two titles are one).
+      const gate = crossStoreWrite({
+        ...crossStoreWriter({cwd, env, sessionId: found.sessionId}),
+        env,
+        targetDb: db.db,
+        what: `the title of the overarching request ${picked.id}`,
+      });
+      if (gate.kind === 'skipped') {
+        return {
+          kind: 'failed',
+          reason: `the title is unchanged: ${gate.reason}`,
         };
       }
       // home-base-jm5kg.18: the short label described the old title, and the

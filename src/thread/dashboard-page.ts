@@ -68,6 +68,7 @@ dt { color:var(--muted); }
 dd { margin:0; overflow-wrap:anywhere; }
 ul.asked { margin:4px 0 0 18px; padding:0; }
 .problems { max-width:920px; margin:12px auto 0; border:1px solid var(--bad); color:var(--bad); border-radius:8px; padding:8px 12px; font-size:13px; }
+.hidden-private { max-width:920px; margin:12px auto 0; color:var(--muted); font-size:13px; }
 .empty { color:var(--muted); margin:24px 0; }
 @media (max-width:560px) { header, main { padding-left:12px; padding-right:12px; } .card { padding:12px; } dl { grid-template-columns:1fr; } dt { margin-top:6px; } }
 `;
@@ -316,6 +317,12 @@ export function renderInboxHtml(inbox: DashboardInbox): string {
   const parts: string[] = [];
   for (const problem of inbox.problems) {
     parts.push(`<div class="problems">${escapeHtml(problem)}</div>`);
+  }
+  // home-base-5igc3.97.4 F7: the line `thread inbox` prints, not a problem.
+  if (inbox.hiddenPrivate != null) {
+    parts.push(
+      `<div class="hidden-private">${escapeHtml(inbox.hiddenPrivate)}</div>`,
+    );
   }
   let shown = 0;
   for (const section of INBOX_SECTIONS) {

@@ -33,6 +33,7 @@ import {
   compareSemver,
   findBeadsWorkspace,
   parseBrVersion,
+  trackerOfDb,
 } from './beads/br';
 import {renderCheckTree, runCheckTree} from './check-runner';
 import {configNameFor, resolveComponents} from './component-registry';
@@ -611,11 +612,23 @@ export function brDbCheckResult(projectRoot: string): CheckResult {
   if (!probe.ok) return brListFailedResult(workspace.db, probe);
   if (workspace.via === 'primary') {
     return {
-      message: `uses the primary checkout's database, ${workspace.db}: br ${workspace.brVersion} shares one database across a repo's worktrees`,
+      message: sharedStoreMessage(workspace.db, workspace.brVersion),
       pass: true,
     };
   }
   return {pass: true};
+}
+
+/**
+ * BR_DB's line for a linked worktree on its primary's store. A bd store's
+ * `brVersion` is the word `bd` (home-base-5igc3.97.1), which once printed
+ * "br bd shares one database"; bd shares the primary's store whatever its
+ * version (measured, D13). Exported for tests.
+ */
+export function sharedStoreMessage(db: string, brVersion: string): string {
+  return trackerOfDb(db) === 'bd'
+    ? `uses the primary checkout's bd store, ${db}: bd keeps one store for a repo and its linked worktrees`
+    : `uses the primary checkout's database, ${db}: br ${brVersion} shares one database across a repo's worktrees`;
 }
 
 /**
@@ -2636,6 +2649,32 @@ async function handoffSandboxNodes(projectRoot: string): Promise<CheckNode[]> {
 }
 
 /**
+ * BD_SETUP (home-base-5igc3.97 D11): only where the repo's tracker is "bd",
+ * or cannot be read; a br repo gets no node. Any component: the tracker knob,
+ * not a component, makes a repo a bd repo. `await import`: the check reads
+ * the thread modules' type names, which reach zod.
+ */
+async function bdSetupNodes(projectRoot: string): Promise<CheckNode[]> {
+  const {bdSetupCheckResult} = await import('./beads/bd-setup-check');
+  const {readTrackerKnob} = await import('./beads/tracker-knob');
+  const knob = readTrackerKnob(projectRoot);
+  if (knob.kind === 'read' && knob.tracker === 'br') return [];
+  return [
+    {
+      check: {
+        // bd runs here, when the check runs, never while the plan is built.
+        fn: (): CheckResult =>
+          bdSetupCheckResult(projectRoot) ?? {
+            message: 'the tracker is br: no bd setup to check',
+            pass: true,
+          },
+        label: 'BD_SETUP',
+      },
+    },
+  ];
+}
+
+/**
  * Resolve the config and assemble the check tree.
  *
  * Separated from running it so `runDoctor` and `renderDoctor` cannot drift:
@@ -2675,6 +2714,7 @@ async function planDoctor(projectRoot: string): Promise<DoctorPlan> {
     ...makeLegacyArtifactChecks(projectRoot),
     ...makeComponentAvailabilityChecks(projectRoot),
     ...makeThreadRulesChecks(projectRoot, components),
+    ...(await bdSetupNodes(projectRoot)),
   ];
   for (const component of components) {
     const factory = componentCheckFactories[component];

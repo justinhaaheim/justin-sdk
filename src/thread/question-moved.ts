@@ -47,6 +47,7 @@ import {questionIdOf, shortIdText} from './question-ids';
 import {STAGE_LABEL_PREFIX, TO_LABEL_PREFIX} from './session-bead';
 import {readSessionIndex} from './session-index';
 import {beadIdsIn, prefixOfBeadId} from './spawn-holders';
+import {closeCommand, type Tracker} from './tracker-words';
 
 /** One named bead that moved after the question was filed (S2). */
 export interface MovedBead {
@@ -375,6 +376,8 @@ function dayOf(ms: number, timeZone?: string): string {
 export function questionMoveMarks(
   moves: QuestionMoves | null | undefined,
   timeZone?: string,
+  /** home-base-5igc3.97 D9: the session's tracker; br's words by default. */
+  tracker: Tracker = 'br',
 ): {code: string | null; sub: []; text: string}[] {
   if (moves == null) return [];
   const marks: {code: string | null; sub: []; text: string}[] = [];
@@ -388,7 +391,7 @@ export function questionMoveMarks(
       )
       .join('; ');
     marks.push({
-      code: `br close ${entry.question.id} --reason "…"`,
+      code: closeCommand(tracker, entry.question.id),
       sub: [],
       text: `⚠️ ${questionName(entry.question)} ("${entry.question.title}") names ${what}, after the question was filed (${filed}). Check that the question still holds: if it does, restate it with thread ask; if not, close it:`,
     });

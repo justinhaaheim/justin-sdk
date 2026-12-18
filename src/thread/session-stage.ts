@@ -29,6 +29,7 @@ import {
   resolveRecordedBeadsDb,
 } from '../beads/br';
 import {sdkRun} from '../sdk-invocation';
+import {crossStoreWrite} from './cross-store';
 import {REQUEST_LABEL, STAGE_LABEL_PREFIX} from './session-bead';
 import {readSessionSightings} from './session-index';
 import {repairMissingSessionBead, repairRefusalNote} from './session-repair';
@@ -82,8 +83,17 @@ function placesToLook(
   cwd: string,
   env: EnvLike,
   sessionIdOption: string | null,
-): {places: string[]; problems: string[]} {
+): {
+  ownCheckouts: string[];
+  ownDbs: string[];
+  places: string[];
+  problems: string[];
+  sessionId: null | string;
+} {
   const places: string[] = [];
+  // home-base-5igc3.97 D10(a): the stores this session's own beads live in.
+  const ownDbs: string[] = [];
+  const ownCheckouts: string[] = [];
   const problems: string[] = [];
   const session = sessionIdFrom(sessionIdOption, env);
   if (session.ok) {
@@ -95,14 +105,30 @@ function placesToLook(
     } else if (read.kind === 'read') {
       for (const sighting of read.sightings) {
         const db = resolveRecordedBeadsDb(sighting.beadsDir);
-        if (db.kind === 'found') places.push(db.db);
-        else problems.push(`could not use ${sighting.beadsDir}: ${db.reason}`);
+        if (db.kind === 'found') {
+          places.push(db.db);
+          if (sighting.event === 'created') {
+            ownDbs.push(db.db);
+            ownCheckouts.push(sighting.checkoutPath);
+          }
+        } else
+          problems.push(`could not use ${sighting.beadsDir}: ${db.reason}`);
       }
     }
   }
   const workspace = findBeadsWorkspace(cwd);
-  if (workspace.kind === 'found') places.push(workspace.db);
-  return {places: [...new Set(places)], problems};
+  if (workspace.kind === 'found') {
+    places.push(workspace.db);
+    // With no session bead known, the cwd's store is the only one it has.
+    if (ownDbs.length === 0) ownDbs.push(workspace.db);
+  }
+  return {
+    ownCheckouts,
+    ownDbs,
+    places: [...new Set(places)],
+    problems,
+    sessionId: session.ok ? session.id : null,
+  };
 }
 
 /** The stage-side line for a repair: said when it filed, deferred or failed. */
@@ -122,7 +148,11 @@ function markInPlaces(input: {
   options: ThreadStageOptions;
 }): StageVerdict {
   const {cwd, env, id, ladder, names, options} = input;
-  const {places, problems} = placesToLook(cwd, env, options.sessionId);
+  const {ownCheckouts, ownDbs, places, problems, sessionId} = placesToLook(
+    cwd,
+    env,
+    options.sessionId,
+  );
   if (places.length === 0) {
     return {
       kind: 'failed',
@@ -146,6 +176,15 @@ function markInPlaces(input: {
       return {id, kind: 'notRequest', title: issue.title};
     }
     const labels = names.map((name) => `${STAGE_LABEL_PREFIX}${name}`);
+    const gate = crossStoreWrite({
+      cwds: [cwd, ...ownCheckouts],
+      env,
+      ownDbs,
+      sessionId,
+      targetDb: db,
+      what: `the stage on ${id}`,
+    });
+    if (gate.kind === 'skipped') return {kind: 'failed', reason: gate.reason};
     const written = brUpdate(
       target,
       id,

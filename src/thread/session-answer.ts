@@ -66,6 +66,12 @@ import {
   QUESTION_BEAD_TYPE,
 } from './ask-format';
 import {renderAsk, sortAsks} from './ask-render';
+import {
+  crossStoreGate,
+  type CrossStoreVerdict,
+  crossStoreWrite,
+  crossStoreWriter,
+} from './cross-store';
 import {locatedWords, locateQuestionId} from './question-id-locate';
 import {
   chainNumbersOf,
@@ -371,6 +377,12 @@ export async function walkQuestions(
   terminal: AnswerTerminal,
   style: OutputStyle,
   env?: EnvLike,
+  /**
+   * home-base-5igc3.97 D10(a): may this run write into a question's store?
+   * A question it may not is not shown; its line is a failure (NOT recorded).
+   * Absent: every store.
+   */
+  gate?: (db: string, what: string) => CrossStoreVerdict,
 ): Promise<WalkResult> {
   const result: WalkResult = {answered: [], failures: [], skipped: []};
   const ordered = sortAsks(items.map((item) => ({...item.issue, item})));
@@ -381,6 +393,13 @@ export async function walkQuestions(
       continue;
     }
     const {db, issue} = entry.item;
+    const verdict = gate?.(db, `the answer to ${issue.id}`);
+    if (verdict?.kind === 'skipped') {
+      terminal.print('');
+      terminal.print(`  ⚠️ ${verdict.reason}`);
+      result.failures.push(verdict.reason);
+      continue;
+    }
     terminal.print('');
     terminal.print(renderAsk(issue, index + 1, style));
     terminal.print('');
@@ -694,9 +713,11 @@ async function runRelay(options: SessionAnswerOptions): Promise<RelayRun> {
     kind: 'ran',
     outcome: relayAnswer({
       ask: input.id,
+      cwd,
       dryRun: options.dryRun === true,
       env,
       reason: answerReason(input.text),
+      sessionId: options.sessionId,
       text: input.text,
     }),
   };
@@ -814,6 +835,15 @@ export async function answerSessionQuestions(
         shortId: read.kind === 'one' ? shortIdText(read.number) : null,
       };
     }
+    // home-base-5igc3.97 D10(a): a private session never writes an answer
+    // into another repo's store.
+    const gate = crossStoreWrite({
+      ...crossStoreWriter({cwd, env, sessionId: options.sessionId}),
+      env,
+      targetDb: target.db,
+      what: `the answer to ${target.issue.id}`,
+    });
+    if (gate.kind === 'skipped') return {kind: 'failed', reason: gate.reason};
     // home-base-qzftf.34 DU5: a question whose default a session used is
     // closed, and still takes his answer.
     if (
@@ -926,7 +956,11 @@ export async function answerSessionQuestions(
     terminal.print(
       `${items.length} open question${items.length === 1 ? '' : 's'} for ${label}:`,
     );
-    const result = await walkQuestions(items, terminal, style, env);
+    const gate = crossStoreGate(
+      crossStoreWriter({cwd, env, sessionId: options.sessionId}),
+      env,
+    );
+    const result = await walkQuestions(items, terminal, style, env, gate);
     return {kind: 'walked', problems, result};
   } finally {
     own?.close();

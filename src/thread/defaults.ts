@@ -325,6 +325,17 @@ export const THREAD_DASHBOARD_UIS: readonly ThreadDashboardUi[] = [
 ];
 
 /**
+ * Which tracker holds a repo's beads (home-base-5igc3.97 D3): br (beads_rust,
+ * SQLite) or bd (bd 1.1.0, embedded Dolt). bd is used only where a repo says
+ * "bd" and its `.beads/` is a bd workspace; removing the key is the off switch.
+ */
+export type ThreadTracker = 'bd' | 'br';
+
+export const THREAD_DEFAULT_TRACKER: ThreadTracker = 'br';
+
+export const THREAD_TRACKERS: readonly ThreadTracker[] = ['br', 'bd'];
+
+/**
  * How the per-prompt `[thread]` line is spelled (home-base-jj6lf.6, epic
  * home-base-jj6lf D2, D4). `full` is the line as it was before the knob, byte
  * for byte. `short` drops the session bead id, the title and the rules path,

@@ -72,6 +72,7 @@ import {
   RISKY_DEFAULT_LABEL,
 } from './ask-format';
 import {realChainWalkReaders, sessionBeadOf, walkChain} from './chain-walk';
+import {crossStoreWrite, crossStoreWriter} from './cross-store';
 import {type ArchivableItem, findArchivableAtSource} from './question-label';
 import {SID_LABEL_PREFIX, sidLabel, sightingIn} from './session-bead';
 import {appendSessionSighting, readSessionSightings} from './session-index';
@@ -84,10 +85,14 @@ export const DEFAULT_ARCHIVED_BY = 'Justin';
 export interface ItemOptions {
   by: string;
   confirmBlocking: boolean;
+  /** Default: the process's (home-base-5igc3.97 D10(a), cross-store.ts). */
+  cwd?: string;
   dryRun: boolean;
   env: EnvLike;
   id: string;
   op: ItemOp;
+  /** The writing session; absent, CLAUDE_CODE_SESSION_ID. */
+  sessionId?: null | string;
 }
 
 /** `thread item --json`: always these keys; null is "not established". */
@@ -280,6 +285,20 @@ export function itemArchive(options: ItemOptions): ItemOutcome {
       lines: [`${command}: ${reason}`],
     };
   };
+  // home-base-5igc3.97 D10(a): a private session never archives or unarchives
+  // a bead in another repo's store. Checked before the dry run returns, so a
+  // dry run that passes is one the real run passes too.
+  const gate = crossStoreWrite({
+    ...crossStoreWriter({
+      cwd: options.cwd ?? process.cwd(),
+      env,
+      sessionId: options.sessionId,
+    }),
+    env,
+    targetDb: found.database,
+    what: `the ${op} of ${who}`,
+  });
+  if (gate.kind === 'skipped') return refuse(gate.reason);
   const noun = found.item === 'question' ? 'question' : 'record';
   const where = [
     itemLine(found.item, who, issue.title),

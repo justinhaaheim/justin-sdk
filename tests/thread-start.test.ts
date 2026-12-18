@@ -319,7 +319,15 @@ describe('when it cannot do its job', () => {
     // one — without it this exercises the missing-workspace path below instead.
     const empty = mkdtempSync(join(tmpdir(), 'not-life-'));
     mkdirSync(join(empty, '.beads'), {recursive: true});
-    const env = {...h.env, JUSTIN_THREADS_REPO_DIR: empty};
+    // home-base-5igc3.97.1: `bun run` puts every node_modules/.bin above the
+    // test on PATH, and home-base's root now pins a real bd there
+    // (@beads/bd), which `bun run bd` would find. Without those folders bd is
+    // unreachable again, as this test needs.
+    const path = (h.env.PATH ?? '')
+      .split(':')
+      .filter((dir) => !dir.endsWith('/node_modules/.bin'))
+      .join(':');
+    const env = {...h.env, JUSTIN_THREADS_REPO_DIR: empty, PATH: path};
 
     const outcome = await startThread({
       autoCommit: false,

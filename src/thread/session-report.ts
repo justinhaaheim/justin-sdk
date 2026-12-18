@@ -67,6 +67,7 @@ import type {
 import {readFileSync, renameSync, rmSync, writeFileSync} from 'fs';
 import {join, resolve} from 'path';
 
+import {fallbackDbOf} from '../beads/br';
 import {
   BODY_COLUMN,
   outputStyle,
@@ -198,6 +199,12 @@ import {
   whatToMark,
   withNewestSuccessor,
 } from './session-status';
+import {
+  closeCommand,
+  forceCloseCommand,
+  type Tracker,
+  trackerOfBeadsDir,
+} from './tracker-words';
 import {readSessionModelAt, type SessionModelRead} from './transcript-model';
 import {normalizeText, saveStatusBlock} from './trim-guard';
 
@@ -487,7 +494,7 @@ async function successorChainOf(
                   bead,
                   realHandoffNumberReaders({
                     env: input.env,
-                    fallbackDbs: [join(bead.beadsDir, 'beads.db')],
+                    fallbackDbs: [fallbackDbOf(bead.beadsDir)],
                   }),
                   {chainNames: input.chainNames, namer},
                 ),
@@ -557,6 +564,8 @@ function overarchingFactsOf(
 
 async function loadForReport(input: {
   asIfYielded: boolean;
+  /** loadSession's `checkBdExport`, for the first read (home-base-5igc3.97.8). */
+  checkBdExport?: boolean;
   cwd: string;
   env: EnvLike;
   /** How the session is read; default `loadSession`. Tests pass a wrapper. */
@@ -574,7 +583,13 @@ async function loadForReport(input: {
     selector: input.selector,
     sessionIdOption: input.sessionId,
   };
-  let loaded = await readSession(sessionInput);
+  // home-base-5igc3.97.8: the bd check runs once; the re-read below reads the
+  // export it left.
+  let loaded = await readSession(
+    input.checkBdExport === true
+      ? {...sessionInput, checkBdExport: true}
+      : sessionInput,
+  );
   if (loaded.kind !== 'loaded') return loaded;
   // home-base-ttztr: while an attempt holds the lock, What to mark says so
   // instead of offering a command that would wait on it. home-base-j2k6m: the
@@ -605,7 +620,7 @@ async function loadForReport(input: {
       fallbackDbs:
         model.beads.session == null
           ? []
-          : [join(model.beads.session.beadsDir, 'beads.db')],
+          : [fallbackDbOf(model.beads.session.beadsDir)],
     }),
   );
   const status = deriveStatus(facts, {
@@ -627,7 +642,7 @@ async function loadForReport(input: {
           model.beads.session,
           realHandoffNumberReaders({
             env: input.env,
-            fallbackDbs: [join(model.beads.session.beadsDir, 'beads.db')],
+            fallbackDbs: [fallbackDbOf(model.beads.session.beadsDir)],
           }),
           // home-base-l2ejg.11: the chain's name, from the label or else the
           // registry, looked up only: `thread status` hands out no name.
@@ -910,6 +925,7 @@ function plural(count: number, one: string, many: string): string {
  */
 function requestOpenLines(
   item: Extract<MarkItem, {kind: 'requestOpenNoBlocker'}>,
+  tracker: Tracker,
 ): MarkView {
   const {request} = item;
   const where =
@@ -919,7 +935,7 @@ function requestOpenLines(
   const allClosed = item.childrenAllClosed
     ? ', every child bead is closed,'
     : '';
-  const close = `br close ${request.id} --reason "…"`;
+  const close = closeCommand(tracker, request.id);
   let done: Piece[];
   if (item.openChildren.length > 0) {
     const n = item.openChildren.length;
@@ -930,8 +946,10 @@ function requestOpenLines(
     const n = item.oldShapeQuestions.length;
     done = [
       'work done → ',
-      {code: `${close} --force`},
-      ` (--force because ${n === 1 ? 'its open question for Justin is a child bead' : `its ${n} open questions for Justin are child beads`} of the request, the old way, and br will not close a parent with open children; --force closes the request and leaves ${n === 1 ? 'the question' : 'them'} open)`,
+      {code: forceCloseCommand(tracker, request.id)},
+      tracker === 'br'
+        ? ` (--force because ${n === 1 ? 'its open question for Justin is a child bead' : `its ${n} open questions for Justin are child beads`} of the request, the old way, and br will not close a parent with open children; --force closes the request and leaves ${n === 1 ? 'the question' : 'them'} open)`
+        : ` (${n === 1 ? 'its open question for Justin is a child bead' : `its ${n} open questions for Justin are child beads`} of the request, the old way; bd closes the request and leaves ${n === 1 ? 'the question' : 'them'} open)`,
     ];
   } else {
     const n = item.openQuestions.length;
@@ -954,7 +972,11 @@ function requestOpenLines(
       : [
           ` (already filed as ${filed.map((question) => question.id).join(', ')}? File it again at P0, then close the old one: `,
           {
-            code: `br close ${filed.length === 1 && filed[0] != null ? filed[0].id : '<id>'} --reason "raised to P0 as <new id>"`,
+            code: closeCommand(
+              tracker,
+              filed.length === 1 && filed[0] != null ? filed[0].id : '<id>',
+              '"raised to P0 as <new id>"',
+            ),
           },
           ')',
         ];
@@ -1136,7 +1158,11 @@ export function overarchingLines(
 }
 
 /** One "What to mark" entry, in plain words, with the command that fixes it. */
-export function markLine(item: MarkItem): MarkView {
+export function markLine(
+  item: MarkItem,
+  /** home-base-5igc3.97 D9: the session's tracker; br's words by default. */
+  tracker: Tracker = 'br',
+): MarkView {
   switch (item.kind) {
     case 'overarching':
       return overarchingLines(item);
@@ -1144,12 +1170,12 @@ export function markLine(item: MarkItem): MarkView {
       return allRequestsClosedLine(item);
     case 'requestChildrenClosed':
       return {
-        code: `br close ${item.request.id} --reason "…"`,
+        code: closeCommand(tracker, item.request.id),
         sub: [],
         text: `Request ${item.request.id} ("${item.request.title}") has every child closed but is still open: close it, or say in your message what remains.`,
       };
     case 'requestOpenNoBlocker':
-      return requestOpenLines(item);
+      return requestOpenLines(item, tracker);
     case 'shortLabel':
       return {
         code: sdkRun(
@@ -1487,6 +1513,8 @@ export function renderThreadStatus(
   const {style} = options;
   const reportByMod = options.reportByMod === true;
   const view = statusPartOneView(load, options);
+  // home-base-5igc3.97 D9: commands are spelled for the session's tracker.
+  const tracker = trackerOfBeadsDir(load.model.beads.session?.beadsDir);
   const partOne = reportByMod
     ? reportByModStepsBlock(style)
     : renderPartOne(view, style);
@@ -1499,11 +1527,11 @@ export function renderThreadStatus(
       pickup: load.pickup,
       shortLabels: load.shortLabels,
       titleSummary: load.titleSummary,
-    }).map(markLine),
+    }).map((item) => markLine(item, tracker)),
     // home-base-g22jt.7: each confirmed finding with no outcome.
     ...reviewMarks(view.codeReviews),
     // home-base-5uu56.2.5 S3: each open question whose named work moved.
-    ...questionMoveMarks(options.questionMoves, options.timeZone),
+    ...questionMoveMarks(options.questionMoves, options.timeZone, tracker),
   ].map((mark) => ({...mark, text: tildeText(mark.text)}));
   let markBlock: string;
   if (marks.length === 0) {
@@ -1620,7 +1648,7 @@ function indexUnknownReasonOf(
       bead,
       realHandoffNumberReaders({
         env,
-        fallbackDbs: [join(bead.beadsDir, 'beads.db')],
+        fallbackDbs: [fallbackDbOf(bead.beadsDir)],
       }),
     );
     return number.kind === 'unknown' ? number.reason : null;
@@ -1718,6 +1746,9 @@ export async function threadStatusCore(
     options.reportFile == null ? null : resolve(cwd, options.reportFile);
   const loadInput = {
     asIfYielded: true,
+    // home-base-5igc3.97.8: in a bd store, an export bd itself wrote may lack
+    // this session's beads; check them against bd once (bd-own-export.ts).
+    checkBdExport: true,
     cwd,
     env,
     now,
@@ -1854,6 +1885,8 @@ export async function threadStatusCore(
       beadsDir: sessionBead.beadsDir,
       env,
       questions: openQuestions(load.model),
+      // home-base-5igc3.97 D10(a): never into another repo's store when private.
+      writer: {cwd, sessionId: load.model.sessionId},
     });
     questionIdProblems = ids.problems;
     const added = new Map(ids.assigned.map((entry) => [entry.id, entry.label]));

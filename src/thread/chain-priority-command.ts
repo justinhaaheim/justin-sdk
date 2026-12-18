@@ -34,6 +34,7 @@ import {
   parseChainPriorityArgument,
   readChainPriority,
 } from './chain-priority';
+import {crossStoreWrite, crossStoreWriter} from './cross-store';
 import {realChainReaders} from './handoff-chain';
 import {chainRootOf} from './handoff-number';
 import {SESSION_LABEL} from './session-bead';
@@ -89,6 +90,18 @@ export function realChainPriorityDeps(input: {
     },
     rootOf: (start) => chainRootOf(start, readers),
     update: (db, beadId, change) => {
+      // home-base-5igc3.97.4 F8 (D10(a)): a private session never sets a
+      // chain's priority in another repo's store. A command in no session
+      // (Triage, Justin's terminal) is judged by its working directory.
+      const gate = crossStoreWrite({
+        ...crossStoreWriter({cwd, env}),
+        env,
+        targetDb: db,
+        what: `the chain priority on ${beadId}`,
+      });
+      if (gate.kind === 'skipped') {
+        return {kind: 'failed', mayHaveWritten: false, reason: gate.reason};
+      }
       const written = brUpdate({db, env}, beadId, {
         ...(change.addLabels.length > 0 ? {addLabels: change.addLabels} : {}),
         ...(change.removeLabels.length > 0

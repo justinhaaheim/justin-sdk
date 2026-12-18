@@ -96,6 +96,21 @@ export function firstUserTextOf(
 /** The recorded step of a refusal, which nothing retries. */
 export const PICKUP_REFUSED_STEP = 'already-continues' as const;
 
+/**
+ * The recorded step of the other final refusal (home-base-5igc3.97.4 F5): a
+ * private successor whose predecessor is in another repo's store is never
+ * picked up (home-base-5igc3.97 D10(a)), so the pickup is not tried again.
+ * Unlike `already-continues`, no label of its own ends it: the record stands
+ * until a pickup of another predecessor, or a pass that finds the session
+ * `picked-up` or `not-a-successor`, clears it.
+ */
+export const PICKUP_CROSS_STORE_STEP = 'cross-store' as const;
+
+/** Is this recorded step a refusal that nothing retries? */
+export function isFinalPickupRefusal(step: PickupFailure['step']): boolean {
+  return step === PICKUP_REFUSED_STEP || step === PICKUP_CROSS_STORE_STEP;
+}
+
 export interface PickupFailure {
   at: string;
   predecessorBeadId: string;
@@ -320,7 +335,7 @@ export function pickupState(input: {
   // Ahead of `picked-up`: that label may be the pickup of the predecessor this
   // session already continues, which says nothing about the one it was marked
   // for. The capture pass removes this record once the labels no longer refuse.
-  if (recorded?.step === PICKUP_REFUSED_STEP) {
+  if (recorded != null && isFinalPickupRefusal(recorded.step)) {
     return {kind: 'refused', reason: recorded.reason};
   }
   if (exportLabels?.includes(PICKED_UP_LABEL) === true) {

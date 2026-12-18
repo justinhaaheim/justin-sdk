@@ -31,6 +31,18 @@
  * harm than a 300 ms prompt. An export that cannot be read is said
  * (`requests: unknown (…)`), never counted as zero (rule 7).
  *
+ * THE ONE EXCEPTION IS A bd STORE (home-base-5igc3.97.8). There an export bd
+ * itself wrote (Justin's own `bd`, life's daily loop) can replace the SDK's and
+ * lack this session's request until the next export, and the line then said
+ * "requests: none yet" and led the session to file it again (measured). So in
+ * a bd store the line first compares the export's identity with its stamp
+ * (`../beads/bd-export-stamp.ts`: one stat and two small reads, no process).
+ * Only an export the SDK neither wrote nor checked (bd itself replaced it) is
+ * checked against bd, once, with a 2.5 s limit (`bd-own-export.ts`, mode
+ * `prompt`: about 0.8 s at life's size). An export lacking a bead of this
+ * session makes the counts unknown, and `thread status` writes it again; the
+ * line never writes it. A br store runs no process for it.
+ *
  * DISPATCH 2 extends the line with Justin's answers: `composeSessionLine`
  * takes `extras`, so that is an added part, not a rewrite.
  */
@@ -42,7 +54,12 @@ import type {HandoffLabelState} from './session-bead';
 import {existsSync, readFileSync} from 'fs';
 import {dirname, join} from 'path';
 
-import {brSharesWorktreeDb, brVersionIn, findBeadsDb} from '../beads/br';
+import {
+  brSharesWorktreeDb,
+  brVersionIn,
+  findBeadsDb,
+  trackerOfDb,
+} from '../beads/br';
 import {recordedBeadsJsonl} from '../beads/jsonl';
 import {sdkRun} from '../sdk-invocation';
 import {THREAD_RULES_POINTER_PATH} from '../thread-rules';
@@ -53,6 +70,7 @@ import {
   markAnswersDelivered,
   readDeliveredAnswers,
 } from './answer-store';
+import {ownBeadsExportChecks} from './bd-own-export';
 // Already in the hook's import graph: capture.ts imports config.ts itself.
 import {primaryCheckoutOf, resolveThreadConfig} from './config';
 import {readBeadFromDb} from './export-behind';
@@ -339,13 +357,26 @@ export function beadsWorkspaceNear(cwd: string): WorkspaceNear {
   const root = checkoutRootNear(cwd);
   if (root == null) return {kind: 'none'};
   const own = findBeadsDb(join(root, '.beads'));
-  if (own.kind === 'found') return {kind: 'found'};
+  if (own.kind === 'found') {
+    // home-base-5igc3.97 D13, as findBeadsWorkspace: a linked worktree with a
+    // bd store of its own was not measured, so it is not called found.
+    if (trackerOfDb(own.db) === 'bd' && primaryCheckoutOf(root) !== root) {
+      return {
+        kind: 'failed',
+        reason: `${root} is a linked worktree holding a bd store of its own (${own.db}); which store bd uses there is not known`,
+      };
+    }
+    return {kind: 'found'};
+  }
   if (own.kind === 'failed') return own;
   const primary = primaryCheckoutOf(root);
   if (primary === root) return {kind: 'none'};
   const shared = findBeadsDb(join(primary, '.beads'));
   if (shared.kind === 'none') return {kind: 'none'};
   if (shared.kind === 'failed') return shared;
+  // bd in a linked worktree uses the primary's store whatever its version
+  // (D13, measured on bd 1.1.0): no br is asked.
+  if (trackerOfDb(shared.db) === 'bd') return {kind: 'found'};
   const version = brVersionIn(root);
   if (version.kind === 'failed') {
     return {
@@ -494,6 +525,24 @@ export function sessionLineParts(input: {
   /** Which export each directory's beads were read from. */
   const readFrom = new Map<string, string>();
   const dirs = [...new Set(sightings.map((entry) => entry.beadsDir))];
+  // home-base-5igc3.97.8: a bd store's export can lack this session's beads
+  // (see the header); its stamp, or else bd, is asked before the read. A check
+  // that could not be made, or an export behind the store, makes the counts
+  // unknown, never zero. br: no process.
+  const checks = ownBeadsExportChecks({
+    beadsDirs: dirs,
+    env: input.env,
+    mode: 'prompt',
+    sessionId: input.sessionId,
+  });
+  let exportBehind = false;
+  for (const checked of checks) {
+    if (checked.kind === 'failed') problems.push(checked.reason);
+    if (checked.kind === 'behind') {
+      problems.push(checked.reason);
+      exportBehind = true;
+    }
+  }
   for (const dir of dirs) {
     const exported = readExportedSessionIssues(dir, input.sessionId);
     if (!exported.ok) {
@@ -558,8 +607,15 @@ export function sessionLineParts(input: {
         question: issue.title ?? '(question title unknown)',
       }));
   }
+  // Only a behind export, every other read fine: say that, not "unreadable".
+  const exportProblem =
+    exportBehind &&
+    checks.every((checked) => checked.kind !== 'failed') &&
+    readFrom.size === dirs.length
+      ? 'beads export behind the bd store'
+      : 'beads export unreadable';
   if (problems.length > 0) {
-    answersProblem = 'beads export unreadable';
+    answersProblem = exportProblem;
   }
   return {
     answers,
@@ -576,7 +632,7 @@ export function sessionLineParts(input: {
     titleProblem:
       bead == null
         ? problems.length > 0
-          ? 'beads export unreadable'
+          ? exportProblem
           : `${sessionSighting.beadId} is not in ${readFrom.get(sessionSighting.beadsDir) ?? sessionSighting.beadsDir} yet`
         : null,
   };

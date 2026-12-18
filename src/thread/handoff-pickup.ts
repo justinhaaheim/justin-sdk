@@ -79,6 +79,7 @@ import {
 } from '../beads/br';
 import {sdkRun} from '../sdk-invocation';
 import {ARCHIVED_LABEL, ARCHIVED_PREFIX} from './ask-format';
+import {crossStoreWrite} from './cross-store';
 import {continuedByOf, continuesOf, handedOffAtOf} from './handoff-view';
 import {adoptBead, titleSetEdit} from './request-writes';
 import {
@@ -152,6 +153,8 @@ export type PickUpStep =
   | 'carry-questions'
   /** home-base-1vcgs D1: whether this is a newer handoff's successor. */
   | 'check-replacement'
+  /** home-base-5igc3.97 D10(a): a private successor, a predecessor in another repo. */
+  | 'cross-store'
   | 'find-predecessor'
   | 'link'
   | 'lock'
@@ -674,6 +677,19 @@ export async function pickUpHandoff(
       `${oldBeadId} was not found in ${old.searched.length > 0 ? old.searched.join(' or ') : 'any beads DB'}`,
     );
   }
+  // home-base-5igc3.97 D10(a): every step below writes into the predecessor's
+  // store (its continued-by: label, the carried beads' sid: labels, the record
+  // line). A private successor never writes into another repo's store, so a
+  // predecessor there is not picked up at all, and nothing is written.
+  const gate = crossStoreWrite({
+    cwds: [cwd],
+    env,
+    ownDbs: [newDb],
+    sessionId,
+    targetDb: old.db,
+    what: `the pickup of ${oldBeadId}`,
+  });
+  if (gate.kind === 'skipped') return failed('cross-store', gate.reason);
 
   // ---- a. one successor per handoff (P4, home-base-1vcgs D1) ----
   const successors = continuedByOf(old.labels);

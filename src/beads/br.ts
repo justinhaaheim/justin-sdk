@@ -62,6 +62,19 @@ import {
 import {basename, dirname, join} from 'node:path';
 
 import {primaryOfClaudeWorktreePath} from '../claude-worktree-path';
+import {
+  bdChildren,
+  bdClose,
+  bdCreate,
+  bdList,
+  bdRefreshExport,
+  bdReopen,
+  bdShow,
+  bdShowMany,
+  bdSyncNotApplicable,
+  bdUpdate,
+} from './bd-store';
+import {readTrackerKnob, type TrackerKnobReader} from './tracker-knob';
 
 /**
  * How a br call ended (home-base-1cyif C1). A failed write is only "not
@@ -197,8 +210,15 @@ export const BR_LOCK_TIMEOUT_MS = 20_000;
  */
 export const BR_SPAWN_TIMEOUT_MS = 60_000;
 
+/**
+ * br's lock words, then bd's (home-base-5igc3.97.1 D8): bd 1.1.0's own lock
+ * messages, from the catalogue in src/thread/bd.ts `isLockedText`, as whole
+ * phrases. The bd store also words every lock it sees as "database is
+ * locked". A sandbox that refused bd's LOCK file (`openat LOCK: operation not
+ * permitted`) matches none of them: it never clears by waiting.
+ */
 const BEADS_LOCKED_TEXT =
-  /database is (?:locked|busy)|SQLITE_(?:BUSY|LOCKED)|br timed out/i;
+  /database is (?:locked|busy)|SQLITE_(?:BUSY|LOCKED)|br timed out|bd timed out|another process holds the exclusive lock|Stale lock files detected|opening beads storage/i;
 
 /**
  * Does a failure's text say another process holds the beads database? That is
@@ -391,7 +411,10 @@ export type BeadsWorkspace =
     }
   | {
       beadsDir: string;
-      /** The br version that shares the DB, as `br --version` printed it. */
+      /**
+       * The br version that shares the DB, as `br --version` printed it; `bd`
+       * for a bd store, which bd shares whatever its version (D13).
+       */
       brVersion: string;
       db: string;
       kind: 'found';
@@ -407,6 +430,159 @@ export type BeadsWorkspace =
     }
   | {kind: 'none'; reason: string};
 
+// ---------------------------------------------------------------------------
+// The bd store (home-base-5igc3.97.1; epic home-base-5igc3.97 D2, D3, D13)
+// ---------------------------------------------------------------------------
+
+/** The directory bd 1.1.0 keeps its embedded Dolt store in (B1). */
+export const BD_STORE_DIR = 'embeddeddolt';
+
+/**
+ * Which tracker a database handle is (D2): a `db` whose basename is
+ * `embeddeddolt` is a bd store, anything else a br database. The ONE place
+ * that reads the handle's shape. Every `dirname(db)` derivation (the export
+ * beside it, the repo root above it) holds for both.
+ */
+export function trackerOfDb(db: string): 'bd' | 'br' {
+  return basename(db) === BD_STORE_DIR ? 'bd' : 'br';
+}
+
+/**
+ * Whether a `.beads/` is a bd workspace, the rule prime.ts's `isBeadsRust`
+ * uses (metadata.json `backend` or `database` "dolt"), plus whether it holds
+ * bd's store directory. `metadataOnly`: bd's metadata with no store of its own,
+ * which is what a linked git worktree of a bd repo holds (measured).
+ */
+function bdWorkspaceShape(
+  beadsDir: string,
+  entries: readonly string[],
+):
+  | {kind: 'bd'}
+  | {kind: 'failed'; reason: string}
+  | {kind: 'metadataOnly'}
+  | {kind: 'notBd'} {
+  if (!entries.includes('metadata.json')) {
+    return entries.includes(BD_STORE_DIR)
+      ? {
+          kind: 'failed',
+          reason: `${beadsDir} holds a bd store (${BD_STORE_DIR}) but no metadata.json`,
+        }
+      : {kind: 'notBd'};
+  }
+  let metadata: unknown;
+  try {
+    metadata = JSON.parse(
+      readFileSync(join(beadsDir, 'metadata.json'), 'utf8'),
+    );
+  } catch (error) {
+    return {
+      kind: 'failed',
+      reason: `could not read ${join(beadsDir, 'metadata.json')}: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const record =
+    metadata != null && typeof metadata === 'object'
+      ? (metadata as Record<string, unknown>)
+      : {};
+  if (record.backend !== 'dolt' && record.database !== 'dolt') {
+    return {kind: 'notBd'};
+  }
+  let isDir = false;
+  try {
+    isDir = statSync(join(beadsDir, BD_STORE_DIR)).isDirectory();
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') {
+      return {
+        kind: 'failed',
+        reason: `could not read ${join(beadsDir, BD_STORE_DIR)}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  return isDir ? {kind: 'bd'} : {kind: 'metadataOnly'};
+}
+
+/**
+ * Whether `beadsDir` is a bd (Dolt) workspace: its own store, or the committed
+ * copy a linked worktree holds (home-base-5igc3.97.2). False when it cannot be
+ * read: callers use it to name a diagnosis, never to decide a write.
+ */
+export function isBdWorkspaceDir(beadsDir: string): boolean {
+  let entries: string[];
+  try {
+    entries = readdirSync(beadsDir);
+  } catch {
+    return false;
+  }
+  const shape = bdWorkspaceShape(beadsDir, entries);
+  return shape.kind === 'bd' || shape.kind === 'metadataOnly';
+}
+
+const KNOB = 'componentConfig.thread.tracker';
+
+/**
+ * D3: the repo chose "bd" and this `.beads/` is no bd workspace. `failed`
+ * naming both facts; null when the knob does not say "bd" (or cannot be read:
+ * a repo with no bd workspace keeps today's `none`, AC 5).
+ */
+function chosenBdWithoutWorkspace(
+  beadsDir: string,
+  none: {kind: 'none'; reason: string},
+  deps: {readTracker?: TrackerKnobReader},
+): {kind: 'failed'; reason: string} | null {
+  const knob = (deps.readTracker ?? readTrackerKnob)(dirname(beadsDir));
+  if (knob.kind !== 'read' || knob.tracker !== 'bd') return null;
+  return {
+    kind: 'failed',
+    reason: `${KNOB} is "bd" (${knob.source} config) for ${dirname(beadsDir)}, but there is no bd workspace there: ${none.reason}`,
+  };
+}
+
+/**
+ * A `.beads/` with no *.db (D3). The repo's tracker knob decides, read only
+ * here: bd workspace and "bd" is the store's handle; bd workspace without
+ * "bd" is `none`, naming the knob; "bd" with no bd workspace is `failed`.
+ */
+function bdStoreIn(
+  beadsDir: string,
+  entries: readonly string[],
+  deps: {readTracker?: TrackerKnobReader},
+):
+  | {db: string; kind: 'found'}
+  | {kind: 'failed'; reason: string}
+  | {kind: 'none'; reason: string} {
+  const shape = bdWorkspaceShape(beadsDir, entries);
+  if (shape.kind === 'failed') return shape;
+  const plain = {
+    kind: 'none' as const,
+    reason: `${beadsDir} holds no *.db file (not a br workspace)`,
+  };
+  if (shape.kind === 'notBd') {
+    return chosenBdWithoutWorkspace(beadsDir, plain, deps) ?? plain;
+  }
+  if (shape.kind === 'metadataOnly') {
+    // A linked worktree's committed copy: its bd uses the primary's store
+    // (D13, measured), which findBeadsWorkspace looks for next.
+    return {
+      kind: 'none',
+      reason: `${beadsDir} is a bd (Dolt) workspace with no ${BD_STORE_DIR} store of its own`,
+    };
+  }
+  const knob = (deps.readTracker ?? readTrackerKnob)(dirname(beadsDir));
+  if (knob.kind === 'failed') {
+    return {
+      kind: 'failed',
+      reason: `${beadsDir} is a bd (Dolt) workspace, and whether this repo chooses bd is unknown: ${knob.reason}`,
+    };
+  }
+  if (knob.tracker !== 'bd') {
+    return {
+      kind: 'none',
+      reason: `${beadsDir} is a bd (Dolt) workspace, and this repo does not choose bd: set ${KNOB} to "bd" in its justin-sdk.config.json to keep session beads there`,
+    };
+  }
+  return {db: join(beadsDir, BD_STORE_DIR), kind: 'found'};
+}
+
 /**
  * The br database inside a `.beads/` directory: `beads.db` when present, else
  * the only `*.db`. Shared by workspace discovery and by readers that hold a
@@ -414,6 +590,7 @@ export type BeadsWorkspace =
  */
 export function findBeadsDb(
   beadsDir: string,
+  deps: {readTracker?: TrackerKnobReader} = {},
 ):
   | {db: string; kind: 'found'}
   | {kind: 'failed'; reason: string}
@@ -422,6 +599,8 @@ export function findBeadsDb(
   try {
     entries = readdirSync(beadsDir);
   } catch (error) {
+    // No `.beads/` at all is `none` as before, without reading the knob, so a
+    // repo with no beads pays nothing on the hook paths that ask this.
     if (errorCode(error) === 'ENOENT') {
       return {kind: 'none', reason: `no beads directory at ${beadsDir}`};
     }
@@ -431,6 +610,20 @@ export function findBeadsDb(
     };
   }
   const dbs = entries.filter((name) => name.endsWith('.db')).sort();
+  if (dbs.length > 0 && entries.includes(BD_STORE_DIR)) {
+    // D3: a bd workspace that also holds a *.db is failed whatever the knob
+    // says, since a stray beads.db would otherwise make it a br repo. A br
+    // `.beads/` never holds `embeddeddolt`, so br repos pay nothing here.
+    const shape = bdWorkspaceShape(beadsDir, entries);
+    if (shape.kind === 'failed') return shape;
+    if (shape.kind === 'bd') {
+      return {
+        kind: 'failed',
+        reason: `${beadsDir} is a bd (Dolt) workspace and also holds ${dbs.join(', ')}, so which tracker owns it cannot be told; move the *.db file aside or remove the bd store`,
+      };
+    }
+  }
+  if (dbs.length === 0) return bdStoreIn(beadsDir, entries, deps);
   if (dbs.includes('beads.db')) {
     return {db: join(beadsDir, 'beads.db'), kind: 'found'};
   }
@@ -438,16 +631,21 @@ export function findBeadsDb(
   if (dbs.length === 1 && only != null) {
     return {db: join(beadsDir, only), kind: 'found'};
   }
-  if (dbs.length === 0) {
-    return {
-      kind: 'none',
-      reason: `${beadsDir} holds no *.db file (not a br workspace)`,
-    };
-  }
   return {
     kind: 'failed',
     reason: `${beadsDir} holds ${dbs.length} *.db files and none is beads.db: ${dbs.join(', ')}`,
   };
+}
+
+/**
+ * The database a reader should try for a recorded `.beads/` directory: what
+ * `findBeadsDb` finds there (a bd store's handle included), else the
+ * `beads.db` path those readers guessed before (home-base-5igc3.97.1), which
+ * then fails by name as it always did.
+ */
+export function fallbackDbOf(beadsDir: string): string {
+  const found = findBeadsDb(beadsDir);
+  return found.kind === 'found' ? found.db : join(beadsDir, 'beads.db');
 }
 
 // ---------------------------------------------------------------------------
@@ -753,6 +951,23 @@ function primaryDbForWorktree(input: {
       reason: `${ownReason}; nor does its primary checkout (${primaryDb.reason})`,
     };
   }
+  if (
+    primaryDb?.kind === 'found' &&
+    primaryRoot != null &&
+    primaryBeads != null &&
+    trackerOfDb(primaryDb.db) === 'bd'
+  ) {
+    // D13, measured on bd 1.1.0: bd in a linked worktree uses the primary
+    // checkout's store (`bd where` names it), whatever its version, so no br
+    // is asked. `brVersion` names the tracker instead of a br version.
+    return {
+      beadsDir: primaryBeads,
+      brVersion: 'bd',
+      db: primaryDb.db,
+      kind: 'found',
+      primaryRoot,
+    };
+  }
   const version = brVersionIn(input.versionFrom);
   const runs =
     primaryRoot == null || primaryRoot === input.versionFrom
@@ -820,6 +1035,19 @@ export function findBeadsWorkspace(cwd: string): BeadsWorkspace {
   if (layout.kind === 'notGit') return {kind: 'none', reason: layout.reason};
   const beadsDir = join(layout.root, '.beads');
   const own = findBeadsDb(beadsDir);
+  if (
+    own.kind === 'found' &&
+    layout.kind === 'linked' &&
+    trackerOfDb(own.db) === 'bd'
+  ) {
+    // D13: bd from a linked worktree uses the PRIMARY's store (measured); a
+    // worktree holding a bd store of its own was not measured, so which one
+    // its bd uses is not known.
+    return {
+      kind: 'failed',
+      reason: `${layout.root} is a linked worktree holding a bd store of its own (${own.db}); bd 1.1.0 in a linked worktree uses its primary checkout's store, so which store bd uses here is not known`,
+    };
+  }
   if (own.kind === 'found') {
     return {
       beadsDir,
@@ -1008,12 +1236,25 @@ export function resolveRecordedBeadsDb(
  * `process.env` for the call (home-base-vzwbj.4.9 P2); callers that were handed
  * an env (every v4 command takes one) pass it here.
  */
+/*
+ * A bd store (home-base-5igc3.97 D1, D2) is reached only through its handle,
+ * `{db: <root>/.beads/embeddeddolt}`, which every helper sends to
+ * `./bd-store`. A `{cwd}` target always runs br, as before: no caller in the
+ * SDK passes one, and guessing the tracker from a cwd would cost every br call
+ * a discovery.
+ */
 export type BrTarget = ({cwd: string} | {db: string}) & {env?: BrEnv};
 
 /** A br call that did not produce an answer. Never a stand-in for "none". */
 export interface BrFailed {
   /** The br command line that failed, for the reader. */
   command: string;
+  /**
+   * The bead a create made although its outcome failed: the bd store's
+   * status call or export after it failed (home-base-5igc3.97 D6). Never set
+   * by the br path.
+   */
+  createdId?: string;
   /** br's stderr past the first line, bounded (see `brFailureDetail`). */
   detail: string[];
   /**
@@ -1024,6 +1265,13 @@ export interface BrFailed {
    */
   ending?: BrEnding;
   kind: 'failed';
+  /**
+   * Set by the bd store (home-base-5igc3.97 D6): bd exits non-zero AFTER a
+   * write has landed (its auto-export, or the export the store writes), so its
+   * ending proves nothing. true unless bd's words prove nothing was written.
+   * Never set by the br path, whose ending decides.
+   */
+  mayHaveWritten?: boolean;
   /** One line: why. */
   reason: string;
 }
@@ -1031,10 +1279,17 @@ export interface BrFailed {
 /**
  * Could the failed call have written (home-base-1cyif C2)? Only a br that
  * exited on its own, or never started, certainly did not: anything else,
- * an unknown ending included, may have (critical rule 7).
+ * an unknown ending included, may have (critical rule 7). A bd store's
+ * failure says so itself (`mayHaveWritten`).
  */
 export function brFailureMayHaveWritten(failed: BrFailed): boolean {
+  if (failed.mayHaveWritten != null) return failed.mayHaveWritten;
   return failed.ending !== 'exited' && failed.ending !== 'notStarted';
+}
+
+/** The bd store handle a target names, or null for every br target. */
+function bdHandleOf(target: BrTarget): string | null {
+  return 'db' in target && trackerOfDb(target.db) === 'bd' ? target.db : null;
 }
 
 /** One bead, as br's `--json` prints it, with the fields the SDK reads. */
@@ -1446,11 +1701,19 @@ export interface BrListFilters {
  * The shape, `{issues, total, limit, offset, has_more}`, is the same on br
  * 0.1.37 and 0.7.6 (measured 2026-10-26; 0.7.6 prints it on one line and adds
  * `source_repo_path` to each issue, which this does not read).
+ *
+ * `options.bdTimeoutMs` bounds each bd process of a bd target (default
+ * BR_SPAWN_TIMEOUT_MS); a br target's spawn timeout stays as it is. Only the
+ * prompt-time export check passes it (home-base-5igc3.97.8), and only for a
+ * bd store.
  */
 export function brList(
   target: BrTarget,
   filters: BrListFilters,
+  options: {bdTimeoutMs?: number} = {},
 ): BrListOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdList(bd, target.env, filters, options.bdTimeoutMs);
   const args = ['list', '--json', '--limit', '0'];
   if (filters.all) args.push('--all');
   for (const type of filters.types ?? []) args.push('-t', type);
@@ -1513,6 +1776,8 @@ function isNotFound(failed: BrFailed): boolean {
 
 /** `br show <id> --json`, parsed; a missing bead is `notFound`, not a failure. */
 export function brShow(target: BrTarget, id: string): BrShowOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdShow(bd, target.env, id);
   const args = ['show', id, '--json'];
   const call = callBr(target, args);
   if (!call.ok) {
@@ -1581,6 +1846,8 @@ export function brShowMany(
   target: BrTarget,
   ids: readonly string[],
 ): BrShowManyOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdShowMany(bd, target.env, ids);
   let remaining = [...new Set(ids)];
   const notFound: string[] = [];
   let calls = 0;
@@ -1662,6 +1929,8 @@ export type BrChildrenOutcome =
  * 2026-10-26; see scripts/migrate-ask-parents.ts).
  */
 export function brChildren(target: BrTarget, id: string): BrChildrenOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdChildren(bd, target.env, id);
   const args = ['show', id, '--json'];
   const call = callBr(target, args);
   if (!call.ok) {
@@ -1839,10 +2108,46 @@ export interface BrExportLag {
   dirtyCount: number;
 }
 
+/**
+ * A bd store keeps no sync status (home-base-5igc3.97 D7): a distinct "cannot
+ * tell" failure, which every caller reads as unknown because it IS a failure
+ * (`ok: false`, a `failed` with the reason), never as in sync or zero lag.
+ */
+export interface BrSyncNotApplicable {
+  failed: BrFailed;
+  notApplicable: true;
+  ok: false;
+}
+
+export type BrExportLagOutcome =
+  | {failed: BrFailed; ok: false}
+  | {lag: BrExportLag; ok: true}
+  | BrSyncNotApplicable;
+
+/**
+ * A bd store only (home-base-5igc3.97.8): write its export now, under the
+ * store's export lock, for a reader that found the store holding a bead the
+ * export lacks. br rewrites its own export after every write and has no such
+ * step, so a br target is refused, never run: the caller asks only for bd.
+ */
+export function brRefreshExport(target: BrTarget): BrFailed | {kind: 'ok'} {
+  const bd = bdHandleOf(target);
+  if (bd == null) {
+    return {
+      command: 'export refresh',
+      detail: [],
+      ending: 'notStarted',
+      kind: 'failed',
+      reason: `refreshing the export applies to a bd store only, not ${describeTarget(target)}`,
+    };
+  }
+  return bdRefreshExport(bd, target.env) ?? {kind: 'ok'};
+}
+
 /** `br sync --status --json`'s `dirty_count`. A failed read is never zero. */
-export function brExportLag(
-  target: BrTarget,
-): {failed: BrFailed; ok: false} | {lag: BrExportLag; ok: true} {
+export function brExportLag(target: BrTarget): BrExportLagOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdSyncNotApplicable(bd);
   const args = ['sync', '--status', '--json'];
   const call = callBr(target, args);
   if (!call.ok) return {failed: call.failed, ok: false};
@@ -1895,7 +2200,8 @@ export interface BrSyncStatus {
 
 export type BrSyncStatusOutcome =
   | {failed: BrFailed; ok: false}
-  | {ok: true; status: BrSyncStatus};
+  | {ok: true; status: BrSyncStatus}
+  | BrSyncNotApplicable;
 
 /**
  * `br sync --status --json`, parsed. A failed call, or one missing any field
@@ -1903,6 +2209,8 @@ export type BrSyncStatusOutcome =
  * cannot tell whether the export is current must not treat it as current.
  */
 export function brSyncStatus(target: BrTarget): BrSyncStatusOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdSyncNotApplicable(bd);
   const args = ['sync', '--status', '--json'];
   const call = callBr(target, args);
   if (!call.ok) return {failed: call.failed, ok: false};
@@ -2022,6 +2330,10 @@ export function brSyncStatus(target: BrTarget): BrSyncStatusOutcome {
  * leaves `jsonl_newer` set is still a refusal.
  */
 function exportAheadOfDb(target: BrTarget): BrFailed | null {
+  // home-base-5igc3.97 D7: Dolt is a bd store's source of truth, and nothing
+  // ever imports into it. The helpers send a bd store elsewhere before this
+  // runs; this guard keeps it so if one ever calls it.
+  if (bdHandleOf(target) != null) return null;
   const status = readSyncFreshness(target);
   if (!status.ok) return status.failed;
   if (!status.freshness.jsonlNewer) return null;
@@ -2088,6 +2400,8 @@ export function brCreate(
   target: BrTarget,
   input: BrCreateInput,
 ): BrCreateOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdCreate(bd, target.env, input);
   const args = ['create', `--title=${input.title}`, `--type=${input.type}`];
   if (input.status != null) args.push(`--status=${input.status}`);
   if (input.priority != null) args.push(`--priority=${input.priority}`);
@@ -2160,6 +2474,8 @@ export function brUpdate(
   id: string,
   input: BrUpdateInput,
 ): BrWriteOutcome {
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdUpdate(bd, target.env, id, input);
   const args = ['update', id];
   if (input.title != null) args.push(`--title=${input.title}`);
   if (input.status != null) args.push(`--status=${input.status}`);
@@ -2229,6 +2545,8 @@ export function brClose(
         'brClose was called with no id (br would close the last-touched bead)',
     };
   }
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdClose(bd, target.env, id, reason, options);
   const args = ['close', id, `--reason=${reason}`];
   if (options.force === true) args.push('--force');
   const ahead = exportAheadOfDb(target);
@@ -2254,6 +2572,8 @@ export function brReopen(target: BrTarget, id: string): BrWriteOutcome {
       reason: 'brReopen was called with no id',
     };
   }
+  const bd = bdHandleOf(target);
+  if (bd != null) return bdReopen(bd, target.env, id);
   const ahead = exportAheadOfDb(target);
   if (ahead != null) return ahead;
   const call = callBr(target, ['reopen', id]);

@@ -48,6 +48,7 @@ import {EXIT_GRACE_MS, noExitReason, settleByDeadline} from '../exit-deadline';
 import {revParseBatchArgs, splitRevParseBatch} from '../git-rev-parse-batch';
 import {findProjectRoot} from '../health-notices';
 import {readTranscriptFacts} from '../usage-check';
+import {ownBeadsExportChecks, ownBeadsExportProblems} from './bd-own-export';
 import {checkExportBehind} from './export-behind';
 import {findTranscript} from './facts';
 import {readMessageLog} from './message-log';
@@ -1410,6 +1411,14 @@ export async function loadSession(input: {
    * facts and each beads export, read once. Omitted: nothing is shared.
    */
   cache?: LoadCache;
+  /**
+   * home-base-5igc3.97.8: in a bd store whose export the SDK did not write or
+   * check (its stamp), ask bd once for every bead of this session and write
+   * the export again when it lacks one, before the tree is read
+   * (bd-own-export.ts, mode `status`). Only `thread status` sets it, for the
+   * session it reports on; a br store is never touched.
+   */
+  checkBdExport?: boolean;
   cwd: string;
   env: EnvLike;
   selector: string | null;
@@ -1449,6 +1458,14 @@ export async function loadSession(input: {
     ...sightings.map((entry) => entry.beadsDir),
   ];
   const {cache} = input;
+  // Before the read, so a rewritten export is the one read. A check that could
+  // not be made is a problem, shown as unknown, never as no requests (rule 7).
+  const exportProblems =
+    input.checkBdExport === true
+      ? ownBeadsExportProblems(
+          ownBeadsExportChecks({beadsDirs, env, mode: 'status', sessionId}),
+        )
+      : [];
   const tree = readSessionTree({
     beadsDirs,
     ...(cache != null
@@ -1485,8 +1502,11 @@ export async function loadSession(input: {
   }
   const beads = {
     ...tree,
-    problems:
-      corruptNote == null ? tree.problems : [...tree.problems, corruptNote],
+    problems: [
+      ...tree.problems,
+      ...exportProblems,
+      ...(corruptNote == null ? [] : [corruptNote]),
+    ],
     sessionMissing,
   };
 

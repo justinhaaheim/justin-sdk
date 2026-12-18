@@ -24,7 +24,7 @@ In a subagent, do not file requests. Tell the session that dispatched you about 
 ## A placeholder beats a miss
 
 - When you are unsure whether something is a request, file it. In his words: "it's better to create a request as sort of a stub, a placeholder … if there's any uncertainty about it and then to close it later" (2026-10-17).
-- Close one that turns out not to be needed with its reason: `br close <id> --reason "not needed: …"`.
+- Close one that turns out not to be needed with its reason: `br close <id> --reason "not needed: …"` (`bd close` in a repo whose beads are in bd).
 - A missed request is the failure. An extra request that you close costs nothing.
 
 ## Requests span turns

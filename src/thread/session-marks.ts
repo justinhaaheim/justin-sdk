@@ -112,6 +112,7 @@ import {
   REPLY_LABEL,
 } from './ask-format';
 import {resolveThreadConfig} from './config';
+import {crossStoreGate, crossStoreWriter, storeRoot} from './cross-store';
 import {
   appendMarkUndo,
   appendUndone,
@@ -660,8 +661,36 @@ export async function closeSession(
     entry.issue.status !== 'closed' &&
     entry.issue.status !== 'tombstone' &&
     entry.issue.id !== session.bead.id;
-  const openQuestions = questions.issues.filter(open);
-  const openRequests = requests.issues.filter(open);
+  // home-base-5igc3.97 D10(a): a private session (the one running this, else
+  // the command's working directory) never writes into another repo's store.
+  // The marked session's own bead there refuses the whole mark; any other bead
+  // there is left as it is, named in a failure line, and never reported closed.
+  const gate = crossStoreGate(
+    crossStoreWriter({cwd, env, sessionId: null}),
+    env,
+  );
+  const sessionGate = gate(
+    session.db,
+    `the ${mode} mark on ${session.bead.id}`,
+  );
+  if (sessionGate.kind === 'skipped') {
+    return {
+      kind: 'failed',
+      reason: `nothing was closed — ${sessionGate.reason}`,
+    };
+  }
+  const notWritable = new Map<string, {ids: string[]; reason: string}>();
+  const writable = (entry: LocatedIssue): boolean => {
+    const verdict = gate(entry.db, `the ${mode} mark`);
+    if (verdict.kind === 'allowed') return true;
+    const root = storeRoot(entry.db);
+    const held = notWritable.get(root) ?? {ids: [], reason: verdict.reason};
+    if (!held.ids.includes(entry.issue.id)) held.ids.push(entry.issue.id);
+    notWritable.set(root, held);
+    return false;
+  };
+  const openQuestions = questions.issues.filter(open).filter(writable);
+  const openRequests = requests.issues.filter(open).filter(writable);
 
   // home-base-qx61b.5: a handoff pickup ADDS the successor's `sid:` to every
   // carried request and question and leaves the earlier ones, so marking the
@@ -719,6 +748,7 @@ export async function closeSession(
     ...new Map(
       [...fyis.issues, ...replies.issues]
         .filter(open)
+        .filter(writable)
         .filter((entry) => !listedAlready.has(keyOf(entry)))
         .map((entry) => [keyOf(entry), entry]),
     ).values(),
@@ -767,6 +797,7 @@ export async function closeSession(
     ...new Map(
       earlier.issues
         .filter(open)
+        .filter(writable)
         .filter((entry) => !listedHere.has(keyOf(entry)))
         .map((entry) => [keyOf(entry), entry]),
     ).values(),
@@ -783,6 +814,11 @@ export async function closeSession(
       id: entry.issue.id,
       title: entry.issue.title,
     }));
+  for (const held of notWritable.values()) {
+    failures.push(
+      `${held.ids.join(', ')} ${held.ids.length === 1 ? 'was' : 'were'} NOT changed: ${held.reason}`,
+    );
+  }
   const order = [
     ...deepestFirst(openQuestions.filter(onlyMine)),
     ...recordsToClose,

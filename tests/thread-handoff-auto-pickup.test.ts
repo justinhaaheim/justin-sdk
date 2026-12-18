@@ -4,7 +4,7 @@
  * test names the acceptance criterion it proves.
  */
 
-import type {PickUpDeps} from '../src/thread/handoff-pickup';
+import type {PickUpDeps, PickUpProgress} from '../src/thread/handoff-pickup';
 import type {Sandbox} from './sandbox';
 
 import {afterEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
@@ -16,6 +16,7 @@ import {captureRunLogPath, messageLogPath} from '../src/thread/archive';
 import {fileAsk} from '../src/thread/ask';
 import {applyCapture, runThreadCaptureApply} from '../src/thread/capture';
 import {
+  PICKUP_CROSS_STORE_STEP,
   PICKUP_REFUSED_STEP,
   pickupState,
   predecessorInFirstLine,
@@ -574,6 +575,63 @@ describe('a marked session that already continues another one (home-base-npbse.1
     addLabels(w, NEW, ['spawned-by:t-parent']);
     const first = await pass(w, NEW, {continues: beadOf(w, OLD)});
     expect(first.pickup).toMatchObject({kind: 'picked-up', wrote: true});
+  });
+});
+
+describe('a private successor whose predecessor is in another repo (home-base-5igc3.97.4 F5)', () => {
+  test('the cross-store refusal is recorded once, and the second prompt does not retry', async () => {
+    const w = world({}, [OLD, NEW]);
+    await work(w);
+    const continues = beadOf(w, OLD);
+    const reason = `session ${NEW} is private, so it writes nothing into another repo's beads store`;
+    const calls: string[] = [];
+    // The gate itself is tested in thread-cross-store-writers; here the pickup
+    // fails at its `cross-store` step, as it does for such a predecessor.
+    const runPickup = (input: Parameters<typeof runAutoPickup>[0]) =>
+      runAutoPickup(input, {
+        pickUp: (pickInput) => {
+          calls.push(pickInput.predecessorBeadId);
+          return Promise.resolve({
+            done: {pickedUpLabelled: false} as PickUpProgress,
+            kind: 'failed' as const,
+            reason,
+            step: 'cross-store' as const,
+          });
+        },
+      });
+    const before = exported(w);
+
+    const first = await pass(w, NEW, {continues, runPickup});
+    expect(first.pickup).toEqual({
+      kind: 'refused',
+      predecessorBeadId: continues,
+      reason,
+    });
+    const recorded = {
+      at: NOW.toISOString(),
+      predecessorBeadId: continues,
+      reason,
+      step: PICKUP_CROSS_STORE_STEP,
+    };
+    expect(readPickupFailure(NEW, w.env)).toEqual(recorded);
+
+    // The next prompt's pass: no attempt, and the record keeps its first time.
+    const second = await pass(w, NEW, {
+      continues,
+      now: new Date('2030-01-01T13:00:00.000Z'),
+      runPickup,
+    });
+    expect(second.pickup).toEqual(first.pickup);
+    expect(calls).toEqual([continues]);
+    expect(readPickupFailure(NEW, w.env)).toEqual(recorded);
+    expect(exported(w)).toBe(before);
+
+    // Said as a refusal, never as "not done" that retries.
+    const env = {...w.env, JUSTIN_SDK_CONTINUES: continues};
+    const context =
+      sessionContextLine({cwd: w.repo, env, sessionId: NEW}) ?? '';
+    expect(context).toContain(`${REFUSED} ${reason}`);
+    expect(context).not.toContain(NOT_DONE);
   });
 });
 

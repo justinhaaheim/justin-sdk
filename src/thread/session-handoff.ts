@@ -30,12 +30,11 @@ import type {EnvLike} from './paths';
 import type {FoundSession} from './session-select';
 import type {RequestNode} from './session-tree';
 
-import {join} from 'node:path';
-
 import {
   brShow,
   brUpdate,
   describeBrFailed,
+  fallbackDbOf,
   findBeadsWorkspace,
   resolveRecordedBeadsDb,
   saysBeadsLocked,
@@ -1334,7 +1333,7 @@ export async function handoffBlock(input: {
           bead,
           realHandoffNumberReaders({
             env: input.env,
-            fallbackDbs: [join(bead.beadsDir, 'beads.db')],
+            fallbackDbs: [fallbackDbOf(bead.beadsDir)],
           }),
           // home-base-l2ejg.11: the chain's name, as Part 1 shows it.
           chainNamesKnob(input.cwd, input.env)

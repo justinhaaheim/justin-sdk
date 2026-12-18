@@ -19,6 +19,7 @@ import type {SdkNamedWorkspace} from './workspace-name';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
+import {hiddenPrivateLine} from './privacy';
 import {type CardFact, type InboxSection, type YouAsked} from './session-card';
 import {sessionDisplayName} from './session-name';
 
@@ -86,6 +87,12 @@ export interface DashboardSession {
 }
 
 export interface DashboardInbox {
+  /**
+   * The one line `thread inbox` prints when private sessions were left out
+   * (home-base-5igc3.97.4 F7, hiddenPrivateLine); null when none were, or
+   * when this read did not leave them out.
+   */
+  hiddenPrivate: string | null;
   /** What the inbox could not read, each with its reason. Shown on the page. */
   problems: string[];
   /** Why every `unread` is null, when the read marks could not be read. */
@@ -193,7 +200,10 @@ export function dashboardInboxOf(json: InboxJson): DashboardInbox {
       ...base,
     };
   });
+  const hidden = json.hiddenPrivate ?? null;
   return {
+    hiddenPrivate:
+      hidden != null && hidden.count > 0 ? hiddenPrivateLine(hidden) : null,
     problems,
     readMarksFailure:
       json.readMarks.kind === 'failed' ? json.readMarks.reason : null,

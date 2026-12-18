@@ -48,6 +48,7 @@ import {
 import {type ThreadDashboardUi} from './defaults';
 import {lookupPanes, realPaneSources} from './pane-join';
 import {threadsStateDir} from './paths';
+import {hidePrivateInInbox} from './privacy';
 import {INBOX_DEFAULT_DAYS, inboxJson, readInbox} from './session-inbox';
 import {sessionDisplayName} from './session-name';
 import {describeNewWorkspaceRecord, realNameRecorder} from './workspace-name';
@@ -136,6 +137,8 @@ export function liveInboxLoader(input: {
       cwd: input.cwd,
       days: input.days,
       env: input.env,
+      // home-base-5igc3.97 D10(b): as `thread inbox` leaves them out.
+      hidePrivate: hidePrivateInInbox(input.env),
       lookupPanes: async () => await lookupPanes(realPaneSources(input.env)),
       now: new Date(),
       repo: null,

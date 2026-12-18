@@ -41,7 +41,7 @@ import {
   writeFileSync,
 } from 'fs';
 import {homedir} from 'os';
-import {isAbsolute, join, resolve, sep} from 'path';
+import {dirname, isAbsolute, join, resolve, sep} from 'path';
 
 import {describeConfigOutcome, readUserConfig} from '../sdk-config';
 import {threadsStateDir} from './paths';
@@ -142,6 +142,30 @@ export function readPrivateRepos(env: EnvLike = process.env): PrivateReposRead {
     repos.push(resolve(expanded));
   }
   return {kind: 'read', path: outcome.path, repos};
+}
+
+/**
+ * Does the inbox leave private sessions out (home-base-5igc3.97 D10(b))? Yes
+ * unless the USER file sets `componentConfig.thread.privateInInbox` to true; a
+ * project file's value is never read. A user file that cannot be used hides
+ * them: it fails closed, like privateRepos.
+ */
+export function hidePrivateInInbox(env: EnvLike = process.env): boolean {
+  const outcome = readUserConfig(env);
+  if (outcome.status !== 'ok') return true;
+  return outcome.config.componentConfig?.thread?.privateInInbox !== true;
+}
+
+/** What the inbox left out as private: how many, and why (each reason once). */
+export interface HiddenPrivate {
+  count: number;
+  reasons: string[];
+}
+
+/** The one line the inbox prints for what it left out as private. */
+export function hiddenPrivateLine(hidden: HiddenPrivate): string {
+  const [first] = hidden.reasons;
+  return `🔒 ${hidden.count} private session${hidden.count === 1 ? '' : 's'} hidden${first == null ? '' : ` (${first}${hidden.reasons.length > 1 ? `; and ${hidden.reasons.length - 1} more reason${hidden.reasons.length === 2 ? '' : 's'}` : ''})`}. To show them, set componentConfig.thread.privateInInbox to true in the user config.`;
 }
 
 /** Whether a session carries the `thread private` mark. */
@@ -282,10 +306,58 @@ export function pathInside(child: string, parent: string): boolean {
   return false;
 }
 
-/** The decision (D1, D3). Never throws. */
+/**
+ * Whether any of `cwds` is inside a private repo (D1), unknown meaning private
+ * (D3). `whose` names them in the reason ("session <id>"). sessionPrivacy's
+ * second half; on its own it judges a command that runs in no Claude session
+ * (home-base-5igc3.97 D10(a), cross-store.ts), which has no mark to read.
+ */
+export function cwdsPrivacy(
+  given: readonly string[],
+  whose: string,
+  env: EnvLike = process.env,
+  privateRepos?: PrivateReposRead,
+): Privacy {
+  const cwds = given.filter((cwd) => cwd !== '');
+  if (cwds.length === 0) {
+    return {
+      kind: 'private',
+      reason: `the working directory of ${whose} is unknown`,
+    };
+  }
+  const relative = cwds.find((cwd) => !isAbsolute(cwd));
+  if (relative != null) {
+    return {
+      kind: 'private',
+      reason: `${whose} records the working directory ${JSON.stringify(relative)}, which is not absolute`,
+    };
+  }
+  const repos = privateRepos ?? readPrivateRepos(env);
+  if (repos.kind === 'unreadable') {
+    return {kind: 'private', reason: repos.reason};
+  }
+  for (const cwd of cwds) {
+    for (const repo of repos.repos) {
+      if (pathInside(cwd, repo)) {
+        return {
+          kind: 'private',
+          reason: `${cwd} is inside ${repo}, which componentConfig.thread.privateRepos lists`,
+        };
+      }
+    }
+  }
+  return {kind: 'public'};
+}
+
+/**
+ * The decision (D1, D3). Never throws. `privateRepos` is the user config's
+ * list read once by a caller that judges many sessions (home-base-5igc3.97
+ * D10(b): the inbox); absent, it is read here.
+ */
 export function sessionPrivacy(
   owner: WriteOwner,
   env: EnvLike = process.env,
+  privateRepos?: PrivateReposRead,
 ): Privacy {
   const {sessionId} = owner;
   if (sessionId == null || sessionId === '') {
@@ -303,36 +375,34 @@ export function sessionPrivacy(
     };
   }
   if (mark.kind === 'unknown') return {kind: 'private', reason: mark.reason};
+  return cwdsPrivacy(owner.cwds, `session ${sessionId}`, env, privateRepos);
+}
 
-  const cwds = owner.cwds.filter((cwd) => cwd !== '');
-  if (cwds.length === 0) {
-    return {
-      kind: 'private',
-      reason: `the working directory of session ${sessionId} is unknown`,
-    };
-  }
-  const relative = cwds.find((cwd) => !isAbsolute(cwd));
-  if (relative != null) {
-    return {
-      kind: 'private',
-      reason: `session ${sessionId} records the working directory ${JSON.stringify(relative)}, which is not absolute`,
-    };
-  }
-  const repos = readPrivateRepos(env);
-  if (repos.kind === 'unreadable') {
-    return {kind: 'private', reason: repos.reason};
-  }
-  for (const cwd of cwds) {
-    for (const repo of repos.repos) {
-      if (pathInside(cwd, repo)) {
-        return {
-          kind: 'private',
-          reason: `${cwd} is inside ${repo}, which componentConfig.thread.privateRepos lists`,
-        };
-      }
+/**
+ * Is a session in a private REPO? (home-base-5igc3.97.4 F4; D10 says the
+ * views leave out sessions in a private repo.) Judged by the directories it
+ * was seen in and the roots of the beads stores it wrote to, through
+ * cwdsPrivacy: in a privateRepos repo, or the user config unreadable, or no
+ * directory known, is private. A `thread private` mark is NOT read: such a
+ * session in a public repo stays in Justin's views.
+ */
+export function sessionRepoPrivacy(
+  sessionId: string,
+  places: readonly {beadsDir?: string | null; checkoutPath?: string | null}[],
+  env: EnvLike = process.env,
+  privateRepos?: PrivateReposRead,
+): Privacy {
+  const directories: string[] = [];
+  for (const place of places) {
+    if (place.checkoutPath != null && place.checkoutPath !== '') {
+      directories.push(place.checkoutPath);
+    }
+    // `<root>/.beads` → `<root>`; a relative or empty one says nothing.
+    if (place.beadsDir != null && isAbsolute(place.beadsDir)) {
+      directories.push(dirname(place.beadsDir));
     }
   }
-  return {kind: 'public'};
+  return cwdsPrivacy(directories, `session ${sessionId}`, env, privateRepos);
 }
 
 function metaString(

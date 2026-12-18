@@ -21,6 +21,7 @@ import type {PickUpOutcome, PickUpStep} from './handoff-pickup';
 import {
   clearPickupFailure,
   firstUserTextOf,
+  PICKUP_CROSS_STORE_STEP,
   PICKUP_REFUSED_STEP,
   readPickupFailure,
   successorMark,
@@ -68,23 +69,23 @@ export async function runAutoPickup(
   };
 
   // Written once: `at` stays the first refusal, and a later pass writes nothing.
-  const refusedWith = (reason: string): CapturePickupOutcome => {
+  const refusedWith = (
+    reason: string,
+    step:
+      | typeof PICKUP_CROSS_STORE_STEP
+      | typeof PICKUP_REFUSED_STEP = PICKUP_REFUSED_STEP,
+  ): CapturePickupOutcome => {
     const recorded = readPickupFailure(sessionId, env);
     const same =
       recorded != null &&
       !('unreadable' in recorded) &&
-      recorded.step === PICKUP_REFUSED_STEP &&
+      recorded.step === step &&
       recorded.predecessorBeadId === predecessorBeadId &&
       recorded.reason === reason;
     if (!same) {
       writePickupFailure(
         sessionId,
-        {
-          at: now.toISOString(),
-          predecessorBeadId,
-          reason,
-          step: PICKUP_REFUSED_STEP,
-        },
+        {at: now.toISOString(), predecessorBeadId, reason, step},
         env,
       );
     }
@@ -126,6 +127,17 @@ export async function runAutoPickup(
       clearPickupFailure(sessionId, env);
       return {kind: 'held', label: PICKED_UP_LABEL};
     }
+    // home-base-5igc3.97.4 F5: a pickup the cross-store gate refused for this
+    // predecessor is final, so it is not tried again (the npbse.1.4 shape).
+    const earlier = readPickupFailure(sessionId, env);
+    if (
+      earlier != null &&
+      !('unreadable' in earlier) &&
+      earlier.step === PICKUP_CROSS_STORE_STEP &&
+      earlier.predecessorBeadId === predecessorBeadId
+    ) {
+      return {kind: 'refused', predecessorBeadId, reason: earlier.reason};
+    }
     const outcome: PickUpOutcome = await (deps.pickUp ?? pickUpHandoff)(
       {
         cwd,
@@ -162,6 +174,10 @@ export async function runAutoPickup(
       case 'already-continues':
         return refusedWith(outcome.reason);
       case 'failed':
+        // F5: the cross-store gate wrote nothing and will refuse every time.
+        if (outcome.step === PICKUP_CROSS_STORE_STEP) {
+          return refusedWith(outcome.reason, PICKUP_CROSS_STORE_STEP);
+        }
         // `picked-up` holds and only the title failed: nothing to nag about, and
         // the next pass retries the title. capture.jsonl still records it.
         if (outcome.done.pickedUpLabelled) {

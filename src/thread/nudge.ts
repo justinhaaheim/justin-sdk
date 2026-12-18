@@ -392,6 +392,16 @@ function stripShellComments(plain: string): string {
 /** `FOO=bar` before a command word. */
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
+/** `br` or `bd`, bare or by path (home-base-5igc3.97 D9). */
+function isTrackerWord(word: string): boolean {
+  return (
+    word === 'br' ||
+    word === 'bd' ||
+    word.endsWith('/br') ||
+    word.endsWith('/bd')
+  );
+}
+
 /**
  * The bead ids every `br close` in `command` names, in order, each once.
  * Quoted text is ignored (stripQuotedText), so `echo "br close x-1"` and a
@@ -416,8 +426,16 @@ export function brCloseIds(command: string): string[] {
     while (first < words.length && ENV_ASSIGNMENT.test(words[first] ?? '')) {
       first += 1;
     }
+    // home-base-5igc3.97 D9: `bun run bd close …` is bd's close too.
+    if (
+      words[first] === 'bun' &&
+      words[first + 1] === 'run' &&
+      words[first + 2] === 'bd'
+    ) {
+      first += 2;
+    }
     const commandWord = words[first] ?? '';
-    if (commandWord !== 'br' && !commandWord.endsWith('/br')) continue;
+    if (!isTrackerWord(commandWord)) continue;
     const tokens = words.slice(first + 1);
     let index = 0;
     while (index < tokens.length && (tokens[index] ?? '').startsWith('-')) {
@@ -455,7 +473,9 @@ export function brCloseIds(command: string): string[] {
 export function brRefusedIds(output: string): Set<string> {
   const refused = new Set<string>();
   const pattern = new RegExp(
-    String.raw`(?:Skipped|Issue not found:)\s+(${BEAD_ID_SOURCE})\b`,
+    // bd 1.1.0 (measured, home-base-5igc3.97.2): `resolving ID <id>: no
+    // issue found matching "<id>"`.
+    String.raw`(?:Skipped|Issue not found:|resolving ID)\s+(${BEAD_ID_SOURCE})\b`,
     'g',
   );
   for (const match of output.matchAll(pattern)) {

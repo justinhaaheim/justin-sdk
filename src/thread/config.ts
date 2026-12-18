@@ -69,14 +69,17 @@ import {
   THREAD_DEFAULT_STAGES,
   THREAD_DEFAULT_TAB_RECORD,
   THREAD_DEFAULT_TITLE_SUMMARY,
+  THREAD_DEFAULT_TRACKER,
   THREAD_DEFAULT_TRIM_GUARD,
   THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
   THREAD_ENFORCE_MODES,
   THREAD_SESSION_LINE_FORMS,
+  THREAD_TRACKERS,
   type ThreadAnswerUi,
   type ThreadDashboardUi,
   type ThreadEnforceMode,
   type ThreadSessionLineForm,
+  type ThreadTracker,
 } from './defaults';
 import {type ResolvedHandoffConfig, resolveHandoffConfig} from './handoff-knob';
 import {parseSince} from './open-filters';
@@ -86,6 +89,13 @@ import {
   resolveRunApprovedConfig,
 } from './run-approved-knob';
 import {type ResolvedSpawnConfig, resolveSpawnConfig} from './spawn-knob';
+
+export function isThreadTracker(value: unknown): value is ThreadTracker {
+  return (
+    typeof value === 'string' &&
+    (THREAD_TRACKERS as readonly string[]).includes(value)
+  );
+}
 
 export function isThreadDashboardUi(
   value: unknown,
@@ -363,6 +373,20 @@ export interface ResolvedThreadConfig {
   /** Which layer decided `titleSummary`. */
   titleSummarySource: ThreadConfigSource;
   /**
+   * home-base-5igc3.97 D3: `componentConfig.thread.tracker`, which tracker
+   * holds this repo's beads: "br" (default) or "bd". Read only for a `.beads/`
+   * with no *.db (src/beads/tracker-knob.ts); a br repo never reads it.
+   */
+  tracker: ThreadTracker;
+  /** Which layer decided `tracker`. */
+  trackerSource: ThreadConfigSource;
+  /**
+   * Why `tracker` could still be "bd" although it resolved to the default: a
+   * config file could not be read, or a layer's value was not "br" or "bd".
+   * null when the default is a measured "no layer chose".
+   */
+  trackerUnknown: string | null;
+  /**
    * home-base-7761p.23: `thread status` saves its block and the Stop hook sends
    * a session back once when its reply's block differs. Independent of
    * `enforce`. Off by default.
@@ -569,6 +593,29 @@ export function resolveThreadConfig(
     }
     dashboardUi = value;
     dashboardUiSource = layer.name;
+  }
+
+  // home-base-5igc3.97 D3: which tracker holds this repo's beads. Named and
+  // ignored when misspelled, like dashboardUi; `trackerUnknown` says so too,
+  // with an unreadable layer, because either may hide a "bd".
+  let tracker: ThreadTracker = THREAD_DEFAULT_TRACKER;
+  let trackerSource: ThreadConfigSource = 'default';
+  const trackerDoubts: string[] = [];
+  if (isConfigProblem(user)) trackerDoubts.push(describeConfigOutcome(user));
+  if (isConfigProblem(project)) {
+    trackerDoubts.push(describeConfigOutcome(project));
+  }
+  for (const layer of layers) {
+    const value = threadSectionIn(layer.config)?.tracker;
+    if (value === undefined) continue;
+    if (!isThreadTracker(value)) {
+      const problem = `componentConfig.thread.tracker in the ${layer.name} config is ${JSON.stringify(value)}, which is not one of ${THREAD_TRACKERS.join(', ')} — ignoring it and using ${tracker}.`;
+      problems.push(problem);
+      trackerDoubts.push(problem);
+      continue;
+    }
+    tracker = value;
+    trackerSource = layer.name;
   }
 
   // home-base-jj6lf.6: named and ignored when misspelled, like dashboardUi, so
@@ -831,6 +878,12 @@ export function resolveThreadConfig(
     tabRecordSource: tabRecord.source,
     titleSummary: titleSummary.value,
     titleSummarySource: titleSummary.source,
+    tracker,
+    trackerSource,
+    trackerUnknown:
+      trackerSource === 'default' && trackerDoubts.length > 0
+        ? trackerDoubts.join(' ')
+        : null,
     trimGuard: trimGuard.value,
     trimGuardSource: trimGuard.source,
     workspaceDescription: workspaceDescription.value,

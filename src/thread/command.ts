@@ -31,6 +31,7 @@ import {
   budgetStatusOptions,
   runBudgetStatusFromArgv,
 } from './budget-help';
+import {helpTracker, type Tracker} from './tracker-words';
 
 const HANDOFF_SUMMARY =
   'Hand this session on: label its bead handed-off (the inbox then says 🤝), append a dated "handed off — <note>" to its notes, and print a block for the next session (title, requests with status and stage, open questions, how to resume, and the `thread request --continues` the new session runs first). With componentConfig.thread.handoff.successor on, it also starts that next session in a new tab of this cmux workspace, or refuses and says why. Needs componentConfig.thread.sessionBeads. Exit 0 handed off (and the successor started) · 1 a step failed · 2 nothing written · 3 refused by the handoff gate · 4 deferred: cmux was too slow to decide, or the beads database stayed locked, so run the same command again.';
@@ -676,7 +677,8 @@ KNOB: componentConfig.thread.capture, DEFAULT TRUE, and it needs
 componentConfig.thread.enabled too. Set "capture": false in a repo's
 justin-sdk.config.json to opt that repo out.`;
 
-const NUDGE_NARRATIVE = `
+export function nudgeNarrative(tracker: Tracker): string {
+  return `
 Installed by \`justin-sdk add thread-hooks\` as PostToolUse with matcher Bash.
 It speaks — one line of context, mirrored to you — only when ALL hold:
 
@@ -692,7 +694,7 @@ session — if this is work Justin asked for, run: thread request "…"
 
 It also warns — once per turn, its own marker in
 <state dir>/nudge-marks/<session id>.last-request.json — when the command runs
-br close <id…> (quoted text ignored) and that closes the LAST open request of
+${tracker} close <id…> (quoted text ignored) and that closes the LAST open request of
 this session (a request of another session, or a bead that is no request,
 stays silent):
 
@@ -704,13 +706,15 @@ stays silent):
 When the session's beads cannot be read it says it could not check, never
 that the request was the last one.
 
-IT IS A REMINDER, NOT A CHECK. It reads br as the command word only (not in a
-comment or an echo), and skips an id br's output says it skipped or could not
-find. It misses: a br close with no id, an id held in a shell variable, and a
+IT IS A REMINDER, NOT A CHECK. It reads ${tracker} as the command word only (not in a
+comment or an echo), and skips an id ${tracker}'s output says it skipped or could not
+find. It misses: a ${tracker} close with no id, an id held in a shell variable, and a
 close that exits non-zero (Claude Code fires no PostToolUse hook for a failed
 call, so a partial close that also closed the last request says nothing).`;
+}
 
-const REQUEST_NARRATIVE = `
+export function requestNarrative(tracker: Tracker): string {
+  return `
 A REQUEST is a bead Justin asked for: label \`request\` + \`sid:<session id>\`,
 status in_progress. Run it as soon as he asks for work — one command, no form.
 
@@ -767,7 +771,7 @@ message: on a new request, or with --bead on an existing one, with or without
 \`thread title\` drops the overarching request's label, which described the old
 title.
 
-Requests are not nested: a bead filed with \`br create --parent <request id>\`
+Requests are not nested: a bead filed with \`${tracker} create --parent <request id>\`
 shows as a sub-item of that request.
 
 REFUSES (exit 1) when the session's checkout is gone — it names the path — and
@@ -775,8 +779,9 @@ when this session has no session bead (the knob was off when it started, the
 capture hook is not installed, or the repo has no beads workspace). --here files
 in the current directory's beads instead and records that DB for the session.
 
-When a request is finished: br close <id> --reason "…". Your open questions to
+When a request is finished: ${tracker} close <id> --reason "…". Your open questions to
 Justin never keep it open.`;
+}
 
 const ASK_NARRATIVE = `
 A QUESTION for Justin is a bead (type question, labels \`ask\` + \`sid:<id>\`),
@@ -912,7 +917,8 @@ A usage error (a missing or unreadable flag value) prints nothing on stdout,
 says why on stderr and exits 2.
 `;
 
-const STATUS_NARRATIVE = `
+export function statusNarrative(tracker: Tracker): string {
+  return `
 Run it BEFORE YIELDING on a work turn (status report v4). It prints, in order:
 
   SESSION BEADS: ENABLED | DISABLED   ← DISABLED: write the legacy text report
@@ -933,7 +939,7 @@ Run it BEFORE YIELDING on a work turn (status report v4). It prints, in order:
   What to mark — ONLY what cannot be derived: a request whose children are
       all closed but which is still open; commits or uncommitted edits with
       no request filed; a session still titled with the first prompt's line;
-      a bead this session filed with br create or br q that is not a request
+      a bead this session filed with ${tracker} create or ${tracker} q that is not a request
       (adopt it with thread request --bead <id> if Justin asked for it; an
       id the call printed but did not create then is named, never offered);
       when every request is closed, each open question or filed bead that
@@ -947,7 +953,7 @@ Run it BEFORE YIELDING on a work turn (status report v4). It prints, in order:
       updated after it. Check the question still holds, then restate it
       (thread ask) or close it. A named bead that could not be read is one
       "⚠️ Could not check …" line, never silence (home-base-5uu56.2.5).
-      When a request is finished: br close <id> --reason "…". Your open
+      When a request is finished: ${tracker} close <id> --reason "…". Your open
       questions to Justin never keep it open. A change is finished when it
       exists or Justin declines it; a question when the answer is in your
       message.
@@ -1010,6 +1016,7 @@ no blocker. Optional questions are counted beside it, never part of it.
 Exit 0 printed (DISABLED too, unless --report-file was given) · 1 no session
 bead / sessions index unreadable / the report file not written · 2 --changes
 with --full, or a --message file refused.`;
+}
 
 const SHOW_V4_NARRATIVE = `
 WITH componentConfig.thread.sessionBeads ON (status report v4):
@@ -1329,7 +1336,7 @@ export const threadCommand: CommandModule = {
         'nudge',
         'Hook (PostToolUse, matcher Bash): after a `git commit` in a session with no request in progress, put ONE line into Claude’s context saying so — at most once per turn. Reads the payload on stdin. Never blocks; always exits 0. Needs componentConfig.thread.sessionBeads; componentConfig.thread.nudge (default true) silences it.',
         (yy) =>
-          yy.epilogue(NUDGE_NARRATIVE).option('explain', {
+          yy.epilogue(nudgeNarrative(helpTracker())).option('explain', {
             default: false,
             describe: 'Print the decision (speak or silent, and why) to stderr',
             type: 'boolean' as const,
@@ -1380,7 +1387,7 @@ export const threadCommand: CommandModule = {
         'File what Justin asked for as a REQUEST bead under this session’s bead, in the session’s own beads DB (or adopt an existing bead with --bead). The first request also names the session. Needs componentConfig.thread.sessionBeads. Exit 0 filed, or with --continues done or nothing to do · 1 refused or failed (with --continues, a step failed, and running it again finishes it) · 2 usage, or with --continues another session already continues that one.',
         (yy) =>
           yy
-            .epilogue(REQUEST_NARRATIVE)
+            .epilogue(requestNarrative(helpTracker()))
             .positional('title', {
               describe:
                 'The request in plain words, e.g. "fix the login bug". Several words are joined into one title.',
@@ -2698,7 +2705,7 @@ export const threadCommand: CommandModule = {
         'Before yielding on a work turn: print Part 1 of the status report (generated, ready to paste), what you still have to mark, and what the inbox will say if you stop now. "Nothing to mark." on a question-only turn. SESSION BEADS: DISABLED (exit 0) when componentConfig.thread.sessionBeads is off. --changes prints only what changed since the last report; --report-file writes the full report for Justin to a file; --message puts your reply inside the block as From Claude. Exit 0 printed · 1 no session bead, or the report file not written · 2 --changes with --full, or a message file refused.',
         (yy) =>
           yy
-            .epilogue(STATUS_NARRATIVE)
+            .epilogue(statusNarrative(helpTracker()))
             .option('changes', {
               default: false,
               describe:

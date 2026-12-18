@@ -19,6 +19,7 @@
 import type {EnvLike} from './paths';
 
 import {brUpdate, describeBrFailed, resolveRecordedBeadsDb} from '../beads/br';
+import {crossStoreGate, crossStoreWriter} from './cross-store';
 import {probeErrorMessage} from './paths';
 import {reserveQuestionNumbers} from './question-counter';
 import {
@@ -74,6 +75,12 @@ export interface AssignInput {
   reserve?: typeof reserveQuestionNumbers;
   /** br update; tests inject a failing one. */
   update?: typeof brUpdate;
+  /**
+   * home-base-5igc3.97 D10(a): the session giving the ids. A question in
+   * another repo's store gets no id from a private session (its line says
+   * why). Absent: every store is written, as before.
+   */
+  writer?: {cwd: null | string; sessionId: null | string};
 }
 
 /** assignMissingQuestionIds without its catch-all. */
@@ -99,6 +106,17 @@ function assign(input: AssignInput): AssignedIds {
     };
   }
   const update = input.update ?? brUpdate;
+  const gate =
+    input.writer == null
+      ? null
+      : crossStoreGate(
+          crossStoreWriter({
+            cwd: input.writer.cwd,
+            env: input.env,
+            sessionId: input.writer.sessionId,
+          }),
+          input.env,
+        );
   const where = new Map(
     missing.map((question) => [question.id, question.beadsDir]),
   );
@@ -120,6 +138,11 @@ function assign(input: AssignInput): AssignedIds {
         planned.id,
         `its beads DB in ${beadsDir} could not be found${db.kind === 'failed' ? `: ${db.reason}` : ''}`,
       );
+      continue;
+    }
+    const verdict = gate?.(db.db, 'its id label');
+    if (verdict?.kind === 'skipped') {
+      fail(planned.id, verdict.reason);
       continue;
     }
     const written = update({db: db.db, env: input.env}, planned.id, {

@@ -153,6 +153,13 @@ import {
 import {lookupPanes as lookupLivePanes, realPaneSources} from './pane-join';
 import {ageWords, requestStateText, tildeText} from './part-one';
 import {pinnedFirst} from './pinned-projects';
+import {
+  type HiddenPrivate,
+  hiddenPrivateLine,
+  hidePrivateInInbox,
+  readPrivateRepos,
+  sessionRepoPrivacy,
+} from './privacy';
 import {readReadMarks, UNREAD_MARKER, unreadFor} from './read-marks';
 import {
   type ChainLookup,
@@ -742,6 +749,11 @@ export interface InboxRead {
    */
   hiddenByAge: Partial<Record<SessionStatus['kind'], number>>;
   /**
+   * home-base-5igc3.97 D10(b): the sessions left out as private, or null when
+   * this read did not leave them out (`hidePrivate` off).
+   */
+  hiddenPrivate?: HiddenPrivate | null;
+  /**
    * home-base-kwand.8 (G4): `--idle-for`, what it left out and why; null or
    * absent when no idle filter was applied (filterIdleFor sets it).
    */
@@ -976,6 +988,13 @@ async function readInboxOnce(input: {
    */
   focusRoot?: FocusRoot;
   /**
+   * home-base-5igc3.97 D10(b): leave out every session in a private REPO
+   * (sessionRepoPrivacy; unknown included; a `thread private` mark alone
+   * hides nothing, 97.4 F4), before it is loaded, and count them. Only the
+   * views pass it (the inbox command, the dashboard); absent, none is.
+   */
+  hidePrivate?: boolean;
+  /**
    * home-base-kwand.2: `--before-restart`. A session that was in a tab before
    * the restart is never hidden by age.
    */
@@ -1080,6 +1099,30 @@ async function readInboxOnce(input: {
   }[] = [];
   const endLogs = timedStart(input.timings, 'message logs');
   const onlySessions = input.sessionIds ?? null;
+  // home-base-5igc3.97 D10(b): read once; each session is judged against it.
+  const hidePrivate = input.hidePrivate === true;
+  const privateRepos = hidePrivate ? readPrivateRepos(env) : null;
+  const hiddenPrivate: HiddenPrivate | null = hidePrivate
+    ? {count: 0, reasons: []}
+    : null;
+  /**
+   * True when this read leaves the session out as private, and counts it.
+   * Fails closed: privacy that cannot be told is private (D3). By the
+   * session's repo only, never its `thread private` mark (97.4 F4).
+   */
+  const leftOutAsPrivate = (
+    sessionId: string,
+    places: readonly {beadsDir?: string | null; checkoutPath?: string | null}[],
+  ): boolean => {
+    if (hiddenPrivate == null || privateRepos == null) return false;
+    const privacy = sessionRepoPrivacy(sessionId, places, env, privateRepos);
+    if (privacy.kind !== 'private') return false;
+    hiddenPrivate.count += 1;
+    if (!hiddenPrivate.reasons.includes(privacy.reason)) {
+      hiddenPrivate.reasons.push(privacy.reason);
+    }
+    return true;
+  };
   for (const indexed of index.sessions) {
     if (
       onlySessions != null &&
@@ -1087,6 +1130,7 @@ async function readInboxOnce(input: {
     ) {
       continue;
     }
+    if (leftOutAsPrivate(indexed.sessionId, indexed.sightings)) continue;
     const sighting =
       indexed.sightings.find((entry) => entry.event === 'created') ??
       indexed.sightings[0];
@@ -1498,6 +1542,16 @@ async function readInboxOnce(input: {
     });
   }
   for (const session of untracked.sessions) {
+    // 97.4 F6: a session with no session bead (found from its transcript) is
+    // left out the same way, by the directory it ran in and its repo's root.
+    if (
+      leftOutAsPrivate(session.sessionId, [
+        {checkoutPath: session.checkout},
+        {checkoutPath: session.repoRoot},
+      ])
+    ) {
+      continue;
+    }
     const verdict = untrackedVerdict(session, now);
     const card = untrackedCard(session, verdict, now, panes);
     // D-READ-STATE: an untracked session's log is read from its end only.
@@ -1654,6 +1708,7 @@ async function readInboxOnce(input: {
       })),
       focusRoot: input.focusRoot ?? resolveFocusRoot(input.cwd),
       hiddenByAge,
+      hiddenPrivate,
       indexPath: index.path,
       inputDrafts,
       missing: read.kind === 'missing',
@@ -2792,6 +2847,8 @@ export function inboxJson(
     closedInHiddenSessions: read.closedInHiddenSessions ?? null,
     corrupt: read.corrupt,
     hiddenByAge: read.hiddenByAge,
+    // home-base-5igc3.97 D10(b): null when private sessions were not left out.
+    hiddenPrivate: read.hiddenPrivate ?? null,
     // home-base-kwand.8 (G4): `--idle-for` and what it left out (active
     // sessions counted, undated ones named); null when it was not given.
     idleFor:
@@ -3018,6 +3075,9 @@ export async function runSessionInbox(
       cwd,
       days,
       env,
+      // home-base-5igc3.97 D10(b): private sessions are left out unless the
+      // user file's privateInInbox shows them.
+      hidePrivate: hidePrivateInInbox(env),
       keepBeforeRestart: options.beforeRestart === true,
       // j8q3e.7 D6: the live pane lookup, once per run (tests inject theirs).
       lookupPanes:
@@ -3030,6 +3090,10 @@ export async function runSessionInbox(
     if (result.kind === 'failed') {
       console.error(`thread inbox: ${result.reason}`);
       return 1;
+    }
+    const hidden = result.read.hiddenPrivate;
+    if (hidden != null && hidden.count > 0) {
+      console.error(hiddenPrivateLine(hidden));
     }
     const read =
       idleFor == null ? result.read : filterIdleFor(result.read, idleFor, now);

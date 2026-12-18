@@ -77,9 +77,13 @@ export interface CreatedEvidence {
 /** A bead id as br prints it (br.ts BEAD_ID_SOURCE). */
 const BEAD_ID = BEAD_ID_SOURCE;
 
-/** br's default confirmation line (the check mark is optional: `--no-color`). */
+/**
+ * br's default confirmation line (the check mark is optional: `--no-color`),
+ * `Created <id>: <title>`, and bd's, `✓ Created issue: <id> — <title>`
+ * (measured on bd 1.1.0, home-base-5igc3.97.2).
+ */
 const CREATED_LINE = new RegExp(
-  String.raw`^(?:✓ )?Created (${BEAD_ID}): `,
+  String.raw`^(?:✓ )?Created (?:issue: )?(${BEAD_ID})(?=: | — )`,
   'gm',
 );
 
@@ -89,8 +93,11 @@ const SILENT_LINE = new RegExp(String.raw`^(${BEAD_ID})$`, 'gm');
 /** `--json`: the record's `"id"` key (dependencies use `issue_id`, never `"id"`). */
 const JSON_ID = new RegExp(String.raw`"id":\s*"(${BEAD_ID})"`, 'g');
 
-/** A raw-line filter before any parse: `br create` or `br q` (F5). */
-const BR_CREATE_IN_RAW = /\bbr\s+(?:create|q)\b/;
+/**
+ * A raw-line filter before any parse: `br create` or `br q` (F5), or the same
+ * with bd (`bd create`, `bun run bd create`; home-base-5igc3.97 D9).
+ */
+const BR_CREATE_IN_RAW = /\b(?:br|bd)\s+(?:create|q)\b/;
 
 /** One `br create` or `br q` call in a command: its arguments after the verb. */
 interface CreateCall {
@@ -101,7 +108,8 @@ interface CreateCall {
 
 function brCreateCalls(command: string): CreateCall[] {
   const plain = stripQuotedText(command);
-  const pattern = /(?:^|[\s;&|(])br\s+(create|q)(?=$|[\s;&|)])/g;
+  // home-base-5igc3.97 D9: bd too; `bun run bd create` holds ` bd create`.
+  const pattern = /(?:^|[\s;&|(])(?:br|bd)\s+(create|q)(?=$|[\s;&|)])/g;
   const calls: CreateCall[] = [];
   for (const match of plain.matchAll(pattern)) {
     const rest = plain.slice((match.index ?? 0) + match[0].length);

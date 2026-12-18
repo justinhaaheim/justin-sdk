@@ -84,7 +84,8 @@ function flagValue(command: string, flag: string): null | string {
   return match?.[2] ?? null;
 }
 
-const BR = String.raw`\bbr(?:\s+--db\s+\S+)?\s+`;
+/** br, or bd (`bd …`, `bun run bd …`; home-base-5igc3.97 D9). */
+const BR = String.raw`\b(?:br|bd)(?:\s+--db\s+\S+)?\s+`;
 
 /** One Bash command as an action, or null for an ordinary call. */
 function bashAction(raw: string): null | string {

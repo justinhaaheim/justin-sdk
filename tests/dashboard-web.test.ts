@@ -14,6 +14,7 @@ import {dirname, join} from 'path';
 
 import {renderConfigSchema} from '../src/sdk-config';
 import {resolveThreadConfig} from '../src/thread/config';
+import {renderInboxHtml} from '../src/thread/dashboard-page';
 import {
   cardVersion,
   DASHBOARD_ARCHIVE_REASON,
@@ -80,6 +81,7 @@ function session(
 
 function inboxOf(sessions: DashboardSession[]): DashboardInbox {
   return {
+    hiddenPrivate: null,
     problems: [],
     readMarksFailure: null,
     sessions,
@@ -838,6 +840,45 @@ describe('dashboardInboxOf', () => {
     expect(inbox.problems.join('\n')).toContain(
       'Read / unread could not be checked',
     );
+  });
+});
+
+describe('the private sessions left out (home-base-5igc3.97.4 F7)', () => {
+  const jsonWith = (hiddenPrivate: unknown): InboxJson =>
+    ({
+      corrupt: [],
+      hiddenPrivate,
+      indexPath: '/state/sessions.jsonl',
+      inputDrafts: {failures: [], kind: 'read', unchecked: [], unshown: []},
+      panes: {ok: true, panes: []},
+      readMarks: {kind: 'read'},
+      sessions: [],
+      summary: [],
+    }) as unknown as InboxJson;
+
+  test('the payload and the page carry the one line thread inbox prints', () => {
+    const inbox = dashboardInboxOf(
+      jsonWith({
+        count: 2,
+        reasons: [
+          '/dev/life is inside /dev/life, which componentConfig.thread.privateRepos lists',
+        ],
+      }),
+    );
+    expect(inbox.hiddenPrivate).toStartWith('🔒 2 private sessions hidden (');
+    expect(inbox.hiddenPrivate).toContain('privateInInbox');
+    expect(inbox.problems).toEqual([]);
+    expect(renderInboxHtml(inbox)).toContain(
+      '<div class="hidden-private">🔒 2 private sessions hidden (',
+    );
+  });
+
+  test('no line when none were left out, or the read did not leave them out', () => {
+    for (const hidden of [null, {count: 0, reasons: []}]) {
+      const inbox = dashboardInboxOf(jsonWith(hidden));
+      expect(inbox.hiddenPrivate).toBeNull();
+      expect(renderInboxHtml(inbox)).not.toContain('hidden-private');
+    }
   });
 });
 

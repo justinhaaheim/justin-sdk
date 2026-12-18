@@ -639,7 +639,8 @@ export function runThreadCaptureHook(
     // budget is measured on that field). Reads files only and never asks br
     // for beads; in a linked worktree it may run `br --version` (~15-20 ms)
     // to tell which DB, and so which export, br uses there (session-line.ts,
-    // home-base-dj5m9.1.2).
+    // home-base-dj5m9.1.2). In a bd store it asks bd once, for at most 2.5 s,
+    // when the export is not one the SDK stamped (home-base-5igc3.97.8).
     if (decision.event === 'UserPromptSubmit' && config.sessionBeads) {
       const lineStarted = performance.now();
       contextLine = computeContextLine(decision, env, config.sessionLine);
