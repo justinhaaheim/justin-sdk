@@ -22,6 +22,10 @@
  *     refuses; a dead one is named and replaced.
  *   - THE LOCK IS RELEASED on a normal return, a thrown error, process.exit and
  *     SIGINT/SIGTERM/SIGHUP.
+ *   - NO OPEN SESSION (home-base-1r6d.33.17). Right after the lock, before
+ *     anything is emptied, a live `claude agents --json` row whose `cwd` is a
+ *     fixture `repo` refuses the run, and so does a listing that cannot be
+ *     read (scripts/e2e-justin-loop-agents.ts).
  *
  * Nothing here writes ~/.claude.json: trust is granted by Justin, by hand.
  */
@@ -41,6 +45,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 
 import {checkFolderTrust} from '../src/thread/spawn';
+import {type AgentsRead, openSessionRefusal} from './e2e-justin-loop-agents';
 
 export type Scenario = 'a' | 'b';
 
@@ -289,6 +294,12 @@ export function acquireRunLock(
 export interface FixturesOptions {
   /** Read for the trust check only: CLAUDE_CONFIG_DIR, HOME. */
   env: EnvLike;
+  /**
+   * The LIVE `claude agents --json` listing, read once before any folder is
+   * emptied (33.17). Required, so no caller can skip the check by omission;
+   * tests inject it, and nothing here runs `claude`.
+   */
+  liveAgents: () => AgentsRead;
   log?: (line: string) => void;
   pid?: number;
   /** Usually fixtureRootFor(process.env). Created when missing. */
@@ -304,8 +315,9 @@ const SIGNAL_NUMBER: Record<(typeof SIGNALS)[number], number> = {
 };
 
 /**
- * The only way the e2e reaches its fixtures: take the lock, prepare every
- * scenario's folder, check every scenario's trust, and only then call `run`
+ * The only way the e2e reaches its fixtures: take the lock, refuse if a Claude
+ * Code session is open in a fixture `repo` (33.17), prepare every scenario's
+ * folder, check every scenario's trust, and only then call `run`
  * for each scenario in turn. A refusal at any step returns before `run` is
  * ever called, so nothing is dispatched and nothing is spent.
  */
@@ -336,6 +348,28 @@ export async function withFixtures<T>(
   process.on('exit', onExit);
   for (const signal of SIGNALS) process.on(signal, onSignal);
   try {
+    // 33.17: a Claude Code session open in a fixture `repo` (the trust step's,
+    // left open) would have its folder emptied under it. Checked before the
+    // emptying, so a refusal leaves every folder as it was.
+    const open = openSessionRefusal(
+      options.liveAgents(),
+      options.scenarios.map((scenario) => ({
+        repos: [
+          ...new Set([
+            join(root, scenario, 'repo'),
+            join(options.root, scenario, 'repo'),
+          ]),
+        ],
+        scenario,
+      })),
+    );
+    if (open != null) {
+      return {
+        message: `Nothing was run, nothing was emptied and nothing was spent.\n\n${open}`,
+        ok: false,
+      };
+    }
+
     const prepared: [Scenario, ScenarioDirs][] = [];
     for (const scenario of options.scenarios) {
       const result = prepareScenarioDir(root, scenario);

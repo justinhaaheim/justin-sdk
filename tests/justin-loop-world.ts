@@ -20,12 +20,15 @@ import {
   handoffJson,
 } from '../src/justin-loop/handoff';
 import {
+  type AgentLookup,
   type AgentRow,
   type BootContext,
   DEFAULT_OPTIONS,
   type JustinLoopOptions,
   type LedgerRow,
   type LedgerSessionIdRead,
+  lookupAgent,
+  parseAgentListing,
   runJustinLoop,
   type RunnerDeps,
   runSession,
@@ -33,6 +36,45 @@ import {
   type UsageRead,
 } from '../src/justin-loop/runner';
 import {type SessionActivity} from '../src/justin-loop/transcript-activity';
+
+/**
+ * `n` id-less rows of the given `kind`, shaped like the ones Claude Code lists
+ * for Justin's open interactive sessions (home-base-1r6d.33.16: keys cwd, kind,
+ * name, pid, sessionId, startedAt, status, and NO `id`). `kind: null` leaves
+ * the key out altogether.
+ */
+export function idlessRows(
+  n: number,
+  kind: string | null = 'interactive',
+): Record<string, unknown>[] {
+  return Array.from({length: n}, (_, i) => ({
+    cwd: `/Users/someone/Dev/project-${i}`,
+    ...(kind == null ? {} : {kind}),
+    name: `interactive ${i}`,
+    pid: 50_000 + i,
+    sessionId: `0000${i}-34c4-435b-b21f-4289486061a0`,
+    startedAt: 1_765_000_000_000 + i,
+    status: 'idle',
+  }));
+}
+
+/**
+ * What `findAgent(id)` answers when `claude agents --json` prints the watched
+ * session's row (as the `kind: 'background'` row a `--bg` session is), when it
+ * is present, followed by `extra` raw rows — classified by the RUNNER'S OWN
+ * parser (home-base-1r6d.33.16), never by a count the fake works out itself.
+ */
+export function lookupThroughParser(
+  id: string,
+  row: AgentRow | null,
+  extra: Record<string, unknown>[],
+): AgentLookup {
+  const raw = [
+    ...(row == null ? [] : [{...row, kind: 'background'}]),
+    ...extra,
+  ];
+  return lookupAgent(parseAgentListing(raw), id);
+}
 
 /**
  * A ledger reader that must never be called (33.12).
@@ -215,6 +257,14 @@ export async function runLoop(spec: {
   brCloseFails?: boolean;
   /** Make `br create` fail, so the failure bead cannot be filed. */
   brCreateFails?: boolean;
+  /**
+   * Raw rows `claude agents --json` prints on a given global poll BESIDES the
+   * watched session's own row (home-base-1r6d.33.16), with or without an `id`
+   * and with any `kind`. When set, every listing goes through the runner's
+   * parser (`lookupThroughParser`) and `malformedAt` is not used: setting both
+   * throws, so a test never reads a count it did not mean to.
+   */
+  extraRowsAt?: (poll: number) => Record<string, unknown>[];
   /**
    * Make every HEAD read fail, so `progressed` is null — NOT false
    * (home-base-a1go). The normal world hands back a different sha per dispatch,
@@ -428,22 +478,30 @@ export async function runLoop(spec: {
           reason: 'claude agents --json exited 1',
         });
       }
+      if (spec.extraRowsAt != null && spec.malformedAt != null) {
+        throw new Error('set extraRowsAt or malformedAt, not both');
+      }
+      const extra = spec.extraRowsAt?.(polls);
       const malformed = spec.malformedAt?.(polls) ?? 0;
+      // Every answer goes through here, so with `extraRowsAt` set the runner's
+      // own parser classifies the whole listing (33.16).
+      const answer = (seenRow: AgentRow | null): Promise<AgentLookup> =>
+        Promise.resolve(
+          extra == null
+            ? {malformed, ok: true, row: seenRow, skippedInteractive: 0}
+            : lookupThroughParser(id, seenRow, extra),
+        );
       const row = rows.get(id);
-      if (row == null) return Promise.resolve({malformed, ok: true, row: null});
+      if (row == null) return answer(null);
       const script = scriptOf.get(id) ?? {};
       const seen = (pollsFor.get(id) ?? 0) + 1;
       pollsFor.set(id, seen);
       // A session that "works for N polls" flips to done afterwards, so a
       // timeout test can hold it working forever with a large N.
       if (script.worksForPolls != null && seen > script.worksForPolls) {
-        return Promise.resolve({
-          malformed,
-          ok: true,
-          row: {...row, state: 'done'},
-        });
+        return answer({...row, state: 'done'});
       }
-      return Promise.resolve({malformed, ok: true, row});
+      return answer(row);
     },
     gitHead: () =>
       Promise.resolve(
@@ -650,7 +708,7 @@ export async function simulateSession(spec: {
       return Promise.resolve(
         row === 'unreadable'
           ? {ok: false, reason: 'claude agents --json exited 1'}
-          : {malformed: 0, ok: true, row},
+          : {malformed: 0, ok: true, row, skippedInteractive: 0},
       );
     },
     gitHead: () => Promise.resolve({ok: true, sha: 'abc123'}),

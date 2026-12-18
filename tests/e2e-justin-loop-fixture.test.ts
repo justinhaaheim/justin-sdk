@@ -26,6 +26,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 import {
+  type AgentRowLite,
+  type AgentsRead,
+} from '../scripts/e2e-justin-loop-agents';
+import {
   acquireRunLock,
   FIXTURE_MARKER,
   fixtureRootFor,
@@ -82,6 +86,11 @@ afterEach(() => {
 
 function env(): Record<string, string> {
   return {CLAUDE_CONFIG_DIR: configDir, HOME: configDir};
+}
+
+/** A live `claude agents` listing with no session in it (33.17). */
+function noSessions(): AgentsRead {
+  return {ok: true, rows: []};
 }
 
 /** Write the fake .claude.json, trusting exactly `trusted`. */
@@ -253,7 +262,7 @@ describe('withFixtures: trust is checked before anything is dispatched (D3)', ()
     const dispatched: string[] = [];
 
     const outcome = await withFixtures(
-      {env: env(), log, root, scenarios: ['a', 'b']},
+      {env: env(), liveAgents: noSessions, log, root, scenarios: ['a', 'b']},
       (scenario) => {
         dispatched.push(scenario);
         return Promise.resolve();
@@ -277,7 +286,7 @@ describe('withFixtures: trust is checked before anything is dispatched (D3)', ()
     const dispatched: string[] = [];
 
     const outcome = await withFixtures(
-      {env: env(), log, root, scenarios: ['a']},
+      {env: env(), liveAgents: noSessions, log, root, scenarios: ['a']},
       (scenario) => {
         dispatched.push(scenario);
         return Promise.resolve();
@@ -299,7 +308,7 @@ describe('withFixtures: trust is checked before anything is dispatched (D3)', ()
     const seen: string[] = [];
 
     const outcome = await withFixtures(
-      {env: env(), log, root, scenarios: ['a', 'b']},
+      {env: env(), liveAgents: noSessions, log, root, scenarios: ['a', 'b']},
       (scenario, dirs) => {
         seen.push(`${scenario} ${dirs.repo} ${readdirSync(dirs.repo).length}`);
         expect(existsSync(join(root, LOCK_FILE))).toBe(true);
@@ -313,6 +322,115 @@ describe('withFixtures: trust is checked before anything is dispatched (D3)', ()
       `b ${join(root, 'b', 'repo')} 0`,
     ]);
     expect(existsSync(join(root, LOCK_FILE))).toBe(false);
+  });
+});
+
+describe('withFixtures: no Claude Code session may be open in a fixture folder (33.17)', () => {
+  /** A live `claude agents` row: Justin's interactive session by default. */
+  function row(over: Partial<AgentRowLite>): AgentRowLite {
+    return {
+      cwd: null,
+      id: null,
+      kind: 'interactive',
+      name: '',
+      pid: 4321,
+      ...over,
+    };
+  }
+
+  async function runWith(
+    liveAgents: () => AgentsRead,
+  ): Promise<{dispatched: string[]; message: string | null; ok: boolean}> {
+    writeClaudeJson([join(root, 'a', 'repo'), join(root, 'b', 'repo')]);
+    const dispatched: string[] = [];
+    const outcome = await withFixtures(
+      {env: env(), liveAgents, log, root, scenarios: ['a', 'b']},
+      (scenario) => {
+        dispatched.push(scenario);
+        return Promise.resolve();
+      },
+    );
+    return {
+      dispatched,
+      message: outcome.ok ? null : outcome.message,
+      ok: outcome.ok,
+    };
+  }
+
+  test('an interactive session open in a fixture repo refuses before anything is emptied, and never calls run', async () => {
+    const dir = markedScenario('a');
+    writeFileSync(join(dir, 'repo', 'old-run.txt'), 'x');
+
+    const r = await runWith(() => ({
+      ok: true,
+      rows: [row({cwd: join(root, 'a', 'repo')})],
+    }));
+
+    expect(r.ok).toBe(false);
+    expect(r.dispatched).toEqual([]);
+    expect(r.message).toContain('nothing was emptied');
+    expect(r.message).toContain(
+      `scenario A: a Claude Code session is open in ${join(root, 'a', 'repo')}`,
+    );
+    expect(r.message).toContain('interactive, no id, pid 4321');
+    expect(r.message).toContain('Close that session first');
+    expect(r.message).not.toContain('scenario B');
+    // Refused before the emptying: last run's file is still there, and the
+    // second scenario's folder was never created.
+    expect(tree(dir)).toEqual([FIXTURE_MARKER, 'repo', 'repo/old-run.txt']);
+    expect(existsSync(join(root, 'b'))).toBe(false);
+    expect(existsSync(join(root, LOCK_FILE))).toBe(false);
+  });
+
+  test('a session in a folder inside a fixture repo refuses too, of any kind', async () => {
+    const r = await runWith(() => ({
+      ok: true,
+      rows: [
+        row({
+          cwd: join(root, 'b', 'repo', '.beads'),
+          id: 'abc12345',
+          kind: 'background',
+        }),
+      ],
+    }));
+
+    expect(r.ok).toBe(false);
+    expect(r.dispatched).toEqual([]);
+    expect(r.message).toContain('scenario B');
+    expect(r.message).toContain('background, id abc12345');
+  });
+
+  test('sessions in unrelated folders do not refuse, and the run goes ahead', async () => {
+    const r = await runWith(() => ({
+      ok: true,
+      rows: [
+        row({cwd: join(base, 'elsewhere')}),
+        // A near miss of the path, which a prefix match without the slash
+        // would wrongly catch.
+        row({cwd: join(root, 'a', 'repo-other')}),
+        row({cwd: null}),
+      ],
+    }));
+
+    expect(r.message).toBeNull();
+    expect(r.ok).toBe(true);
+    expect(r.dispatched).toEqual(['a', 'b']);
+  });
+
+  test('a listing that cannot be read refuses, naming why, and never calls run', async () => {
+    const dir = markedScenario('a');
+    writeFileSync(join(dir, 'repo', 'old-run.txt'), 'x');
+
+    const r = await runWith(() => ({
+      ok: false,
+      reason: 'claude agents --json exited 1',
+    }));
+
+    expect(r.ok).toBe(false);
+    expect(r.dispatched).toEqual([]);
+    expect(r.message).toContain('could not check');
+    expect(r.message).toContain('claude agents --json exited 1');
+    expect(tree(dir)).toEqual([FIXTURE_MARKER, 'repo', 'repo/old-run.txt']);
   });
 });
 
@@ -337,7 +455,7 @@ describe('the one-run lock (D4)', () => {
     let called = false;
 
     const outcome = await withFixtures(
-      {env: env(), log, root, scenarios: ['a', 'b']},
+      {env: env(), liveAgents: noSessions, log, root, scenarios: ['a', 'b']},
       () => {
         called = true;
         return Promise.resolve();
@@ -357,7 +475,14 @@ describe('the one-run lock (D4)', () => {
     let held = '';
 
     const outcome = await withFixtures(
-      {env: env(), log, pid: 4242, root, scenarios: ['a']},
+      {
+        env: env(),
+        liveAgents: noSessions,
+        log,
+        pid: 4242,
+        root,
+        scenarios: ['a'],
+      },
       () => {
         held = readFileSync(join(root, LOCK_FILE), 'utf8');
         return Promise.resolve();
@@ -384,8 +509,9 @@ describe('the one-run lock (D4)', () => {
 
     let thrown: unknown = null;
     try {
-      await withFixtures({env: env(), log, root, scenarios: ['a']}, () =>
-        Promise.reject(new Error('boom')),
+      await withFixtures(
+        {env: env(), liveAgents: noSessions, log, root, scenarios: ['a']},
+        () => Promise.reject(new Error('boom')),
       );
     } catch (error) {
       thrown = error;
@@ -403,7 +529,7 @@ describe('the one-run lock (D4)', () => {
       `import {withFixtures} from ${JSON.stringify(MODULE)};
 const [root, configDir, mode] = process.argv.slice(2);
 await withFixtures(
-  {env: {CLAUDE_CONFIG_DIR: configDir, HOME: configDir}, log: () => {}, root, scenarios: ['a']},
+  {env: {CLAUDE_CONFIG_DIR: configDir, HOME: configDir}, liveAgents: () => ({ok: true, rows: []}), log: () => {}, root, scenarios: ['a']},
   async () => {
     process.stdout.write('ready\\n');
     if (mode === 'exit') process.exit(7);

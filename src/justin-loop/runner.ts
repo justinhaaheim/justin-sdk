@@ -685,23 +685,50 @@ export function parseBackgroundedId(stdout: string): string | null {
 export type AgentListing =
   | {
       /**
-       * Rows `claude agents --json` returned that carried no usable `id`
-       * (home-base-685h F7). They are SKIPPED, not repaired: the old code
-       * mapped them to `id: ''`, a rule-7 sentinel that is also a legal string,
-       * so a malformed row entered the runner looking like a session whose id
-       * happened to be empty. Counted rather than dropped silently, because
-       * "there are no sessions" and "there are three rows I could not read" are
-       * different facts and only one of them is reassuring.
+       * Rows `claude agents --json` returned that carried no usable `id` and
+       * are NOT provably interactive (home-base-685h F7, home-base-1r6d.33.16):
+       * their `kind` is `background`, absent, or a value this file does not
+       * know. They are SKIPPED, not repaired: the old code mapped them to
+       * `id: ''`, a rule-7 sentinel that is also a legal string, so a malformed
+       * row entered the runner looking like a session whose id happened to be
+       * empty. Counted rather than dropped silently, because "there are no
+       * sessions" and "there are three rows I could not read" are different
+       * facts and only one of them is reassuring. Any of them could be the
+       * session being watched, so a non-zero count blocks absence (33.13).
        */
       malformed: number;
       ok: true;
       rows: AgentRow[];
+      /**
+       * Rows with no usable `id` whose `kind` is exactly `interactive`
+       * (home-base-1r6d.33.16): Justin's open interactive Claude Code sessions.
+       * The runner only ever watches a `--bg` session, whose row is
+       * `kind: 'background'`, so none of these can be it and they never block
+       * absence. A DIFFERENT fact from `malformed` (critical rule 7), kept in
+       * its own count so a provably irrelevant row is never mistaken for a row
+       * of unknown provenance, nor the other way round. Measured 2026-12-08 on
+       * Claude Code 2.1.337, unsandboxed: 86 of 108 rows, every one of them
+       * id-less; the sandbox hides them entirely.
+       */
+      skippedInteractive: number;
     }
   | {ok: false; reason: string};
 
 export type AgentLookup =
-  | {malformed: number; ok: true; row: AgentRow | null}
+  | {
+      malformed: number;
+      ok: true;
+      row: AgentRow | null;
+      skippedInteractive: number;
+    }
   | {ok: false; reason: string};
+
+/**
+ * The one `kind` that proves a `claude agents` row is not a `--bg` session
+ * (home-base-1r6d.33.16). Matched exactly: any other value, or none, is a row
+ * of unknown provenance and stays `malformed`.
+ */
+export const INTERACTIVE_KIND = 'interactive';
 
 // ---------------------------------------------------------------------------
 // Every child call the runner makes, and its bound (home-base-a1go)
@@ -750,49 +777,102 @@ export async function listAgents(
   if (outcome.stdout.trim() === '') {
     return {ok: false, reason: 'claude agents --json produced no output'};
   }
+  let parsed: unknown;
   try {
-    const rows = JSON.parse(outcome.stdout) as Record<string, unknown>[];
-    if (!Array.isArray(rows)) {
-      return {
-        ok: false,
-        reason: 'claude agents --json did not return an array',
-      };
-    }
-    // F7: a row with no string `id` is SKIPPED and COUNTED, never coerced to
-    // `''`. The id is the only handle the runner has on a session — it is what
-    // `claude stop` takes and what absence is proven against — so a row without
-    // one is not a session we can reason about, and `''` made it look like one.
-    const usable = rows.filter(
-      (r) => typeof r.id === 'string' && r.id.trim() !== '',
-    );
-    const malformed = rows.length - usable.length;
-    if (rows.length > 0 && usable.length === 0) {
-      // EVERY row unreadable is not an empty listing (critical rule 6/7). An
-      // empty listing licenses a spawn; this must not.
-      return {
-        ok: false,
-        reason: `claude agents --json returned ${rows.length} row${rows.length === 1 ? '' : 's'} and NONE carried a string id — the output shape changed; this is not an empty listing`,
-      };
-    }
-    return {
-      malformed,
-      ok: true,
-      rows: usable.map((r) => ({
-        id: String(r.id),
-        name: String(r.name ?? ''),
-        pid: typeof r.pid === 'number' ? r.pid : null,
-        sessionId: typeof r.sessionId === 'string' ? r.sessionId : null,
-        state: typeof r.state === 'string' ? r.state : null,
-        status: typeof r.status === 'string' ? r.status : null,
-        waitingFor: typeof r.waitingFor === 'string' ? r.waitingFor : null,
-      })),
-    };
+    parsed = JSON.parse(outcome.stdout);
   } catch (err) {
     return {
       ok: false,
       reason: `claude agents --json was unparseable: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  return parseAgentListing(parsed);
+}
+
+/**
+ * Turn the parsed JSON of `claude agents --json` into an `AgentListing`.
+ *
+ * Split out of `listAgents` (home-base-1r6d.33.16) so the test fakes classify
+ * the rows they inject through THIS code rather than a copy of it: a fake that
+ * counted rows itself would assert the branch structure against its own logic,
+ * which is no evidence about the runner.
+ */
+export function parseAgentListing(parsed: unknown): AgentListing {
+  if (!Array.isArray(parsed)) {
+    return {
+      ok: false,
+      reason: 'claude agents --json did not return an array',
+    };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (const r of parsed as unknown[]) {
+    if (typeof r !== 'object' || r == null || Array.isArray(r)) {
+      // Not a row at all. Before 33.16 this threw inside `listAgents`' try and
+      // came back as "unparseable"; the verdict is the same failure, with a
+      // reason that says what was wrong.
+      return {
+        ok: false,
+        reason: `claude agents --json returned an element that is not an object (${r === null ? 'null' : typeof r}) — the output shape changed`,
+      };
+    }
+    rows.push(r as Record<string, unknown>);
+  }
+  // F7: a row with no string `id` is SKIPPED, never coerced to `''`. The id is
+  // the only handle the runner has on a session — it is what `claude stop`
+  // takes and what absence is proven against — so a row without one is not a
+  // session we can reason about, and `''` made it look like one.
+  const hasId = (r: Record<string, unknown>): boolean =>
+    typeof r.id === 'string' && r.id.trim() !== '';
+  const usable = rows.filter(hasId);
+  // 33.16: an id-less row whose `kind` is exactly `interactive` is one of
+  // Justin's open interactive sessions, so it cannot be the `--bg` session
+  // being watched. It is COUNTED apart and never blocks absence. Every other
+  // id-less row — `background`, no `kind`, a `kind` we do not know — is
+  // `malformed` exactly as before 33.16: it could be the predecessor.
+  const skippedInteractive = rows.filter(
+    (r) => !hasId(r) && r.kind === INTERACTIVE_KIND,
+  ).length;
+  const malformed = rows.length - usable.length - skippedInteractive;
+  if (malformed > 0 && usable.length === 0) {
+    // EVERY non-interactive row unreadable is not an empty listing (critical
+    // rule 6/7): it is what a changed output shape looks like. An empty listing
+    // licenses a spawn; this must not. A listing made ONLY of skipped
+    // interactive rows is not this case: it is "no background sessions",
+    // which is what Justin's machine reads whenever no `--bg` session runs.
+    const besides =
+      skippedInteractive === 0
+        ? ''
+        : ` besides ${skippedInteractive} skipped interactive row${skippedInteractive === 1 ? '' : 's'}`;
+    return {
+      ok: false,
+      reason: `claude agents --json returned ${malformed} row${malformed === 1 ? '' : 's'}${besides} and NONE carried a string id — the output shape changed; this is not an empty listing`,
+    };
+  }
+  return {
+    malformed,
+    ok: true,
+    rows: usable.map((r) => ({
+      id: String(r.id),
+      name: String(r.name ?? ''),
+      pid: typeof r.pid === 'number' ? r.pid : null,
+      sessionId: typeof r.sessionId === 'string' ? r.sessionId : null,
+      state: typeof r.state === 'string' ? r.state : null,
+      status: typeof r.status === 'string' ? r.status : null,
+      waitingFor: typeof r.waitingFor === 'string' ? r.waitingFor : null,
+    })),
+    skippedInteractive,
+  };
+}
+
+/** One id's row in a listing, carrying the listing's skip counts with it. */
+export function lookupAgent(listing: AgentListing, id: string): AgentLookup {
+  if (!listing.ok) return {ok: false, reason: listing.reason};
+  return {
+    malformed: listing.malformed,
+    ok: true,
+    row: listing.rows.find((r) => r.id === id) ?? null,
+    skippedInteractive: listing.skippedInteractive,
+  };
 }
 
 export async function findAgent(
@@ -800,13 +880,7 @@ export async function findAgent(
   id: string,
   timeoutMs: number = AGENTS_TIMEOUT_MS,
 ): Promise<AgentLookup> {
-  const listing = await listAgents(cwd, timeoutMs);
-  if (!listing.ok) return {ok: false, reason: listing.reason};
-  return {
-    malformed: listing.malformed,
-    ok: true,
-    row: listing.rows.find((r) => r.id === id) ?? null,
-  };
+  return lookupAgent(await listAgents(cwd, timeoutMs), id);
 }
 
 /**
@@ -925,11 +999,19 @@ export interface StopDeps {
  * file exists to protect, so a listing with `malformed > 0` is treated exactly
  * as an UNREADABLE one: unknown, never absence.
  *
- * NOT a hypothetical fix for a measured failure: `claude agents --json` has never
- * been observed to emit a row without an id (2.1.263, 2.1.269, 2.1.278), and the
- * ALL-malformed case is already `ok: false`. This is the MIXED case, and the cost
- * of the guard is that a permanently-malformed listing can never verify a stop —
- * which stops the run and says why, the cautious direction.
+ * The ALL-malformed case is already `ok: false`; this is the MIXED case, and the
+ * cost of the guard is that a permanently-malformed listing can never verify a
+ * stop — which stops the run and says why, the cautious direction.
+ *
+ * WHAT COUNTS (home-base-1r6d.33.16). From Claude Code 2.1.283 on, the listing
+ * carries Justin's open INTERACTIVE sessions as rows with no `id` (measured: 43,
+ * 64 and 86 of them on three nights). Counted as malformed, they made this guard
+ * refuse every stop on his machine, so every justin-loop run refused to spawn
+ * session 2. `listAgents` now counts an id-less row whose `kind` is exactly
+ * `interactive` as `skippedInteractive`, which never reaches here: the watched
+ * session is a `--bg` row, so an interactive row cannot be it. An id-less row of
+ * kind `background`, with no kind, or of a kind we do not know is still
+ * `malformed` and still blocks.
  */
 export function malformedBlocksAbsence(
   id: string,
@@ -2831,6 +2913,8 @@ async function watchSession(
   let lastUnreadable: string | null = null;
   /** Malformed rows in the last listing we READ (F7). 0 until one is read. */
   let lastMalformed = 0;
+  /** Id-less interactive rows in the last listing we READ (33.16). */
+  let lastSkippedInteractive = 0;
 
   /**
    * When this session's own handoff bead was FIRST seen, and which bead it was
@@ -2856,6 +2940,7 @@ async function watchSession(
       everRead = true;
       lastSeen = look.row;
       lastMalformed = look.malformed;
+      lastSkippedInteractive = look.skippedInteractive;
       // Captured the instant it is readable, not further down: the handoff-settle
       // tick below can return from ABOVE the old capture point, and a demand with
       // no full session id cannot be delivered at all (D10).
@@ -2961,6 +3046,7 @@ async function watchSession(
           malformed: lastMalformed,
           polls,
           settle,
+          skippedInteractive: lastSkippedInteractive,
           transcript:
             activity == null
               ? null
@@ -3175,6 +3261,13 @@ function livenessLine(state: {
    */
   settle: string | null;
   /**
+   * Id-less interactive rows the LAST successful listing skipped (33.16).
+   * Printed only when non-zero, and apart from `malformed`: these rows never
+   * block absence, and the line says which kind they were so a skip is never
+   * silent and never reads as a malformed row.
+   */
+  skippedInteractive: number;
+  /**
    * What the transcript said on this tick, when the listing was unreadable
    * past the limit and the probe was asked (home-base-ttjq8, D6). null on
    * every other tick, so a readable tick's line is byte-for-byte unchanged.
@@ -3197,9 +3290,13 @@ function livenessLine(state: {
     state.malformed === 0
       ? ''
       : ` · ${state.malformed} malformed row${state.malformed === 1 ? '' : 's'}`;
+  const skipped =
+    state.skippedInteractive === 0
+      ? ''
+      : ` · ${state.skippedInteractive} interactive row${state.skippedInteractive === 1 ? '' : 's'} skipped`;
   const settle = state.settle == null ? '' : ` · ${state.settle}`;
   const transcript = state.transcript == null ? '' : ` · ${state.transcript}`;
-  return `   ${DIM}watching ${minutes}m · ${state.polls} polls · ${what} · ${agents}${malformed}${settle}${transcript}${RESET}\n`;
+  return `   ${DIM}watching ${minutes}m · ${state.polls} polls · ${what} · ${agents}${malformed}${skipped}${settle}${transcript}${RESET}\n`;
 }
 
 // ---------------------------------------------------------------------------

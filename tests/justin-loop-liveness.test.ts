@@ -49,7 +49,9 @@ import {
 } from '../src/justin-loop/runner';
 import {
   beadFrom,
+  idlessRows,
   ledgerReaderNeverCalled,
+  lookupThroughParser,
   runLoop,
   transcriptProbeUnavailable,
 } from './justin-loop-world';
@@ -96,12 +98,20 @@ interface Watched {
 async function watch(spec: {
   /** The transcript probe (home-base-ttjq8). Default: unavailable. */
   activity?: RunnerDeps['sessionActivity'];
+  /**
+   * Raw rows the listing at poll N prints besides the watched row (33.16),
+   * classified by the runner's own parser. Not with `malformedAt`.
+   */
+  extraRowsAt?: (poll: number) => Record<string, unknown>[];
   /** Rows the listing at poll N could not read (F7). Default 0. */
   malformedAt?: (poll: number) => number;
   maxPolls?: number;
   pollSec: number;
   rowAt: (poll: number) => AgentRow | null | 'unreadable';
 }): Promise<Watched> {
+  if (spec.extraRowsAt != null && spec.malformedAt != null) {
+    throw new Error('set extraRowsAt or malformedAt, not both');
+  }
   const sb = createSandbox();
   sandboxes.push(sb);
 
@@ -124,16 +134,28 @@ async function watch(spec: {
     br: () => ({ok: true, reason: null, stderr: null, stdout: '{"issues":[]}'}),
     dispatch: () =>
       Promise.resolve('backgrounded · sim-1 · 2026-09-08 04:30 the-arc-1\n'),
-    findAgent: () => {
+    findAgent: (_cwd, id) => {
       polls++;
       if (polls > maxPolls) {
         throw new Error(`watchSession did not terminate within ${maxPolls}`);
       }
       const row = spec.rowAt(polls);
+      if (row === 'unreadable') {
+        return Promise.resolve({
+          ok: false,
+          reason: 'claude agents --json exited 1',
+        });
+      }
+      const extra = spec.extraRowsAt?.(polls);
       return Promise.resolve(
-        row === 'unreadable'
-          ? {ok: false, reason: 'claude agents --json exited 1'}
-          : {malformed: spec.malformedAt?.(polls) ?? 0, ok: true, row},
+        extra == null
+          ? {
+              malformed: spec.malformedAt?.(polls) ?? 0,
+              ok: true,
+              row,
+              skippedInteractive: 0,
+            }
+          : lookupThroughParser(id, row, extra),
       );
     },
     gitHead: () => Promise.resolve({ok: true, sha: 'abc123'}),
@@ -227,8 +249,9 @@ describe('liveness: a quiet session never looks like a wedged runner', () => {
       rowAt: (poll) => (poll <= 3 ? WORKING : DONE),
     });
     expect(w.stdout).not.toContain('malformed');
+    expect(w.stdout).not.toContain('skipped');
     expect(w.stdout).toContain(
-      'watching 1m · 3 polls · working/idle · agents ok',
+      'watching 1m · 3 polls · working/idle · agents ok\u001b[0m\n',
     );
   });
 
@@ -240,6 +263,44 @@ describe('liveness: a quiet session never looks like a wedged runner', () => {
     });
     expect(w.stdout).toContain('· 1 malformed row');
     expect(w.stdout).not.toContain('malformed rows');
+  });
+
+  test('id-less interactive rows are reported as SKIPPED, by kind, never as malformed (33.16)', async () => {
+    // AC4 of home-base-1r6d.33.16: the rows no longer block anything, but the
+    // line still says how many were skipped and what kind they were, so a
+    // skip is never silent.
+    const w = await watch({
+      extraRowsAt: () => idlessRows(86),
+      pollSec: 20,
+      rowAt: (poll) => (poll <= 3 ? WORKING : DONE),
+    });
+    expect(w.stdout).toContain(
+      'watching 1m · 3 polls · working/idle · agents ok · 86 interactive rows skipped',
+    );
+    expect(w.stdout).not.toContain('malformed');
+  });
+
+  test('one skipped interactive row is singular (33.16)', async () => {
+    const w = await watch({
+      extraRowsAt: () => idlessRows(1),
+      pollSec: 20,
+      rowAt: (poll) => (poll <= 3 ? WORKING : DONE),
+    });
+    expect(w.stdout).toContain('· 1 interactive row skipped');
+    expect(w.stdout).not.toContain('interactive rows');
+  });
+
+  test('blocking and skipped rows are counted apart on one line (33.16)', async () => {
+    // Two facts, two counts (critical rule 7): the background rows with no id
+    // could be the watched session, the interactive ones could not.
+    const w = await watch({
+      extraRowsAt: () => [...idlessRows(86), ...idlessRows(2, 'background')],
+      pollSec: 20,
+      rowAt: (poll) => (poll <= 3 ? WORKING : DONE),
+    });
+    expect(w.stdout).toContain(
+      'agents ok · 2 malformed rows · 86 interactive rows skipped',
+    );
   });
 
   test('an unreadable listing is reported as unreadable, with its streak and reason', async () => {
@@ -359,7 +420,12 @@ describe('the stop ladder narrates itself as it climbs', () => {
 
     const deps: StopDeps = {
       findAgent: () =>
-        Promise.resolve({malformed: 0, ok: true, row: stopped ? null : live}),
+        Promise.resolve({
+          malformed: 0,
+          ok: true,
+          row: stopped ? null : live,
+          skippedInteractive: 0,
+        }),
       signalPid: () => true,
       sleep: () => {
         duringSleep.push(out);
@@ -391,7 +457,13 @@ describe('the stop ladder narrates itself as it climbs', () => {
     // this note was printed by the caller's loop, which is now gone.
     let out = '';
     const deps: StopDeps = {
-      findAgent: () => Promise.resolve({malformed: 0, ok: true, row: null}),
+      findAgent: () =>
+        Promise.resolve({
+          malformed: 0,
+          ok: true,
+          row: null,
+          skippedInteractive: 0,
+        }),
       signalPid: () => true,
       sleep: () => Promise.resolve(),
       stopSession: () => Promise.resolve({detail: 'unreachable', ok: true}),

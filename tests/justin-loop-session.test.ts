@@ -59,8 +59,10 @@ import {
   at,
   beadFrom,
   type BeadSpec,
+  idlessRows,
   ledgerReaderNeverCalled,
   listJson,
+  lookupThroughParser,
   type LoopResult,
   promptOf,
   resumes,
@@ -463,6 +465,12 @@ describe('AC2: stopAndVerify (D6)', () => {
 
   async function runStop(spec: {
     /**
+     * Raw rows `claude agents --json` prints on each poll BESIDES sess-1's own
+     * row (home-base-1r6d.33.16). When set, the listing is classified by the
+     * runner's own parser, and `malformedAt` must not be set as well.
+     */
+    extraRowsAt?: (poll: number) => Record<string, unknown>[];
+    /**
      * Rows the listing SKIPPED on each poll (F7, 33.13). A readable listing
      * that threw rows away is not a full reading of `claude agents`, and one of
      * the rows it threw away could be the session being watched.
@@ -476,17 +484,32 @@ describe('AC2: stopAndVerify (D6)', () => {
      */
     rowAt: (poll: number) => AgentRow | null | 'unreadable';
   }): Promise<StopWorld> {
+    if (spec.extraRowsAt != null && spec.malformedAt != null) {
+      throw new Error('set extraRowsAt or malformedAt, not both');
+    }
     let polls = 0;
     let stops = 0;
     const signals: string[] = [];
     const deps: StopDeps = {
-      findAgent: () => {
+      findAgent: (_cwd, id) => {
         const poll = polls++;
         const row = spec.rowAt(poll);
+        if (row === 'unreadable') {
+          return Promise.resolve({
+            ok: false,
+            reason: 'claude agents --json exited 1',
+          });
+        }
+        const extra = spec.extraRowsAt?.(poll);
         return Promise.resolve(
-          row === 'unreadable'
-            ? {ok: false, reason: 'claude agents --json exited 1'}
-            : {malformed: spec.malformedAt?.(poll) ?? 0, ok: true, row},
+          extra == null
+            ? {
+                malformed: spec.malformedAt?.(poll) ?? 0,
+                ok: true,
+                row,
+                skippedInteractive: 0,
+              }
+            : lookupThroughParser(id, row, extra),
         );
       },
       signalPid: (_pid, sig) => {
@@ -755,6 +778,112 @@ describe('AC2: stopAndVerify (D6)', () => {
       expect(w.report.notes.join('\n')).toContain('STILL PRESENT');
     });
   });
+
+  /**
+   * 33.16 — an id-less row of kind `interactive` is one of Justin's open
+   * interactive sessions, so it cannot be the `--bg` session being stopped.
+   *
+   * From Claude Code 2.1.283 on, every listing on his machine carries 43 to 86
+   * such rows. Counted as malformed, they made the 33.13 guard refuse every
+   * stop, so every justin-loop run refused to spawn session 2. Every listing
+   * here goes through the runner's own parser (`lookupThroughParser`), so these
+   * tests fail when the parser counts them as malformed again.
+   */
+  describe('id-less INTERACTIVE rows never block absence (33.16)', () => {
+    /** Other `--bg` sessions, with ids: the measured night had 22. */
+    const otherBackground = Array.from({length: 22}, (_, i) => ({
+      id: `other-${i}`,
+      kind: 'background',
+      name: `someone else's background session ${i}`,
+      sessionId: `other-${i}-full-uuid`,
+      state: 'working',
+    }));
+
+    test('AC1: absent among 86 interactive rows is `already-gone`', async () => {
+      // The listing on Justin's Mac whenever no `--bg` session runs: only
+      // interactive rows. That is an empty background listing, not a refusal.
+      const w = await runStop({
+        extraRowsAt: () => idlessRows(86),
+        rowAt: () => null,
+      });
+      expect(w.report.outcome).toBe('already-gone');
+      expect(w.stops).toBe(0);
+      expect(w.report.notes.join('\n')).not.toContain('could BE sess-1');
+    });
+
+    test('AC1: stopped, then absent among interactive rows, is `stopped`', async () => {
+      // The measured shape of the failing night: other background sessions
+      // with ids, plus the interactive rows with none.
+      let cleared = false;
+      const w = await runStop({
+        extraRowsAt: () => [...idlessRows(86), ...otherBackground],
+        onStop: () => {
+          cleared = true;
+        },
+        rowAt: () => (cleared ? null : live),
+      });
+      expect(w.report.outcome).toBe('stopped');
+      expect(isVerifiedGone(w.report.outcome)).toBe(true);
+      expect(w.report.notes.join('\n')).toContain('verified gone');
+      expect(w.report.notes.join('\n')).not.toContain('could BE sess-1');
+    });
+
+    test.each([
+      ['background', 'background'],
+      ['no kind', null],
+      ['an unrecognised kind', 'remote'],
+      ['a near-miss of interactive', 'Interactive'],
+    ])(
+      'AC2: an id-less row with %s still blocks absence, exactly as a malformed row did',
+      async (_label, kind) => {
+        // The same ladder twice: once with the row classified by the parser,
+        // once with the count injected the way the 33.13 tests inject it. Every
+        // note and the outcome must match: the interactive rows beside it
+        // change nothing, and the blocking row blocks exactly as before.
+        let cleared = false;
+        const w = await runStop({
+          extraRowsAt: () => [
+            ...idlessRows(86),
+            ...idlessRows(1, kind),
+            ...otherBackground,
+          ],
+          onStop: () => {
+            cleared = true;
+          },
+          rowAt: () => (cleared ? null : live),
+        });
+        let clearedAsToday = false;
+        const asToday = await runStop({
+          malformedAt: () => 1,
+          onStop: () => {
+            clearedAsToday = true;
+          },
+          rowAt: () => (clearedAsToday ? null : live),
+        });
+        expect(w.report.outcome).toBe('unverified');
+        expect(w.report.notes.join('\n')).toContain(
+          'skipped 1 row with no id — one of them could BE sess-1',
+        );
+        expect(w.report).toEqual(asToday.report);
+        expect(w.stops).toBe(asToday.stops);
+      },
+    );
+
+    test('AC2: an id-less background row with no readable row beside it is still an unreadable listing', async () => {
+      // Before 33.16 every row here was id-less, so the listing was `ok:
+      // false`. Skipping the interactive rows must not turn the one background
+      // row into an empty listing: it is still a changed output shape.
+      const w = await runStop({
+        extraRowsAt: () => [...idlessRows(86), ...idlessRows(1, 'background')],
+        rowAt: () => null,
+      });
+      expect(w.report.outcome).toBe('unverified');
+      expect(w.report.notes.join('\n')).toContain('could not read');
+      expect(w.report.notes.join('\n')).toContain(
+        '1 row besides 86 skipped interactive rows and NONE carried a string id',
+      );
+    });
+  });
 });
 
 describe('AC2: the loop refuses to spawn when it cannot see `claude agents`', () => {
@@ -804,6 +933,41 @@ describe('AC2: the loop refuses to spawn when it cannot see `claude agents`', ()
     expect(spawns(r.dispatches)).toHaveLength(2);
     expect(r.ledger[0]?.stopOutcome).toBe('stopped');
     expect(r.stdout).not.toContain('REFUSING TO SPAWN');
+  });
+
+  test('id-less INTERACTIVE rows on every listing do NOT block session 2 (33.16)', async () => {
+    // home-base-1r6d.33.16, the bug as Justin hit it: every listing on his
+    // Mac carries his open interactive sessions as rows with no id. They
+    // cannot be the `--bg` predecessor, so the run must spawn session 2.
+    const r = await runLoop({
+      extraRowsAt: () => idlessRows(86),
+      opts: {label: 'the-arc'},
+      scans: [[], [beadFrom('hoff-1', {from: 'the-arc-1'})], []],
+    });
+    expect(spawns(r.dispatches)).toHaveLength(2);
+    expect(r.ledger[0]?.stopOutcome).toBe('stopped');
+    expect(r.stdout).toContain('verified gone');
+    expect(r.stdout).not.toContain('REFUSING TO SPAWN');
+    expect(r.stdout).not.toContain('could BE sess-1');
+  });
+
+  test('an id-less BACKGROUND row among them still blocks session 2 (33.16)', async () => {
+    // The cautious direction stays: one id-less row that is not provably
+    // interactive could be the predecessor, interactive rows or not.
+    const r = await runLoop({
+      extraRowsAt: () => [
+        ...idlessRows(86),
+        ...idlessRows(1, 'background'),
+        {id: 'other-1', kind: 'background', name: 'other', state: 'working'},
+      ],
+      opts: {label: 'the-arc'},
+      scans: [[], [beadFrom('hoff-1', {from: 'the-arc-1'})]],
+    });
+    expect(spawns(r.dispatches)).toHaveLength(1);
+    expect(r.exitCode).toBe(2);
+    expect(r.ledger[0]?.stopOutcome).toBe('unverified');
+    expect(r.stdout).toContain('REFUSING TO SPAWN');
+    expect(r.stdout).toContain('could BE sess-1');
   });
 
   test('losing sight of a session mid-run stops the run, naming what failed', async () => {
@@ -1382,7 +1546,12 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
         return Promise.resolve('backgrounded · sess-1 · n\n');
       },
       findAgent: (_cwd, id) =>
-        Promise.resolve({malformed: 0, ok: true, row: rows.get(id) ?? null}),
+        Promise.resolve({
+          malformed: 0,
+          ok: true,
+          row: rows.get(id) ?? null,
+          skippedInteractive: 0,
+        }),
       gitHead: () => Promise.resolve({ok: true, sha: 'abc'}),
       notifyBlocked: () => {
         /* nothing is notified in the fake world */
@@ -1483,7 +1652,12 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
         return Promise.resolve('backgrounded · sess-1 · n\n');
       },
       findAgent: (_cwd, id) =>
-        Promise.resolve({malformed: 0, ok: true, row: rows.get(id) ?? null}),
+        Promise.resolve({
+          malformed: 0,
+          ok: true,
+          row: rows.get(id) ?? null,
+          skippedInteractive: 0,
+        }),
       gitHead: () => Promise.resolve({ok: true, sha: 'abc'}),
       notifyBlocked: () => {
         /* nothing is notified in the fake world */
@@ -1567,7 +1741,12 @@ describe('AC5: the ledger lives outside the repo (D9)', () => {
         return Promise.resolve('backgrounded · sess-1 · n\n');
       },
       findAgent: (_cwd, id) =>
-        Promise.resolve({malformed: 0, ok: true, row: rows.get(id) ?? null}),
+        Promise.resolve({
+          malformed: 0,
+          ok: true,
+          row: rows.get(id) ?? null,
+          skippedInteractive: 0,
+        }),
       gitHead: () =>
         Promise.resolve({
           ok: false,

@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.90.1",
+  "version": "0.90.2",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -55,6 +55,7 @@
     "measure:status-write": "bun scripts/measure-status-write.ts",
     "replay:helper-waits": "bun scripts/replay-helper-waits.ts",
     "replay:trim-guard": "bun scripts/replay-trim-guard.ts",
+    "probe:agents-listing": "bun scripts/probe-agents-listing.ts",
     "probe:bg-env": "bun scripts/probe-bg-env.ts",
     "probe:capture-entrypoint": "bun scripts/probe-capture-entrypoint.ts",
     "probe:capture-live": "bun scripts/probe-capture-live.ts",

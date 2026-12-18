@@ -48,6 +48,7 @@
  * than degrading into "0 beads", "no rows" or "nothing left over".
  */
 import type {LedgerRow} from '../src/justin-loop/runner';
+import type {AgentsSweep} from './e2e-justin-loop-agents';
 import type {Scenario, ScenarioDirs} from './e2e-justin-loop-fixture';
 
 import {spawnSync} from 'node:child_process';
@@ -60,6 +61,11 @@ import {
 } from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {
+  listAgents,
+  realClaudeCall,
+  sweepAgents,
+} from './e2e-justin-loop-agents';
 import {fixtureRootFor, withFixtures} from './e2e-justin-loop-fixture';
 import {gateSpend} from './spend-gate';
 
@@ -97,20 +103,6 @@ interface BeadRow {
   notes: string | null;
   status: string;
   title: string;
-}
-
-/**
- * What the end-of-run `claude agents` sweep did and found.
- *
- * `leftover: null` means the listing could not be read, which is NOT the same
- * fact as "nothing was left over" and must never be spent as one.
- */
-interface AgentsSweep {
-  leftover: string[] | null;
-  ok: boolean;
-  reason: string | null;
-  removed: string[];
-  stopped: string[];
 }
 
 /** Everything an assertion is allowed to look at. */
@@ -642,116 +634,12 @@ async function runRunner(
 }
 
 // ---------------------------------------------------------------------------
-// Cleanup: every session this script started, on success AND on failure
+// Cleanup: every session this script started, on success AND on failure.
+//
+// The listing, `isOurs` and `sweepAgents` live in ./e2e-justin-loop-agents.ts
+// (home-base-1r6d.33.17), where tests drive them with `claude` injected: this
+// file runs `main()` when it is loaded, so nothing in it can be imported.
 // ---------------------------------------------------------------------------
-
-interface AgentRowLite {
-  cwd: string;
-  id: string;
-  name: string;
-}
-
-function listAgents(
-  claudeBin: string,
-): {ok: true; rows: AgentRowLite[]} | {ok: false; reason: string} {
-  const proc = spawnSync(claudeBin, ['agents', '--all', '--json'], {
-    encoding: 'utf-8',
-    maxBuffer: 32 * 1024 * 1024,
-    timeout: 60_000,
-  });
-  if (proc.error != null) {
-    return {
-      ok: false,
-      reason: `claude agents could not run: ${proc.error.message}`,
-    };
-  }
-  if (proc.status !== 0) {
-    return {
-      ok: false,
-      reason: `claude agents --all --json exited ${proc.status}`,
-    };
-  }
-  try {
-    const raw = JSON.parse(proc.stdout ?? '') as Record<string, unknown>[];
-    if (!Array.isArray(raw)) {
-      return {
-        ok: false,
-        reason: 'claude agents --all --json did not return an array',
-      };
-    }
-    return {
-      ok: true,
-      rows: raw.map((r) => ({
-        cwd: typeof r.cwd === 'string' ? r.cwd : '',
-        id: typeof r.id === 'string' ? r.id : '',
-        name: typeof r.name === 'string' ? r.name : '',
-      })),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      reason: `claude agents --all --json was unparseable: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
-
-/** A row this run is responsible for: named after our slug, or in our fixture. */
-function isOurs(row: AgentRowLite, slug: string, repo: string): boolean {
-  return row.name.includes(slug) || row.cwd === repo;
-}
-
-/**
- * Stop and remove every session this run started, then LOOK AGAIN.
- *
- * The second look is the point: "we issued the removals" is not the same claim
- * as "nothing is left", and only the second one is worth asserting. An
- * unreadable listing leaves `leftover: null` so the check fails rather than
- * reporting a clean sweep nobody verified.
- */
-function sweepAgents(
-  claudeBin: string,
-  slug: string,
-  repo: string,
-): AgentsSweep {
-  const before = listAgents(claudeBin);
-  if (!before.ok) {
-    return {
-      leftover: null,
-      ok: false,
-      reason: before.reason,
-      removed: [],
-      stopped: [],
-    };
-  }
-  const mine = before.rows.filter((r) => isOurs(r, slug, repo));
-  const stopped: string[] = [];
-  const removed: string[] = [];
-  for (const row of mine) {
-    const stop = spawnSync(claudeBin, ['stop', row.id], {
-      encoding: 'utf-8',
-      timeout: 60_000,
-    });
-    if (stop.status === 0) stopped.push(row.id);
-    const rm = spawnSync(claudeBin, ['rm', row.id], {
-      encoding: 'utf-8',
-      timeout: 60_000,
-    });
-    if (rm.status === 0) removed.push(row.id);
-  }
-  const after = listAgents(claudeBin);
-  if (!after.ok) {
-    return {leftover: null, ok: false, reason: after.reason, removed, stopped};
-  }
-  return {
-    leftover: after.rows
-      .filter((r) => isOurs(r, slug, repo))
-      .map((r) => `${r.id} ${r.name}`),
-    ok: true,
-    reason: null,
-    removed,
-    stopped,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Artifacts: recorded, and replayable
@@ -1291,7 +1179,7 @@ async function runScenario(
 
   // Cleanup BEFORE the assertions, so its result is part of the recording and
   // so a failing assertion can never leave a live session behind.
-  const sweep = sweepAgents(claudeBin, slug, fixture.repo);
+  const sweep = sweepAgents(realClaudeCall(claudeBin), slug, fixture.repo);
 
   const artifacts = recordArtifacts(
     recordDir,
@@ -1350,12 +1238,14 @@ async function main(): Promise<number> {
     `${BOLD}justin-loop e2e${RESET}\n${DIM}  claude   ${claudeBin}\n  br       ${brBin}\n  cli      ${CLI}\n  record   ${opts.recordDir}\n  fixtures ${fixtureRoot}${RESET}`,
   );
 
-  // The lock, the emptying and the trust check all happen inside withFixtures,
-  // before its callback, which is the only place a scenario is dispatched
-  // (home-base-0aepv D2–D4). A refusal spends nothing.
+  // The lock, the open-session check, the emptying and the trust check all
+  // happen inside withFixtures, before its callback, which is the only place a
+  // scenario is dispatched (home-base-0aepv D2–D4, home-base-1r6d.33.17). A
+  // refusal spends nothing.
   const outcome = await withFixtures(
     {
       env: process.env,
+      liveAgents: () => listAgents(realClaudeCall(claudeBin), false),
       log: (line) => console.log(`${DIM}  ${line}${RESET}`),
       root: fixtureRoot,
       scenarios: opts.scenarios,

@@ -162,7 +162,7 @@ async function simulate(spec: {
       return Promise.resolve(
         row === 'unreadable'
           ? {ok: false, reason: 'claude agents --json exited 1'}
-          : {malformed: 0, ok: true, row},
+          : {malformed: 0, ok: true, row, skippedInteractive: 0},
       );
     },
     gitHead: () => Promise.resolve({ok: true, sha: 'abc123'}),
