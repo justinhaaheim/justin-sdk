@@ -240,7 +240,7 @@ export function upsertQuietHook(registered: readonly unknown[]): {
   );
 }
 
-/** The SDK subcommand of the project-state prompt hook; identifies it in any spelling. */
+/** The SDK subcommand of the prompt-context hook; identifies it in any spelling. */
 const PROMPT_CONTEXT_HOOK_SUBCOMMAND = 'prompt-context hook';
 
 /**

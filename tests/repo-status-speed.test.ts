@@ -35,7 +35,7 @@ import {
   proveContentOnBaseline,
   withPathLookupMemo,
 } from '../src/repo-status/content';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, keepObjectsLoose, type Sandbox} from './sandbox';
 
 const sandboxes: Sandbox[] = [];
 function track(sb: Sandbox): Sandbox {
@@ -59,6 +59,7 @@ function initRepo(repo: string): void {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   git(repo, ['config', 'commit.gpgsign', 'false']);
 }
 

@@ -101,7 +101,7 @@ function buildFixture(sb: Sandbox): string {
 function ledger(repo: string, extra: string[] = []): string {
   const result = spawnSync(
     'bun',
-    [CLI, 'status', '--no-prs', '--repo', repo, ...extra],
+    [CLI, 'status', '--ledger-only', '--no-prs', '--repo', repo, ...extra],
     {
       encoding: 'utf-8',
       env: {...process.env, NO_COLOR: '1', TZ: 'UTC'},

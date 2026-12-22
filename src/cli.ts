@@ -34,6 +34,10 @@
  * (the file-access audit log, every tool, home-base-n1qy7.15.1), and so does
  * `quiet hook` (quiet mode's session notice, home-base-9uobg.2).
  *
+ * `repo-status … --help=<value>` answers here (home-base-5igc3.115 D2): the
+ * summary is part of every home-base session start, and yargs would read any
+ * other value as "no help" and run the ledger. Plain `--help` is not touched.
+ *
  * Every other argv — `thread nudge --help` and `hook --help` included — goes to
  * cli-main.ts untouched, so help still prints help and does nothing else.
  */
@@ -77,7 +81,23 @@ const hookEvent =
     ? argv[1]
     : null;
 
-if (hookEvent != null) {
+/** `--help=<value>` of repo-status: its answer, or null for every other argv. */
+const repoStatusHelp =
+  argv.some((arg) => arg.startsWith('--help=')) &&
+  argv.find((arg) => !arg.startsWith('-')) === 'repo-status'
+    ? (await import('./help-summary')).answerHelpValue({
+        argv,
+        summary: (await import('./repo-status/summary')).REPO_STATUS_SUMMARY,
+        tool: 'repo-status',
+      })
+    : null;
+
+if (repoStatusHelp != null) {
+  const {writeStdoutSync} = await import('./write-stdout');
+  if (repoStatusHelp.stdout !== '') writeStdoutSync(repoStatusHelp.stdout);
+  if (repoStatusHelp.stderr !== '') console.error(repoStatusHelp.stderr.trim());
+  process.exit(repoStatusHelp.exitCode);
+} else if (hookEvent != null) {
   const {runHookCommand} = await import('./hook-dispatch');
   process.exit(
     await runHookCommand({dryRun: argv.length === 3, event: hookEvent}),
@@ -103,7 +123,7 @@ if (hookEvent != null) {
   argv[1] === 'hook' &&
   argv.length === 2
 ) {
-  // project-state on every mayor prompt (home-base-5igc3.113.6) runs on EVERY
+  // READ FIRST on every mayor prompt (home-base-5igc3.113.6) runs on EVERY
   // prompt in every enrolled repo: off, it reads one file and loads nothing
   // else. `prompt-context hook --help` goes to cli-main.
   const {runPromptContextHook} = await import('./prompt-context/hook');

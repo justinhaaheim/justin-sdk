@@ -64,7 +64,7 @@ import {
   buildReport,
   type RepoStatusReport,
 } from '../src/repo-status/report';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, keepObjectsLoose, type Sandbox} from './sandbox';
 
 const CLI = join(import.meta.dir, '../src/repo-status/repo-status.ts');
 
@@ -108,6 +108,7 @@ function initRepo(sb: Sandbox, name: string): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   return repo;
 }
 
@@ -465,6 +466,7 @@ describe('the unknown state survives to the output', () => {
       [
         CLI,
         'status',
+        '--ledger-only',
         '--repo',
         fx.repo,
         '--no-prs',

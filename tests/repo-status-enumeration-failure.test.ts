@@ -59,7 +59,7 @@ import {
   runDivergenceCheck,
 } from '../src/repo-status/prime-view';
 import {buildReport, type RepoStatusReport} from '../src/repo-status/report';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, keepObjectsLoose, type Sandbox} from './sandbox';
 
 const CLI = join(import.meta.dir, '../src/repo-status/repo-status.ts');
 
@@ -102,6 +102,7 @@ function initRepo(sb: Sandbox, name: string): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   return repo;
 }
 
@@ -364,6 +365,7 @@ describe('status publishes the unknown rather than an empty ledger', () => {
     const sb = track(createSandbox());
     const run = runCli([
       'status',
+      '--ledger-only',
       '--repo',
       buildUnreadableBranchesRepo(sb),
       '--no-prs',
@@ -386,6 +388,7 @@ describe('status publishes the unknown rather than an empty ledger', () => {
     const sb = track(createSandbox());
     const run = runCli([
       'status',
+      '--ledger-only',
       '--repo',
       buildHealthyRepo(sb),
       '--no-prs',

@@ -1053,7 +1053,7 @@ void yargs(ARGV)
   )
   .command(
     'session-start',
-    'SessionStart hook: the ONE command that runs at session start (epic home-base-dchjw D6, which retired the `prime` plugin). Remote (CLAUDE_CODE_REMOTE=true) hands off to setup-env. Locally it shows Justin the rules freshness, the repo-rules drift advice, the conditional rule modules that apply here and doctor --quiet, and arms `repo-state --hook` so the repo-state block reaches Claude on the FIRST PROMPT instead (home-base-39co9.4). Anything it does inject into Claude (rule text, in a repo without its own rules artifact) is mirrored to Justin. Reads the hook payload on stdin; always exits 0 so a failure can never silently swallow the session start.',
+    'SessionStart hook: the ONE command that runs at session start (epic home-base-dchjw D6, which retired the `prime` plugin). Remote (CLAUDE_CODE_REMOTE=true) hands off to setup-env. Locally it shows Justin the rules freshness, the repo-rules drift advice, the conditional rule modules that apply here and doctor --quiet, and arms `repo-state --hook` so the repo-state block reaches Claude on the FIRST PROMPT instead (home-base-39co9.4). Anything it does inject into Claude (rule text, in a repo without its own rules artifact, and the --help=summary text of each tool the repo lists in componentConfig["tool-summaries"]) is mirrored to Justin. Reads the hook payload on stdin; always exits 0 so a failure can never silently swallow the session start.',
     (y) =>
       y.option('user-level', {
         default: false,

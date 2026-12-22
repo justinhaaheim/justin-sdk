@@ -1,5 +1,5 @@
 /**
- * The three additive `buildReport` options project-state reads
+ * The three additive `buildReport` options the sections of `status` read
  * (home-base-5igc3.113.1, design D7 of home-base-5igc3.113), and the
  * GIT_OPTIONAL_LOCKS=0 every repo-status `git status` now runs with.
  *

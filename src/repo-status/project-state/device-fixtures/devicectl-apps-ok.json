@@ -1,0 +1,33 @@
+{
+  "info": {
+    "commandType": "devicectl.device.info.apps",
+    "jsonVersion": 6,
+    "outcome": "success"
+  },
+  "result": {
+    "apps": [
+      {
+        "bundleIdentifier": "com.example.gardenplanner.dev",
+        "bundleVersion": "20261218.120000.50",
+        "name": "Garden Planner (Dev)",
+        "version": "0.19.10",
+        "builtByDeveloper": true
+      },
+      {
+        "bundleIdentifier": "com.example.gardenplanner.preview",
+        "bundleVersion": "20261115.120000.20",
+        "name": "Garden Planner (Preview)",
+        "version": "0.18.0",
+        "builtByDeveloper": true
+      },
+      {
+        "bundleIdentifier": "com.example.sampletool",
+        "bundleVersion": "202612091200",
+        "name": "Sample Tool",
+        "version": "0.1.0",
+        "builtByDeveloper": true
+      }
+    ],
+    "deviceIdentifier": "00000000-0000-5000-8000-0000000000A5"
+  }
+}

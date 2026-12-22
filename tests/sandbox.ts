@@ -5,6 +5,7 @@
  * macOS, /tmp on Linux). Cleanup is automatic via afterEach.
  */
 
+import {execFileSync} from 'child_process';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
@@ -100,4 +101,19 @@ export function createProjectSandbox(options?: {
     );
   }
   return sandbox;
+}
+
+/**
+ * Keep every object of a test repo loose, for a test that deletes one by path.
+ *
+ * git commit starts automatic maintenance, which guesses the number of loose
+ * objects from the folder objects/17. In git 2.54 one object whose id starts
+ * with 17 makes it pack a repo of a few commits (measured 2026-12-21), and the
+ * ids follow the second the test ran in, so such a test failed now and then.
+ */
+export function keepObjectsLoose(repo: string): void {
+  execFileSync('git', ['config', 'maintenance.auto', 'false'], {
+    cwd: repo,
+    stdio: 'pipe',
+  });
 }

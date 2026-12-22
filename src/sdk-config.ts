@@ -89,6 +89,7 @@ import {
   LOCAL_INSTALL_SHAPE,
 } from './tool-install/local-install-config';
 import {TOOL_INSTALLS_SESSION_NOTICE_DEFAULT} from './tool-install/session-notice';
+import {TOOL_SUMMARIES_ENABLED_DEFAULT} from './tool-summaries';
 import {USAGE_CHECK_DEFAULTS} from './usage-check';
 
 /** Environment as this module consumes it — `process.env` is assignable. */
@@ -952,6 +953,30 @@ const componentConfigSchema = z
       .describe(
         'tool-installs: the first-prompt line about tool installs this repo runs.',
       ),
+    // home-base-5igc3.115 D3, D4: the tool summaries at session start. Read by
+    // hand (tool-summaries.ts readToolList), so a wrong key elsewhere in the
+    // file does not take them away.
+    'tool-summaries': z
+      .looseObject({
+        enabled: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether session-start puts the summaries of this repo's listed tools into Claude's context (home-base-5igc3.115). Absent or true (DEFAULT): on wherever a repo lists tools. false in the USER file (`~/.config/justin-sdk/config.json`) turns it off in every repo, whatever the repo's own file says; false in a repo's justin-sdk.config.json turns it off in that repo. Read at every session start, so a change applies to the next one.",
+          ),
+        tools: z
+          .array(
+            z.looseObject({command: z.array(z.string()), name: z.string()}),
+          )
+          .optional()
+          .describe(
+            'The tools whose summaries a new session gets, in this order (home-base-5igc3.115). Each entry is {"name": "repo-status", "command": ["bun", "run", "justin-sdk", "repo-status"]}: session-start runs the command with `--help=summary` added, at the project root, and passes on what it prints, so the tool must answer that flag with plain text of at most 600 characters, within 5 seconds, and do nothing else. A tool that fails is named with the reason, never left out. Not on a resumed session, which already holds the text. Absent or [] (DEFAULT): no summaries. Project file only.',
+          ),
+      })
+      .optional()
+      .describe(
+        'tool-summaries: what a new session is told about the tools this repo has.',
+      ),
     'usage-check': z
       .looseObject({
         enabled: z
@@ -1310,6 +1335,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     notifyOnNewDayBoundaryHour: TIME_CHECK_DEFAULTS.notifyOnNewDayBoundaryHour,
   },
   'tool-installs': {sessionNotice: TOOL_INSTALLS_SESSION_NOTICE_DEFAULT},
+  'tool-summaries': {enabled: TOOL_SUMMARIES_ENABLED_DEFAULT, tools: []},
   'usage-check': {
     enabled: USAGE_CHECK_DEFAULTS.enabled,
     fyiToModel: USAGE_CHECK_DEFAULTS.fyiToModel,

@@ -1,9 +1,16 @@
 #!/usr/bin/env bun
 
 /**
- * repo-status — a read-only reconcile ledger for ONE git repository.
+ * repo-status — what to know about a repo before starting work in it, and a
+ * reconcile ledger of its branches.
  *
- * Inventories worktrees, local and remote branches, PR state and archive
+ * `status` prints READ FIRST and the sections behind it (sessions, questions,
+ * beads, the device; project-state/), then the ledger; `--ledger-only` prints
+ * the ledger alone (home-base-5igc3.116). This file is the ledger's command and
+ * the flags. It is loaded on every justin-sdk command, so it must not import
+ * project-state/ statically: that reaches zod.
+ *
+ * The ledger inventories worktrees, local and remote branches, PR state and archive
  * mirrors, and gives every branch a DISPOSITION with a one-line why. The point
  * is to split a reconcile into a mechanical part that is correct every time and
  * a judgment part that is small enough to actually look at.
@@ -33,6 +40,7 @@ import yargs from 'yargs';
 import {hideBin} from 'yargs/helpers';
 
 import {outputStyle, shouldStyle} from '../cli-style';
+import {answerHelpValue} from '../help-summary';
 import {
   getSdkVersion,
   helpHeader,
@@ -44,25 +52,37 @@ import {DEFAULT_STATUS_SINCE_DAYS} from './core';
 import {DEFAULT_PAIR_CAP} from './overlap';
 import {buildPlan, executePlan, executeRemotePlan, renderPlan} from './plan';
 import {renderReportPretty} from './pretty';
-import {buildReport, type RepoStatusReport} from './report';
+import {buildReport, type ReportOptions, type RepoStatusReport} from './report';
+import {REPO_STATUS_SUMMARY} from './summary';
 import {renderCheckouts, renderSessions} from './views';
 
 const TOP_NARRATIVE = `
 TYPICAL USAGE
 
+  Before you start work in a repo:
+
+    repo-status status --about <words from the request>
+                                     READ FIRST: what would change how you
+                                     start. Then who is working there, what is
+                                     waiting on an answer, the beads that match,
+                                     and the branch ledger
+    repo-status status <repo> --read-first-only
+                                     READ FIRST alone, for any repo in ~/Dev
+
   Reconciling a repo is: get the facts, judge the residual, then act.
 
-    repo-status status               the ledger — every branch, by disposition
-    repo-status status --checkouts --sessions
+    repo-status status --ledger-only the ledger — every branch, by disposition
+    repo-status status --ledger-only --checkouts --sessions
                                      the ledger, then every checkout's own
                                      state and every recent Claude session
     repo-status repos                every repo with a Claude session lately
     repo-status branch <name>        one branch, commit by commit, with proof
     repo-status plan-experimental    ALPHA. the proposed cleanup, as a dry run
     repo-status apply-experimental   ALPHA. archive finished branches (mutates)
+    repo-status --help=summary       what this is and when to use it, briefly
 
-  'status' and 'branch' are read-only and are the two you should reach for
-  first. Most branches resolve to 'merged' or 'mirrored' and need no thought.
+  'status' and 'branch' are read-only, apart from the fetch described below, and
+  are the two you should reach for first. Most branches resolve to 'merged' or 'mirrored' and need no thought.
   Anything marked 'review' or 'needs-judgment' is where your attention actually
   belongs — run 'branch <name>' on those to see the evidence.
 
@@ -74,7 +94,10 @@ TYPICAL USAGE
   'apply-experimental' additionally refuses to run without an explicit
   --experimental-acknowledge-data-loss-risk.
 
-  Nothing here mutates the repo except 'apply-experimental'. It RENAMES finished
+  'status' fetches origin first, which moves refs/remotes/origin/* and nothing
+  else. '--no-fetch' or GIT_OPTIONAL_LOCKS=0 skips that, and the output says so.
+
+  Nothing else here mutates the repo except 'apply-experimental'. It RENAMES finished
   local branches to archive/<name> rather than deleting them, so a wrong
   disposition costs a confusing ref rather than the work. Remote branches are a
   different matter: 'apply-experimental --safe-only --include-remote --yes'
@@ -132,7 +155,71 @@ function warnAlpha(): void {
 }
 
 const STATUS_NARRATIVE = `
-Computes the ledger: the branches that are still live, how far each diverges
+What to know about a repo before you start work in it, then its branch ledger.
+In this order, for each repo:
+
+  READ FIRST       what would change how you start, each with the command that
+                   shows more: main ahead of or behind origin, open pull
+                   requests, every session working there now, every question
+                   that blocks, and everything that matches --about. It ends
+                   with what was read: when origin was fetched, how many
+                   branches, open pull requests and checkouts were compared with
+                   --about, and either that nothing else there matches or what
+                   could not be compared
+  MAIN             the default branch against origin, just fetched
+  SESSIONS         each Claude Code session with work or a window open: working,
+                   waking, paused, idle or closed, and what its checkouts touch
+  BEADS AND QUESTIONS
+                   every open question; each open bead that matches --about, and
+                   who holds the ones in progress
+  REACHING THE DEVICE
+                   for an app: builds, paired devices, what would stop a result
+                   from reaching one; without eas.json, the Xcode project and
+                   the package.json scripts that ship it (never run)
+  PULL REQUESTS, WORKTREES, BRANCHES
+                   every open one, at any age, with the files it touches
+  BRANCH LEDGER    what --ledger-only prints, unchanged
+
+  repo-status status --about src/recipes --about oven-timer
+                                     match a request: part of a path, a branch, a
+                                     title or a bead's text; repeat the flag
+  repo-status status recipe-box garden-planner
+                                     other repos: a name under ~/Dev, or a path
+  repo-status status recipe-box --read-first-only
+                                     READ FIRST and the command for the rest: the
+                                     short form, a screen or two
+  repo-status status --ledger-only   the ledger alone: no fetch, no sessions, no
+                                     beads, no device. Use it to skim many repos
+  repo-status status --no-fetch      everything, compared with origin as this
+                                     clone last saw it
+
+The output can be thousands of lines in a busy repo, and Claude Code shows an
+agent only the start of a long output. READ FIRST is at the start for that
+reason. Start with --read-first-only when you do not need the rest.
+
+THE FETCH is the one write: 'git fetch origin' with no tags, no pruning and no
+submodules, under a 60 s limit. It moves refs/remotes/origin/* and FETCH_HEAD.
+It is skipped, and the output says so, with --no-fetch or when you set
+GIT_OPTIONAL_LOCKS=0. It is refused when origin has another refspec than the
+default one.
+
+COULD NOT CHECK is never "none". A section that could not be read says so, with
+the reason and the command that failed. Two sources are home-base's own programs
+(the sessions inbox and which sessions are working); without a home-base
+checkout they say that. Run it with the Claude Code sandbox off: the fetch, gh,
+the process list and the device need it.
+
+--json AND --yaml print the ledger's object as before, with everything above
+under one new key, 'facts' ('.facts.readFirst', '.facts.readFirstCoverage',
+'.facts.sections'). Two or more repos give an array.
+
+--from-prompt reads a message on stdin and prints READ FIRST of the ~/Dev repos
+it names: at most 3 repos, 19 s and 10,000 characters, and it says what it left
+out. The SDK's prompt-context hook runs it on each message to a mayor session
+once ~/.config/project-state/config.json holds {"everyMayorMessage": true}. With
+no such file it prints nothing.
+
+THE LEDGER is the branches that are still live, how far each diverges
 from the baseline, whether it still merges, and a disposition with a one-line
 reason.
 
@@ -236,13 +323,13 @@ is never confusable with "did not look".
                                      store, not just this worktree's — each linked
                                      worktree has its own store, and 'git worktree
                                      remove' deletes it along with anything unpushed
-  repo-status status --yaml          the full typed object as YAML
+  repo-status status --yaml          the full typed objects as YAML
   repo-status status --json          the same object as JSON
   repo-status status --no-merge-preview --no-overlaps
                                      skip the merge questions entirely
 
 CHECKOUTS AND SESSIONS (opt-in; home-base-39co9.5). Two sections that print
-AFTER the ledger, and only when asked for, so the default ledger is unchanged:
+AFTER the ledger, and only when asked for, with --ledger-only or without:
 
   repo-status status --checkouts     every checkout of the repo, primary first:
                                      its merge state (the ledger row's verdict,
@@ -265,13 +352,11 @@ mod's notice, an away summary). A session started elsewhere that cd'd in is
 listed by 'repo-status repos', not here.
 '--json' and '--yaml' carry both sections whole, messages uncapped.
 
-FORMAT. The readable ledger above is the DEFAULT, for agents as much as for
+FORMAT. Readable text is the DEFAULT, for agents as much as for
 people: it carries the same answers in roughly a fifteenth of the bytes, and the
 questions an agent asks of this tool turn out to be the questions a person asks.
 '--yaml' and '--json' render the full typed object, which is what a script wants
-and what to reach for when you need a field the ledger summarises away. All
-three are the same object; only the rendering differs, and the ledger computes
-nothing of its own.
+and what to reach for when you need a field the text summarises away.
 
 ANSI styling appears only on an interactive terminal (and never when NO_COLOR is
 set), so piped and tool-call output stays plain text.
@@ -535,15 +620,54 @@ function renderLedger(
     .join('\n\n');
 }
 
+/** What the structured formats say on stderr, one line each. */
+function structuredNotes(report: RepoStatusReport): string[] {
+  const notes: string[] = [];
+  if (
+    !report.enrichments.prs &&
+    report.enrichments.prsUnavailableReason != null
+  ) {
+    notes.push(
+      `note: PR state unavailable — ${report.enrichments.prsUnavailableReason}`,
+    );
+  }
+  // A severe submodule row is the whole reason that section exists: it is the
+  // failure that looks fine locally and breaks every clone. On the structured
+  // formats it goes to stderr so it cannot be scrolled past; the ledger prints
+  // it in the body already, and duplicating it there was measured noise.
+  for (const sub of report.submodules.entries) {
+    if (sub.severity === 'severe') {
+      notes.push(`severe: submodule ${sub.path} — ${sub.why}`);
+    }
+  }
+  // Same reasoning, for the walk that produces the ledger itself: a ledger
+  // missing a whole half of its input must not be read as a short one
+  // (home-base-qyu1.23). The nulls in the object are the machine-readable form;
+  // this is the form that cannot be scrolled past.
+  for (const failure of report.enumerationFailures ?? []) {
+    notes.push(
+      `severe: could not enumerate ${failure.what} — \`${failure.command}\` failed. ${failure.why}. ${failure.diagnose}`,
+    );
+  }
+  return notes;
+}
+
+function exitCodeOf(report: RepoStatusReport): number {
+  // A failed BRANCH listing leaves nothing of the ledger, so the command did not
+  // do what it was asked; a failed worktree listing degrades a report that is
+  // still substantially there. Those deserve different exit codes.
+  return report.branches == null ? 1 : 0;
+}
+
+const NO_REPORT = 'not a git repository (or no baseline branch could be found)';
+
 function emit(
   report: RepoStatusReport | null,
   format: Format,
   sessions: SessionsOutput | null = null,
 ): number {
   if (report == null) {
-    console.error(
-      'not a git repository (or no baseline branch could be found)',
-    );
+    console.error(NO_REPORT);
     return 1;
   }
   const ledger = format === 'ledger';
@@ -557,40 +681,10 @@ function emit(
           )
     }\n`,
   );
-  if (
-    !report.enrichments.prs &&
-    report.enrichments.prsUnavailableReason != null &&
-    // The ledger already carries this under "what was and was not checked".
-    // Repeating it on stderr just prints it twice into the same terminal.
-    !ledger
-  ) {
-    console.error(
-      `note: PR state unavailable — ${report.enrichments.prsUnavailableReason}`,
-    );
-  }
-  // A severe submodule row is the whole reason that section exists: it is the
-  // failure that looks fine locally and breaks every clone. On the structured
-  // formats it goes to stderr so it cannot be scrolled past; the ledger prints
-  // it in the body already, and duplicating it there was measured noise.
-  for (const sub of report.submodules.entries) {
-    if (sub.severity === 'severe' && !ledger) {
-      console.error(`severe: submodule ${sub.path} — ${sub.why}`);
-    }
-  }
-  // Same reasoning, for the walk that produces the ledger itself: a ledger
-  // missing a whole half of its input must not be read as a short one
-  // (home-base-qyu1.23). The nulls in the object are the machine-readable form;
-  // this is the form that cannot be scrolled past.
-  for (const failure of report.enumerationFailures ?? []) {
-    if (ledger) continue;
-    console.error(
-      `severe: could not enumerate ${failure.what} — \`${failure.command}\` failed. ${failure.why}. ${failure.diagnose}`,
-    );
-  }
-  // A failed BRANCH listing leaves nothing of the ledger, so the command did not
-  // do what it was asked; a failed worktree listing degrades a report that is
-  // still substantially there. Those deserve different exit codes.
-  return report.branches == null ? 1 : 0;
+  // The ledger already carries every note under "what was and was not
+  // checked". Repeating them on stderr prints them twice into one terminal.
+  if (!ledger) for (const note of structuredNotes(report)) console.error(note);
+  return exitCodeOf(report);
 }
 
 // ---------------------------------------------------------------------------
@@ -627,7 +721,13 @@ function emit(
  */
 interface GlobalArgs {
   json: boolean;
-  repo: string;
+  /** Null when it was not typed: read it with `repoOf`. */
+  repo?: string;
+}
+
+/** The repo `--repo` names, or the current directory when it was not typed. */
+function repoOf(args: {repo?: string}): string {
+  return args.repo ?? process.cwd();
 }
 
 type ArgsOf<B extends (y: never) => {argv: unknown}> = Awaited<
@@ -637,6 +737,38 @@ type ArgsOf<B extends (y: never) => {argv: unknown}> = Awaited<
 const statusBuilder = (y: Argv<GlobalArgs>) =>
   y
     .epilogue(STATUS_NARRATIVE)
+    .option('about', {
+      describe:
+        'What the request is about: part of a path, a branch, a title or a bead’s text. Repeat it for more',
+      type: 'string' as const,
+    })
+    .option('read-first-only', {
+      default: false,
+      describe: 'Only READ FIRST of each repo, and the command for the rest',
+      type: 'boolean' as const,
+    })
+    .option('ledger-only', {
+      default: false,
+      describe:
+        'Only the branch ledger: no fetch, sessions, questions, beads or device',
+      type: 'boolean' as const,
+    })
+    .option('fetch', {
+      default: true,
+      describe:
+        'Fetch origin first (--no-fetch skips it; so does GIT_OPTIONAL_LOCKS=0)',
+      type: 'boolean' as const,
+    })
+    .option('beads-at', {
+      describe: "<repo>=<rev>: read that repo's beads export at a commit",
+      type: 'string' as const,
+    })
+    .option('from-prompt', {
+      default: false,
+      describe:
+        'Read a message on stdin and print READ FIRST of the ~/Dev repos it names',
+      type: 'boolean' as const,
+    })
     .option('content', {
       default: true,
       describe: 'Run per-commit content proofs (local, thorough)',
@@ -753,17 +885,28 @@ type StatusArgs = ArgsOf<typeof statusBuilder>;
  * (39co9.5 R3) without going through a parser.
  */
 export interface StatusRunArgs {
+  /** One value, or an array when the flag was repeated. */
+  about?: string[] | string;
   all?: boolean;
+  beadsAt?: string[] | string;
   checkouts: boolean;
   content: boolean;
+  fetch?: boolean;
+  fromPrompt?: boolean;
   includeArchive?: boolean;
   json?: boolean;
+  /** Only the branch ledger, as `status` printed before home-base-5igc3.116. */
+  ledgerOnly: boolean;
   mergePreview: boolean;
   messageChars: number;
   overlaps: boolean;
   pairCap: number;
   prs: boolean;
-  repo: string;
+  readFirstOnly?: boolean;
+  /** `--repo`, only when it was typed: beside `repos` it is refused. */
+  repo?: string;
+  /** Repos named after `status`: names under ~/Dev, or paths. */
+  repos?: readonly string[];
   sessions: boolean;
   sessionsDays: number;
   sinceDays?: number;
@@ -772,18 +915,48 @@ export interface StatusRunArgs {
   yaml?: boolean;
 }
 
-/** `repo-status status`, start to finish. Returns the exit code. */
-export async function runStatus(args: StatusRunArgs): Promise<number> {
+const listOf = (value: string[] | string | undefined): string[] =>
+  value == null ? [] : [value].flat().map(String);
+
+/** Flags that contradict each other, or need a value. Null when there are none. */
+function statusUsageProblem(args: StatusRunArgs): string | null {
+  const structured = args.json === true || args.yaml === true;
+  const named = args.repos ?? [];
   if (args.json === true && args.yaml === true) {
-    console.error(
-      '--json and --yaml select different renderings; pass at most one',
-    );
-    return 2;
+    return '--json and --yaml select different renderings; pass at most one';
   }
-  const report = buildReport({
+  if (listOf(args.about).some((a) => a.trim() === '')) {
+    return '--about needs a value';
+  }
+  if (named.length > 0 && args.repo != null) {
+    return 'name the repos after `status`, or pass --repo; not both';
+  }
+  if (args.readFirstOnly === true && structured) {
+    return '--read-first-only prints text; in --json and --yaml it is .facts.readFirst';
+  }
+  const factFlags = [
+    listOf(args.about).length > 0 ? '--about' : '',
+    listOf(args.beadsAt).length > 0 ? '--beads-at' : '',
+    args.readFirstOnly === true ? '--read-first-only' : '',
+    args.fromPrompt === true ? '--from-prompt' : '',
+  ].filter((flag) => flag !== '');
+  if (args.ledgerOnly && factFlags.length > 0) {
+    return `--ledger-only prints only the branch ledger, so ${factFlags.join(' and ')} would do nothing; pass one or the other`;
+  }
+  if (
+    args.fromPrompt === true &&
+    (named.length > 0 || args.repo != null || factFlags.length > 1)
+  ) {
+    return '--from-prompt takes the repos from the message on stdin; pass it alone';
+  }
+  return null;
+}
+
+function reportOptions(args: StatusRunArgs, cwd: string): ReportOptions {
+  return {
     checkouts: args.checkouts,
     content: args.content,
-    cwd: args.repo,
+    cwd,
     excludeArchive: !(args.all === true || args.includeArchive === true),
     mergePreview: args.mergePreview,
     overlaps: args.overlaps,
@@ -793,52 +966,181 @@ export async function runStatus(args: StatusRunArgs): Promise<number> {
       args.all === true ? null : (args.sinceDays ?? DEFAULT_STATUS_SINCE_DAYS),
     submoduleStores: args.submoduleStores,
     submodules: args.submodules,
-  });
-  let sessions: SessionsOutput | null = null;
-  if (args.sessions && report != null) {
-    // LAZY, on purpose: views-run reaches zod, and this module is imported
-    // eagerly by cli.ts (see views-run.ts).
-    const run = await import('./views-run');
-    const section = await run.scanSessionsSection({
-      chars: args.messageChars,
-      days: args.sessionsDays,
-      now: new Date(),
-      repoRoot: report.repo.root,
-    });
-    sessions = {json: run.sessionsJson(section), section};
-  }
-  return emit(
-    report,
-    args.json === true ? 'json' : args.yaml === true ? 'yaml' : 'ledger',
-    sessions,
-  );
+  };
 }
 
+/** `--sessions`' section; null when it was not asked for. */
+async function readSessions(
+  args: StatusRunArgs,
+  report: RepoStatusReport | null,
+): Promise<SessionsOutput | null> {
+  if (!args.sessions || report == null) return null;
+  // LAZY, on purpose: views-run reaches zod, and this module is imported
+  // eagerly by cli.ts (see views-run.ts).
+  const run = await import('./views-run');
+  const section = await run.scanSessionsSection({
+    chars: args.messageChars,
+    days: args.sessionsDays,
+    now: new Date(),
+    repoRoot: report.repo.root,
+  });
+  return {json: run.sessionsJson(section), section};
+}
+
+/** `--ledger-only`: each repo's ledger, and nothing else read. */
+async function runLedgers(
+  args: StatusRunArgs,
+  repos: readonly {input: string; path: string}[],
+  format: Format,
+): Promise<number> {
+  const [first] = repos;
+  if (repos.length === 1 && first != null) {
+    const report = buildReport(reportOptions(args, first.path));
+    return emit(report, format, await readSessions(args, report));
+  }
+  let exitCode = 0;
+  const objects: (object | null)[] = [];
+  for (const [i, {input, path}] of repos.entries()) {
+    const report = buildReport(reportOptions(args, path));
+    const sessions = await readSessions(args, report);
+    if (format === 'ledger') {
+      writeStdoutSync(`${i === 0 ? '' : '\n'}━━ ${input} ━━\n\n`);
+      exitCode = Math.max(exitCode, emit(report, format, sessions));
+      continue;
+    }
+    if (report == null) {
+      console.error(`${input}: ${NO_REPORT}`);
+      objects.push(null);
+      exitCode = 1;
+      continue;
+    }
+    objects.push(
+      sessions == null ? report : {...report, sessions: sessions.json},
+    );
+    for (const note of structuredNotes(report)) console.error(note);
+    exitCode = Math.max(exitCode, exitCodeOf(report));
+  }
+  if (format !== 'ledger') {
+    writeStdoutSync(`${render(objects, format === 'json')}\n`);
+  }
+  return exitCode;
+}
+
+/** `repo-status status`, start to finish. Returns the exit code. */
+export async function runStatus(args: StatusRunArgs): Promise<number> {
+  // Read once, here, before anything in this process sets GIT_OPTIONAL_LOCKS:
+  // the caller's own value decides whether origin is fetched (M3b).
+  const callerEnv = {...process.env};
+  const problem = statusUsageProblem(args);
+  if (problem != null) {
+    console.error(problem);
+    return 2;
+  }
+  if (args.fromPrompt === true) {
+    const {runFromPrompt} = await import('./project-state/full-status');
+    return await runFromPrompt(callerEnv);
+  }
+  const named = args.repos ?? [];
+  const repos: {input: string; path: string}[] = [];
+  if (named.length === 0) {
+    const here = repoOf(args);
+    repos.push({input: here, path: here});
+  } else {
+    const {resolveRepo} = await import('./project-state/args');
+    for (const input of named) {
+      const path = resolveRepo(input);
+      if (!path.ok) {
+        console.error(path.message);
+        return 2;
+      }
+      repos.push({input, path: path.value});
+    }
+  }
+  const format: Format =
+    args.json === true ? 'json' : args.yaml === true ? 'yaml' : 'ledger';
+  if (args.ledgerOnly) return await runLedgers(args, repos, format);
+
+  const {runFullStatus} = await import('./project-state/full-status');
+  const version = getSdkVersion();
+  return await runFullStatus({
+    about: listOf(args.about),
+    beadsAt: listOf(args.beadsAt),
+    callerEnv,
+    fetch: args.fetch !== false,
+    format,
+    ledger: {
+      notes: structuredNotes,
+      object: async (report) => {
+        const sessions = await readSessions(args, report);
+        return sessions == null ? report : {...report, sessions: sessions.json};
+      },
+      options: (path) => reportOptions(args, path),
+      structured: (value) => render(value, format === 'json'),
+      text: async (report) =>
+        renderLedger(report, await readSessions(args, report)),
+    },
+    readFirstOnly: args.readFirstOnly === true,
+    repos,
+    style: outputStyle(),
+    version: version == null ? UNKNOWN_VERSION : `v${version}`,
+  });
+}
+
+const statusHandler = async (
+  args: StatusArgs & {repos?: string[]},
+): Promise<void> => {
+  process.exitCode = await runStatus({
+    about: args.about,
+    all: args.all,
+    beadsAt: args.beadsAt,
+    checkouts: args.checkouts,
+    content: args.content,
+    fetch: args.fetch,
+    fromPrompt: args.fromPrompt,
+    includeArchive: args.includeArchive,
+    json: args.json,
+    ledgerOnly: args.ledgerOnly,
+    mergePreview: args.mergePreview,
+    messageChars: args.messageChars,
+    overlaps: args.overlaps,
+    pairCap: args.pairCap,
+    prs: args.prs,
+    readFirstOnly: args.readFirstOnly,
+    repo: args.repo,
+    repos: args.repos,
+    sessions: args.sessions,
+    sessionsDays: args.sessionsDays,
+    sinceDays: args.sinceDays,
+    submoduleStores: args.submoduleStores,
+    submodules: args.submodules,
+    yaml: args.yaml,
+  });
+};
+
 const statusCommand = {
+  builder: (y: Argv<GlobalArgs>) =>
+    statusBuilder(y).positional('repos', {
+      array: true,
+      describe:
+        'Repos to read: a name under ~/Dev, or a path (default: the current one)',
+      type: 'string' as const,
+    }),
+  command: 'status [repos..]',
+  describe:
+    'What to know before you start work in a repo, then its branch ledger (the default command)',
+  handler: statusHandler,
+};
+
+/**
+ * No subcommand: `status` of the current repo. A command of its own, because an
+ * alias would take repo names too, and `repo-status plan` could then mean a repo
+ * called plan (M2).
+ */
+const bareCommand = {
   builder: statusBuilder,
-  command: ['status', '$0'],
-  describe: 'Per-branch disposition ledger for the repo',
-  handler: async (args: StatusArgs) => {
-    process.exitCode = await runStatus({
-      all: args.all,
-      checkouts: args.checkouts,
-      content: args.content,
-      includeArchive: args.includeArchive,
-      json: args.json,
-      mergePreview: args.mergePreview,
-      messageChars: args.messageChars,
-      overlaps: args.overlaps,
-      pairCap: args.pairCap,
-      prs: args.prs,
-      repo: args.repo,
-      sessions: args.sessions,
-      sessionsDays: args.sessionsDays,
-      sinceDays: args.sinceDays,
-      submoduleStores: args.submoduleStores,
-      submodules: args.submodules,
-      yaml: args.yaml,
-    });
-  },
+  command: '$0',
+  describe: false as const,
+  handler: statusHandler,
 };
 
 const reposBuilder = (y: Argv<GlobalArgs>) =>
@@ -889,7 +1191,7 @@ const branchCommand = {
   handler: (args: BranchArgs) => {
     const report = buildReport({
       content: true,
-      cwd: args.repo,
+      cwd: repoOf(args),
       // The deep-dive is where the full changed-file list belongs, and it is
       // the one place a merge preview is certainly wanted. The pairwise half
       // finds no pairs on a one-branch report and says so.
@@ -967,7 +1269,7 @@ const planCommand = {
     }
     const report = buildReport({
       content: true,
-      cwd: args.repo,
+      cwd: repoOf(args),
       // The plan only ever archives BRANCHES, so submodule state would be
       // computed and then discarded. `status` is where it belongs — and the
       // same goes for the merge preview and the overlap walk, which say how
@@ -1063,7 +1365,7 @@ const applyCommand = {
     }
     const report = buildReport({
       content: true,
-      cwd: args.repo,
+      cwd: repoOf(args),
       // The plan only ever archives BRANCHES, so submodule state would be
       // computed and then discarded. `status` is where it belongs — and the
       // same goes for the merge preview and the overlap walk, which say how
@@ -1113,12 +1415,12 @@ const applyCommand = {
 
     // Local first, and via a separate call: `executePlan` cannot reach the
     // remote group, so the network is touched only on the explicit opt-in.
-    const results = executePlan(plan, args.repo);
+    const results = executePlan(plan, repoOf(args));
     if (args.includeRemote) {
       console.error(
         `archiving ${plan.remote.length} branch(es) on the remote (push, verify, then delete)`,
       );
-      results.push(...executeRemotePlan(plan, args.repo));
+      results.push(...executeRemotePlan(plan, repoOf(args)));
     }
     writeStdoutSync(`${render(results, args.json)}\n`);
   },
@@ -1164,25 +1466,31 @@ function legacyCommand(
 
 /** The shared shape: global options plus every subcommand. */
 function buildRepoStatus(y: Argv): Argv {
-  return y
-    .option('repo', {
-      default: process.cwd(),
-      describe: 'Repository to inspect (defaults to the current directory)',
-      type: 'string',
-    })
-    .option('json', {
-      default: false,
-      describe: 'Emit the same typed object as JSON instead of YAML',
-      type: 'boolean',
-    })
-    .command(statusCommand)
-    .command(reposCommand)
-    .command(branchCommand)
-    .command(planCommand)
-    .command(applyCommand)
-    .command(legacyCommand('plan', LEGACY_PLAN_MESSAGE))
-    .command(legacyCommand('apply', LEGACY_APPLY_MESSAGE))
-    .demandCommand(0);
+  return (
+    y
+      // NO yargs `default`: it lands in `argv` like a typed flag, so
+      // `status <repo> --repo .` could not be told from `status <repo>`, and the
+      // flag was ignored without a word. `repoOf` applies the default.
+      .option('repo', {
+        defaultDescription: 'the current directory',
+        describe: 'Repository to inspect',
+        type: 'string',
+      })
+      .option('json', {
+        default: false,
+        describe: 'Emit the same typed object as JSON instead of YAML',
+        type: 'boolean',
+      })
+      .command(statusCommand)
+      .command(bareCommand)
+      .command(reposCommand)
+      .command(branchCommand)
+      .command(planCommand)
+      .command(applyCommand)
+      .command(legacyCommand('plan', LEGACY_PLAN_MESSAGE))
+      .command(legacyCommand('apply', LEGACY_APPLY_MESSAGE))
+      .demandCommand(0)
+  );
 }
 
 /** Mount the whole group under a host CLI (`justin-sdk repo-status …`). */
@@ -1192,13 +1500,26 @@ export const repoStatusCommand = {
       y.usage(`$0 repo-status <command> [options]\n\n${TOP_NARRATIVE}`),
     ),
   command: 'repo-status',
-  describe: 'Per-branch reconcile ledger for one git repository',
+  describe:
+    'What to know about a repo before you start work in it: READ FIRST, sessions, questions, beads, and a ledger of every branch',
   handler: () => {
     // Subcommand handlers do the work; `$0` maps to `status`.
   },
 };
 
 export async function runCli(argv: string[]): Promise<number> {
+  // Before yargs, which reads `--help=<value>` as "no help" and runs the
+  // ledger (home-base-5igc3.115 D2). The mounted form is answered in cli.ts.
+  const help = answerHelpValue({
+    argv: hideBin(argv),
+    summary: REPO_STATUS_SUMMARY,
+    tool: 'repo-status',
+  });
+  if (help != null) {
+    if (help.stdout !== '') writeStdoutSync(help.stdout);
+    if (help.stderr !== '') console.error(help.stderr.trim());
+    return help.exitCode;
+  }
   // D4's identity contract, applied to the STANDALONE bin only. The mounted
   // `repoStatusCommand` deliberately gets no header of its own: it runs under
   // `justin-sdk`, whose help already carries one, and a second would print two.

@@ -28,7 +28,7 @@ import {join} from 'path';
 import {PR_STATE_NOT_CHECKED} from '../src/repo-status/disposition';
 import {renderReportPretty} from '../src/repo-status/pretty';
 import {buildReport} from '../src/repo-status/report';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, keepObjectsLoose, type Sandbox} from './sandbox';
 
 const CLI = join(import.meta.dir, '../src/repo-status/repo-status.ts');
 
@@ -61,6 +61,7 @@ function buildFixture(sb: Sandbox): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   const base = commit(repo, 'shared.txt', 'original\n', 'initial');
 
   git(repo, ['checkout', '-q', '-b', 'conflicting', base]);
@@ -254,10 +255,14 @@ describe('the ledger rendering', () => {
   test('the ledger is the DEFAULT format; --yaml and --json opt out', () => {
     const repo = buildFixture(track(createSandbox()));
     const run = (extra: string[]): string =>
-      spawnSync('bun', [CLI, 'status', '--repo', repo, '--no-prs', ...extra], {
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).stdout ?? '';
+      spawnSync(
+        'bun',
+        [CLI, 'status', '--ledger-only', '--repo', repo, '--no-prs', ...extra],
+        {
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      ).stdout ?? '';
 
     expect(run([])).toContain('REPO STATUS');
     expect(run(['--yaml'])).toContain('baselineRef:');
@@ -270,7 +275,16 @@ describe('the ledger rendering', () => {
     const repo = buildFixture(track(createSandbox()));
     const run = spawnSync(
       'bun',
-      [CLI, 'status', '--repo', repo, '--no-prs', '--json', '--yaml'],
+      [
+        CLI,
+        'status',
+        '--ledger-only',
+        '--repo',
+        repo,
+        '--no-prs',
+        '--json',
+        '--yaml',
+      ],
       {encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe']},
     );
 
@@ -286,6 +300,7 @@ describe('the ledger rendering', () => {
       [
         CLI,
         'status',
+        '--ledger-only',
         '--repo',
         repo,
         '--no-prs',
@@ -302,7 +317,7 @@ describe('the ledger rendering', () => {
 
   test('the default status run is filtered, and --all is not', () => {
     const repo = buildFixture(track(createSandbox()));
-    const base = [CLI, 'status', '--repo', repo, '--no-prs'];
+    const base = [CLI, 'status', '--ledger-only', '--repo', repo, '--no-prs'];
 
     const filtered = spawnSync('bun', base, {
       encoding: 'utf-8',
@@ -359,6 +374,7 @@ function alsoOnFixture(sb: Sandbox): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   const base = commit(repo, 'shared.txt', 'original\n', 'initial');
   const head = commit(repo, 'second.txt', 'more\n', 'second');
 
@@ -456,6 +472,7 @@ function twoRegressionsFixture(sb: Sandbox): {
   git(sub, ['init', '-q', '-b', 'main']);
   git(sub, ['config', 'user.email', 'test@example.com']);
   git(sub, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(sub);
   const old = commit(sub, 'v.txt', 'old\n', 'old release');
   const recent = commit(sub, 'v.txt', 'new\n', 'new release');
 
@@ -464,6 +481,7 @@ function twoRegressionsFixture(sb: Sandbox): {
   git(parent, ['init', '-q', '-b', 'main']);
   git(parent, ['config', 'user.email', 'test@example.com']);
   git(parent, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(parent);
   commit(parent, 'README.md', 'x\n', 'initial');
   execFileSync(
     'git',

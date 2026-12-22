@@ -304,7 +304,16 @@ function runStatus(
 ): {out: string; status: number} {
   const result = spawnSync(
     'bun',
-    [CLI, 'status', '--repo', repo, '--no-prs', '--no-submodules', ...extra],
+    [
+      CLI,
+      'status',
+      '--ledger-only',
+      '--repo',
+      repo,
+      '--no-prs',
+      '--no-submodules',
+      ...extra,
+    ],
     {
       encoding: 'utf-8',
       env: {...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}`},

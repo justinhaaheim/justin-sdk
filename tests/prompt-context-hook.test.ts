@@ -59,7 +59,7 @@ function deps(
       },
       repoCommand: () => {
         calls.reads.push('repoCommand');
-        return ['bun', 'run', 'project-state', '--from-prompt'];
+        return ['bun', 'run', 'some-tool', '--from-prompt'];
       },
       run: async () => {
         calls.reads.push('run');
@@ -141,14 +141,16 @@ describe('on', () => {
     expect(calls.emitted).toEqual([]);
   });
 
-  test('a command stopped at the limit says so, with the command for the rest', async () => {
+  test('[NC-by-hand] a command stopped at the limit says so, with the command for the rest', async () => {
     const {calls, deps: d} = deps(on(), {
       run: async () =>
         await Promise.resolve({error: null, stdout: '', timedOut: true}),
     });
     await runPromptContext(d);
     expect(calls.emitted[0]).toContain('was not finished in time');
-    expect(calls.emitted[0]).toContain('project-state <repo>');
+    expect(calls.emitted[0]).toContain(
+      'Run bun run justin-sdk repo-status status <repo> for the full state.',
+    );
   });
 
   test('output past 10,000 characters is cut, saying so and naming the command', async () => {
@@ -161,7 +163,9 @@ describe('on', () => {
     const [text] = calls.emitted;
     expect(text?.length).toBeLessThanOrEqual(HOOK_OUTPUT_CAP);
     expect(text).toContain('[cut at 10000 characters');
-    expect(text).toContain('Run project-state <repo> for all of it.');
+    expect(text).toContain(
+      'Run bun run justin-sdk repo-status status <repo> for all of it.',
+    );
     expect(capOutput('short', 'c')).toBe('short');
   });
 });

@@ -1,0 +1,90 @@
+[
+  {
+    "id": "11111111-0000-4000-8000-000000000001",
+    "status": "FINISHED",
+    "platform": "IOS",
+    "buildProfile": "preview",
+    "runtimeVersion": null,
+    "runtime": {
+      "version": "0.19.0"
+    },
+    "appVersion": "0.19.0",
+    "appBuildVersion": "20261205.120000.10",
+    "appIdentifier": "com.example.gardenplanner.preview",
+    "gitCommitHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "completedAt": "2026-12-05T12:00:00.000Z",
+    "createdAt": "2026-12-05T12:00:00.000Z",
+    "expirationDate": "2026-12-19T12:00:00.000Z",
+    "updateChannel": {
+      "name": "preview"
+    },
+    "isForIosSimulator": false,
+    "distribution": "INTERNAL"
+  },
+  {
+    "id": "22222222-0000-4000-8000-000000000002",
+    "status": "FINISHED",
+    "platform": "IOS",
+    "buildProfile": "preview",
+    "runtimeVersion": null,
+    "runtime": {
+      "version": "0.18.0"
+    },
+    "appVersion": "0.18.0",
+    "appBuildVersion": "20261115.120000.20",
+    "appIdentifier": "com.example.gardenplanner.preview",
+    "gitCommitHash": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "completedAt": "2026-11-16T04:00:00.000Z",
+    "createdAt": "2026-11-16T03:00:00.000Z",
+    "expirationDate": "2026-11-30T03:00:00.000Z",
+    "updateChannel": {
+      "name": "preview"
+    },
+    "isForIosSimulator": false,
+    "distribution": "INTERNAL"
+  },
+  {
+    "id": "33333333-0000-4000-8000-000000000003",
+    "status": "ERRORED",
+    "platform": "IOS",
+    "buildProfile": "preview",
+    "runtimeVersion": null,
+    "runtime": {
+      "version": "0.17.0"
+    },
+    "appVersion": "0.17.65",
+    "appBuildVersion": "20261106.120000.30",
+    "appIdentifier": "com.example.gardenplanner.preview",
+    "gitCommitHash": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "completedAt": "2026-11-06T15:00:00.000Z",
+    "createdAt": "2026-11-06T15:00:00.000Z",
+    "expirationDate": "2026-11-20T15:00:00.000Z",
+    "updateChannel": {
+      "name": "preview"
+    },
+    "isForIosSimulator": false,
+    "distribution": "INTERNAL"
+  },
+  {
+    "id": "44444444-0000-4000-8000-000000000004",
+    "status": "FINISHED",
+    "platform": "IOS",
+    "buildProfile": "development",
+    "runtimeVersion": null,
+    "runtime": {
+      "version": "0.15.0"
+    },
+    "appVersion": "0.16.0",
+    "appBuildVersion": "20261020.120000.40",
+    "appIdentifier": "com.example.gardenplanner.dev",
+    "gitCommitHash": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    "completedAt": "2026-10-21T05:00:00.000Z",
+    "createdAt": "2026-10-21T05:00:00.000Z",
+    "expirationDate": "2026-11-04T05:00:00.000Z",
+    "updateChannel": {
+      "name": "development"
+    },
+    "isForIosSimulator": false,
+    "distribution": "INTERNAL"
+  }
+]

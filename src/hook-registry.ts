@@ -255,7 +255,7 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
       {event: 'PostToolBatch', matcher: NO_MATCHER},
     ],
   ),
-  // project-state on every mayor prompt (home-base-5igc3.113.6, D11 of
+  // READ FIRST on every mayor prompt (home-base-5igc3.113.6, D11 of
   // home-base-5igc3.113): runs the command componentConfig["prompt-context"]
   // names (home-base only), in a mayor session, once the user switch
   // `everyMayorMessage` in ~/.config/project-state/config.json is true. Off

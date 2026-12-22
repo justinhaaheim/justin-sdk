@@ -596,6 +596,8 @@ export function readCheckouts(
   repo: string,
   baseline: {name: string; sha: string},
   knownStates: ReadonlyMap<string, WorktreeState>,
+  /** Read only the checkouts this accepts; every one when it is left out. */
+  wanted: (entry: PorcelainWorktree) => boolean = () => true,
 ): CheckoutsReport {
   const failures: string[] = [];
   const list = gitRead(repo, ['worktree', 'list', '--porcelain']);
@@ -617,17 +619,21 @@ export function readCheckouts(
   // One read and one comparison of each commit's beads file.
   const beadsMemo = newBranchBeadsMemo();
   return {
-    checkouts: entries.map((entry, index) =>
-      readCheckoutFacts(
-        repo,
-        entry,
-        index === 0,
-        baseline.name,
-        baselineBeads,
-        knownStates,
-        sharedExports,
-        beadsMemo,
-      ),
+    checkouts: entries.flatMap((entry, index) =>
+      wanted(entry)
+        ? [
+            readCheckoutFacts(
+              repo,
+              entry,
+              index === 0,
+              baseline.name,
+              baselineBeads,
+              knownStates,
+              sharedExports,
+              beadsMemo,
+            ),
+          ]
+        : [],
     ),
     failures,
   };

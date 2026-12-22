@@ -36,7 +36,7 @@ import {revParseBatchArgs, splitRevParseBatch} from '../git-rev-parse-batch';
 const DEFAULT_SINCE_DAYS = 30;
 
 /**
- * The default age window for `repo-status status`, in days; project-state
+ * The default age window for `repo-status status`, in days; READ FIRST
  * names the same window (home-base-5igc3.113.10 F3).
  *
  * NINETY, not core's thirty. The two gates answer different questions: the
@@ -420,8 +420,8 @@ export function countDivergence(
 
 /**
  * THE DEFAULT FILTERS' ONE RULE (archive/ and the age window, with the
- * worktree exemption), shared with home-base's project-state so the two
- * cannot drift (home-base-5igc3.113.10 F3).
+ * worktree exemption), shared with the sections of project-state/ so the
+ * two cannot drift (home-base-5igc3.113.10 F3).
  *
  * A CHECKED-OUT BRANCH IS NEVER HIDDEN, by either filter. Something is
  * standing in it right now, which is the strongest available signal that it is
@@ -571,7 +571,7 @@ export function buildCoreInventory(opts: CoreOptions): CoreInventory | null {
     candidates = [];
     for (const tip of tips) {
       if (tip.name === baselineRef) continue;
-      // One rule, shared with project-state: `defaultFilterVerdict`.
+      // One rule, shared with project-state/: `defaultFilterVerdict`.
       const verdict = defaultFilterVerdict(tip, {
         ageOutWorktrees: opts.ageOutWorktrees === true,
         currentBranch,

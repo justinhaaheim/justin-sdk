@@ -2,12 +2,13 @@
  * `prompt-context hook` (UserPromptSubmit; home-base-5igc3.113.6, design D11
  * of home-base-5igc3.113): on a prompt to a mayor session, run the command the
  * repo config names, with the prompt on stdin, and pass what it prints to
- * Claude through `emitHookOutput`. Home-base names `bun run project-state
- * --from-prompt`; other repos name none.
+ * Claude through `emitHookOutput`. Home-base names `bun run justin-sdk
+ * repo-status status --from-prompt`; other repos name none.
  *
  * OFF BY DEFAULT, and off costs one small file read: the switch,
  * `{"everyMayorMessage": true}` in `$XDG_CONFIG_HOME/project-state/config.json`
- * (`~/.config/...` when unset), is read FIRST. No file, an unreadable file or
+ * (`~/.config/...` when unset; named after the tool this was built for), is
+ * read FIRST. No file, an unreadable file or
  * any value but `true` is off, and the hook returns there, printing nothing.
  * Justin turns it on after he has seen real output (D11).
  *
@@ -25,6 +26,9 @@ import {join} from 'node:path';
 type Env = Record<string, string | undefined>;
 
 export const SWITCH_KEY = 'everyMayorMessage';
+
+/** What to run by hand when the command failed, was stopped or was cut. */
+const BY_HAND = 'bun run justin-sdk repo-status status <repo>';
 
 /** Claude Code's cap on hook output it passes to Claude. */
 export const HOOK_OUTPUT_CAP = 10_000;
@@ -107,12 +111,12 @@ export async function runPromptContext(deps: PromptContextDeps): Promise<0> {
   const result = await deps.run(command, prompt, root, COMMAND_TIMEOUT_MS);
   let text = result.stdout.trim();
   if (result.timedOut) {
-    text = `${text === '' ? '' : `${text}\n\n`}[${shown} was not finished in time (${COMMAND_TIMEOUT_MS / 1000} s) and was stopped. Run project-state <repo> for the full state.]`;
+    text = `${text === '' ? '' : `${text}\n\n`}[${shown} was not finished in time (${COMMAND_TIMEOUT_MS / 1000} s) and was stopped. Run ${BY_HAND} for the full state.]`;
   } else if (text === '' && result.error != null) {
-    text = `[${shown} failed: ${result.error.slice(0, 300)}. Run project-state <repo> for the full state.]`;
+    text = `[${shown} failed: ${result.error.slice(0, 300)}. Run ${BY_HAND} for the full state.]`;
   }
   if (text === '') return 0;
-  await deps.emit(capOutput(text, 'project-state <repo>'));
+  await deps.emit(capOutput(text, BY_HAND));
   return 0;
 }
 
@@ -212,7 +216,7 @@ export async function runPromptContextHook(): Promise<0> {
         emitHookOutput({
           event: 'UserPromptSubmit',
           forClaude: text,
-          fullTextCommand: 'project-state <repo>',
+          fullTextCommand: BY_HAND,
         });
       },
       env,

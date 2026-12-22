@@ -33,7 +33,7 @@ import {
   measureHiddenUnmerged,
   type RepoStatusReport,
 } from '../src/repo-status/report';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, keepObjectsLoose, type Sandbox} from './sandbox';
 
 const sandboxes: Sandbox[] = [];
 function track(sb: Sandbox): Sandbox {
@@ -99,6 +99,7 @@ function buildFixture(sb: Sandbox): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   const base = commit(repo, 'README.md', 'initial');
 
   branchFrom(repo, base, 'recent-work');
@@ -255,6 +256,7 @@ describe('repo-status default filters', () => {
     git(repo, ['init', '-q', '-b', 'main']);
     git(repo, ['config', 'user.email', 'test@example.com']);
     git(repo, ['config', 'user.name', 'Test']);
+    keepObjectsLoose(repo);
     const base = commit(repo, 'README.md', 'initial');
 
     branchFrom(repo, base, 'feature');
@@ -299,6 +301,7 @@ function buildHiddenSetFixture(
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   const base = commit(repo, 'README.md', 'initial');
 
   branchFrom(repo, base, 'shown-work');
@@ -452,11 +455,15 @@ function runStatus(
   args: string[],
   cwd: string,
 ): {err: string; out: string; status: number | null} {
-  const result = spawnSync('bun', [CLI, 'status', '--no-prs', ...args], {
-    cwd,
-    encoding: 'utf-8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = spawnSync(
+    'bun',
+    [CLI, 'status', '--ledger-only', '--no-prs', ...args],
+    {
+      cwd,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
   return {err: result.stderr, out: result.stdout, status: result.status};
 }
 

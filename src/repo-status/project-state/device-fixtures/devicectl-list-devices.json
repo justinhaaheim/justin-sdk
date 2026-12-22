@@ -1,0 +1,159 @@
+{
+  "info": {
+    "commandType": "devicectl.list.devices",
+    "jsonVersion": 6,
+    "outcome": "success"
+  },
+  "result": {
+    "devices": [
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A1",
+        "connectionProperties": {
+          "authenticationType": "manualPairing",
+          "isMobileDeviceOnly": false,
+          "lastConnectionDate": "2026-12-21T18:00:00.000Z",
+          "pairingState": "paired",
+          "transportType": "localNetwork",
+          "tunnelState": "disconnected",
+          "tunnelTransportProtocol": "tcp"
+        },
+        "deviceProperties": {
+          "name": "Test iPad",
+          "osVersionNumber": "27.3",
+          "osBuildUpdate": "24X001",
+          "bootState": "booted"
+        },
+        "hardwareProperties": {
+          "deviceType": "iPad",
+          "marketingName": "iPad mini (6th generation)",
+          "platform": "iOS",
+          "productType": "iPad14,1",
+          "reality": "physical",
+          "udid": "00001111-00000000000000A1"
+        }
+      },
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A2",
+        "connectionProperties": {
+          "authenticationType": "manualPairing",
+          "isMobileDeviceOnly": false,
+          "lastConnectionDate": "2026-09-27T23:00:00.000Z",
+          "pairingState": "paired",
+          "tunnelState": "unavailable"
+        },
+        "deviceProperties": {
+          "name": "Test iPhone 13",
+          "osVersionNumber": "26.3",
+          "osBuildUpdate": "23X002",
+          "bootState": null
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "marketingName": "iPhone 13",
+          "platform": "iOS",
+          "productType": "iPhone14,5",
+          "reality": "physical",
+          "udid": "00002222-00000000000000A2"
+        }
+      },
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A3",
+        "connectionProperties": {
+          "authenticationType": "manualPairing",
+          "isMobileDeviceOnly": false,
+          "lastConnectionDate": "2026-09-27T23:00:00.000Z",
+          "pairingState": "paired",
+          "tunnelState": "unavailable"
+        },
+        "deviceProperties": {
+          "name": "Test iPhone 15",
+          "osVersionNumber": "18.2.1",
+          "osBuildUpdate": "22X003",
+          "bootState": null
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "marketingName": "iPhone 15",
+          "platform": "iOS",
+          "productType": "iPhone15,4",
+          "reality": "physical",
+          "udid": "00003333-00000000000000A3"
+        }
+      },
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A4",
+        "connectionProperties": {
+          "authenticationType": "manualPairing",
+          "isMobileDeviceOnly": false,
+          "pairingState": "paired",
+          "tunnelState": "unavailable"
+        },
+        "deviceProperties": {
+          "name": "Test iPhone 16",
+          "osVersionNumber": "27.0",
+          "osBuildUpdate": "24X004",
+          "bootState": null
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "marketingName": null,
+          "platform": "iOS",
+          "productType": "iPhone17,3",
+          "reality": null,
+          "udid": "00004444-00000000000000A4"
+        }
+      },
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A5",
+        "connectionProperties": {
+          "authenticationType": "manualPairing",
+          "isMobileDeviceOnly": false,
+          "lastConnectionDate": "2026-12-21T18:00:00.000Z",
+          "pairingState": "paired",
+          "transportType": "localNetwork",
+          "tunnelState": "disconnected",
+          "tunnelTransportProtocol": "tcp"
+        },
+        "deviceProperties": {
+          "name": "Test iPhone 17",
+          "osVersionNumber": "27.3",
+          "osBuildUpdate": "24X005",
+          "bootState": "booted"
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "marketingName": "iPhone 17",
+          "platform": "iOS",
+          "productType": "iPhone18,3",
+          "reality": "physical",
+          "udid": "00005555-00000000000000A5"
+        }
+      },
+      {
+        "identifier": "00000000-0000-5000-8000-0000000000A6",
+        "connectionProperties": {
+          "authenticationType": "implicit",
+          "isMobileDeviceOnly": false,
+          "lastConnectionDate": "2026-11-10T11:00:00.000Z",
+          "pairingState": "paired",
+          "transportType": "sameMachine",
+          "tunnelState": "disconnected"
+        },
+        "deviceProperties": {
+          "name": "Test Watch",
+          "osVersionNumber": "27.0",
+          "osBuildUpdate": "24X006",
+          "bootState": "shutdown"
+        },
+        "hardwareProperties": {
+          "deviceType": "appleWatch",
+          "marketingName": "Apple Watch Series 10 (46mm)",
+          "platform": "watchOS",
+          "productType": "Watch7,9",
+          "reality": "simulated",
+          "udid": "00000000-0000-5000-8000-0000000000A6"
+        }
+      }
+    ]
+  }
+}

@@ -113,6 +113,9 @@ export const forensicsCommand: CommandModule = {
             checkouts: true,
             content: true,
             json: argv.json,
+            // This retired name keeps printing what it always printed
+            // (home-base-5igc3.116 M9).
+            ledgerOnly: true,
             mergePreview: true,
             messageChars: argv.chars,
             overlaps: true,

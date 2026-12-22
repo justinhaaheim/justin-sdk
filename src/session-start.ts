@@ -35,12 +35,15 @@
  * WHAT GOES WHERE (M2, M3). `systemMessage` is for JUSTIN: the one-line
  * status header, the repo-rules drift advice, the conditional rule modules that
  * apply to this repo (or "none"), and doctor's report. `additionalContext` is
- * for CLAUDE and now carries only rule text, and only in a repo that does not
- * carry its own rules artifact. Everything Claude gets is mirrored into
- * `systemMessage` by `src/hook-output.ts`, the one place hook JSON is built.
+ * for CLAUDE and carries rule text, only in a repo that does not carry its own
+ * rules artifact, and the summaries of the tools the repo lists
+ * (tool-summaries.ts, home-base-5igc3.115), only in a repo that lists some.
+ * Everything Claude gets is mirrored into `systemMessage` by
+ * `src/hook-output.ts`, the one place hook JSON is built.
  */
 
 import type {EnvLike} from './thread/paths';
+import type {ToolSummariesBlock} from './tool-summaries';
 
 import {execFileSync} from 'child_process';
 import {existsSync} from 'fs';
@@ -370,9 +373,15 @@ function conditionalModulesSection(args: {
  */
 export function composeSessionStart(
   projectRoot: string,
-  options: {firstPrompt: ArmResult; userLevel: boolean},
+  options: {
+    firstPrompt: ArmResult;
+    /** The tools' own summaries (home-base-5igc3.115), or null for none. */
+    toolSummaries?: ToolSummariesBlock | null;
+    userLevel: boolean;
+  },
 ): SessionStartMessage {
   const {firstPrompt, userLevel} = options;
+  const toolSummaries = options.toolSummaries ?? null;
   const RULES_FILE = rulesFilePath();
   const stamp = readDeployedStamp(RULES_FILE);
   const fileMissing = stamp == null;
@@ -470,7 +479,12 @@ export function composeSessionStart(
       const formatted = prettierMarkdown(rules);
       if (formatted.status !== 'failed') rules = formatted.markdown;
     }
-    return [rules, repoState].filter((b) => b.length > 0).join('\n\n');
+    // The summaries are measured with the rest, so rule modules give way to
+    // them (home-base-5igc3.115 D7). First, so the 40-line mirror always shows
+    // them to Justin and what it cuts is what fullTextCommand prints.
+    return [toolSummaries?.forClaude ?? '', rules, repoState]
+      .filter((b) => b.length > 0)
+      .join('\n\n');
   };
   const fit = fitToBudget(injected?.modules ?? [], composeForClaude);
   const forClaude = fit.text;
@@ -562,6 +576,7 @@ export function composeSessionStart(
       `⚠️ the injection is ${forClaude.length} characters, over the ${SESSION_START_INJECTION_BUDGET}-character budget even with every rule module left out`,
     );
   }
+  parts.push(...(toolSummaries?.problems ?? []));
   // Same for the repo state: where it went, or why it did not go there.
   parts.push(
     firstPrompt.ok
@@ -584,17 +599,22 @@ export function composeSessionStart(
     suppressed: suppressRuleText,
   })}`;
 
-  return {
-    forClaude,
-    forJustin,
-    fullTextCommand:
-      forClaude === ''
-        ? null
-        : sdkCommand(
-            fileMissing ? 'prime --full' : 'prime --partition conditional',
-            userLevel,
-          ),
-  };
+  let fullTextCommand: string | null = null;
+  if (toolSummaries != null && injected == null) {
+    // The summaries and no rule text, so no rules command would be true. A cut
+    // mirror then hides the repo state, or further summaries, which no one
+    // command prints.
+    if (repoState !== '') {
+      fullTextCommand = sdkCommand('repo-state', userLevel);
+    }
+  } else if (forClaude !== '') {
+    fullTextCommand = sdkCommand(
+      fileMissing ? 'prime --full' : 'prime --partition conditional',
+      userLevel,
+    );
+  }
+
+  return {forClaude, forJustin, fullTextCommand};
 }
 
 /**
@@ -664,7 +684,22 @@ export async function runSessionStart(
     options.payload !== undefined ? options.payload : readHookPayload();
   const firstPrompt = armForSession(projectRoot, payload, userLevel);
 
-  const message = composeSessionStart(projectRoot, {firstPrompt, userLevel});
+  // home-base-5igc3.115: what the repo's own tools say about themselves. Loaded
+  // lazily: it reaches health-notices, like doctor-warn-once below. An
+  // unenrolled repo has no config file, so it can list no tools.
+  const {collectToolSummaries, startWantsToolSummaries} = await import(
+    './tool-summaries'
+  );
+  const toolSummaries =
+    !userLevel && startWantsToolSummaries(payload)
+      ? await collectToolSummaries({env: process.env, projectRoot})
+      : null;
+
+  const message = composeSessionStart(projectRoot, {
+    firstPrompt,
+    toolSummaries,
+    userLevel,
+  });
 
   let forJustin = message.forJustin;
   if (!userLevel) {

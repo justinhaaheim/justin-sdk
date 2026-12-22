@@ -56,7 +56,7 @@ import {
   buildReport,
   type RepoStatusReport,
 } from '../src/repo-status/report';
-import {createSandbox, type Sandbox} from './sandbox';
+import {createSandbox, type Sandbox, keepObjectsLoose} from './sandbox';
 
 const sandboxes: Sandbox[] = [];
 function track(sb: Sandbox): Sandbox {
@@ -109,6 +109,7 @@ function initRepo(sb: Sandbox, name: string): string {
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.email', 'test@example.com']);
   git(repo, ['config', 'user.name', 'Test']);
+  keepObjectsLoose(repo);
   return repo;
 }
 
