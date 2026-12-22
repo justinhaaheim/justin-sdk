@@ -40,23 +40,12 @@ import {
   UNKNOWN_VERSION,
 } from '../sdk-identity';
 import {writeStdoutSync} from '../write-stdout';
+import {DEFAULT_STATUS_SINCE_DAYS} from './core';
 import {DEFAULT_PAIR_CAP} from './overlap';
 import {buildPlan, executePlan, executeRemotePlan, renderPlan} from './plan';
 import {renderReportPretty} from './pretty';
 import {buildReport, type RepoStatusReport} from './report';
 import {renderCheckouts, renderSessions} from './views';
-
-/**
- * The default age window for `status`, in days.
- *
- * NINETY, not core's thirty. The two gates answer different questions: the
- * session-start view asks "what might I be about to duplicate right now", where
- * a month is generous; `status` is what a reconcile reads, and a branch left
- * alone for two months is exactly the kind of thing a reconcile exists to find.
- * Anything with a worktree is exempt at any age, and `--all` removes the window
- * entirely.
- */
-const DEFAULT_STATUS_SINCE_DAYS = 90;
 
 const TOP_NARRATIVE = `
 TYPICAL USAGE
@@ -270,8 +259,10 @@ AFTER the ledger, and only when asked for, so the default ledger is unchanged:
                                      the same, messages uncut (default 400)
 
 Sessions are read from the transcripts under ~/.claude/projects, and LAST
-ACTIVITY is each transcript's last record, never the file's mtime. A session
-started elsewhere that cd'd in is listed by 'repo-status repos', not here.
+ACTIVITY is each transcript's last user or assistant record, never the file's
+mtime, and never a record Claude Code writes into an idle session (a reloaded
+mod's notice, an away summary). A session started elsewhere that cd'd in is
+listed by 'repo-status repos', not here.
 '--json' and '--yaml' carry both sections whole, messages uncapped.
 
 FORMAT. The readable ledger above is the DEFAULT, for agents as much as for
@@ -295,8 +286,9 @@ paths, upstream and last commit.
 READ ONLY. It reads the transcripts under ~/.claude/projects, the thread beads
 and git; nothing is fetched or written. A repo is its main checkout: sessions in
 its worktrees and subdirectories count toward it. LAST ACTIVITY is each
-transcript's last record, never the file's mtime (cmux's resume touches old
-transcripts).
+transcript's last user or assistant record, never the file's mtime (cmux's
+resume touches old transcripts) and never a record Claude Code writes into an
+idle session (a reloaded mod's notice, an away summary).
 
   repo-status repos                  the last 14 days, repos under ~/Dev
   repo-status repos --days 3         a shorter window
@@ -718,7 +710,8 @@ const statusBuilder = (y: Argv<GlobalArgs>) =>
     })
     .option('sessions-days', {
       default: DEFAULT_SESSION_DAYS,
-      describe: "--sessions' window, by each transcript's last record",
+      describe:
+        "--sessions' window, by each transcript's last user or assistant record",
       type: 'number' as const,
     })
     .option('message-chars', {
@@ -853,7 +846,7 @@ const reposBuilder = (y: Argv<GlobalArgs>) =>
     .epilogue(REPOS_NARRATIVE)
     .option('days', {
       default: DEFAULT_SESSION_DAYS,
-      describe: "Window, by each transcript's last record",
+      describe: "Window, by each transcript's last user or assistant record",
       type: 'number' as const,
     })
     .option('root', {

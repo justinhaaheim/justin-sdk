@@ -79,6 +79,7 @@ function session(
     sessionId: `s-${n}`,
     testDataMarker: false,
     transcriptPath: `/projects/-dev-life/s-${n}.jsonl`,
+    transcriptTouchedAt: null,
     wrapUpAt: 150_000,
     ...over,
   };

@@ -83,6 +83,10 @@ import {
 } from './defaults';
 import {type ResolvedHandoffConfig, resolveHandoffConfig} from './handoff-knob';
 import {parseSince} from './open-filters';
+import {
+  type ResolvedPermissionCheckConfig,
+  resolvePermissionCheckConfig,
+} from './permission-check-knob';
 import {type ResolvedQuotaConfig, resolveQuotaConfig} from './quota-knob';
 import {
   type ResolvedRunApprovedConfig,
@@ -264,6 +268,12 @@ export interface ResolvedThreadConfig {
   openSince: string;
   /** Which layer decided `openSince`. */
   openSinceSource: ThreadConfigSource;
+  /**
+   * `componentConfig.thread.permissionCheck` (home-base-8etk4.1): whether
+   * `thread ask` refuses a P0 that only asks permission to merge, push,
+   * publish or leave a worktree. Default off; see permission-check-knob.ts.
+   */
+  permissionCheck: ResolvedPermissionCheckConfig;
   /**
    * D-PINS (home-base-yukaf.9): repo folder names listed first in every
    * by-repo view, in order. A value that is not a list of non-empty strings
@@ -774,6 +784,27 @@ export function resolveThreadConfig(
     problems,
   );
 
+  // home-base-8etk4.1: whether `thread ask` checks a P0 for a permission that
+  // needs no asking. A file that could not be read is handed on as such, not
+  // left out, because the check must say when it could not read its switch.
+  const permissionCheck = resolvePermissionCheckConfig(
+    [
+      {name: 'user' as const, outcome: user},
+      {name: 'project' as const, outcome: project},
+    ].map(({name, outcome}) =>
+      isConfigProblem(outcome)
+        ? {name, unreadable: describeConfigOutcome(outcome)}
+        : {
+            name,
+            section:
+              outcome.status === 'ok'
+                ? threadSectionIn(outcome.config)?.permissionCheck
+                : undefined,
+          },
+    ),
+    problems,
+  );
+
   // home-base-qzftf.42.1: whether `thread continue-request` may write, the
   // same way (only the user file can turn it on).
   const continueOnAnswers = resolveContinueOnAnswersConfig(
@@ -851,6 +882,7 @@ export function resolveThreadConfig(
     nudgeSource: nudge.source,
     openSince,
     openSinceSource,
+    permissionCheck,
     pinnedProjects,
     pinnedProjectsSource,
     problems,

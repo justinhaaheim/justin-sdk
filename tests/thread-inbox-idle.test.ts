@@ -67,6 +67,7 @@ function row(
     sessionId: id,
     testDataMarker: false,
     transcriptPath: `/projects/-dev-app/${id}.jsonl`,
+    transcriptTouchedAt: null,
     wrapUpAt: 150_000,
   };
   const verdict = untrackedVerdict(s, NOW);

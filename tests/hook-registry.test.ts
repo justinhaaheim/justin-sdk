@@ -11,6 +11,7 @@ import {join} from 'path';
 import {
   FILE_AUDIT_HOOK_COMMAND,
   FILE_AUDIT_HOOK_EVENT,
+  PROMPT_CONTEXT_HOOK_COMMAND,
   QUIET_HOOK_COMMAND,
   QUIET_HOOK_EVENTS,
   REPO_STATE_HOOK_COMMAND,
@@ -83,6 +84,9 @@ describe('the registry says what the installers write', () => {
     expect(byId('thread drafts hook').command).toBe(THREAD_DRAFTS_HOOK_COMMAND);
     expect(byId('file-audit hook').command).toBe(FILE_AUDIT_HOOK_COMMAND);
     expect(byId('quiet hook').command).toBe(QUIET_HOOK_COMMAND);
+    expect(byId('prompt-context hook').command).toBe(
+      PROMPT_CONTEXT_HOOK_COMMAND,
+    );
   });
 
   // home-base-9uobg.2 (D3, D25): quiet mode's session notice is base-setup's,
@@ -310,6 +314,8 @@ describe('selectHandlers', () => {
     expect(ids(['base-setup'], 'UserPromptSubmit')).toEqual([
       'repo-state --hook',
       'quiet hook',
+      // home-base-5igc3.113.6: base-setup's, every prompt; off, one file read.
+      'prompt-context hook',
     ]);
     expect(ids(['base-setup', 'thread-hooks-setup'], 'Stop')).toEqual([
       'thread capture',

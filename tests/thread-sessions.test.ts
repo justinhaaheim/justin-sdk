@@ -97,6 +97,7 @@ function untracked(
     sessionId: `u-${n}`,
     testDataMarker: false,
     transcriptPath: `/projects/-dev-garden-tools/u-${n}.jsonl`,
+    transcriptTouchedAt: null,
     wrapUpAt: 150_000,
     ...over,
   };

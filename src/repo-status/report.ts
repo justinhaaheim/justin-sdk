@@ -29,6 +29,7 @@ import {
   type CommitVerdict,
   countUnmergedByPatchId,
   proveContentOnBaseline,
+  withPathLookupMemo,
 } from './content';
 import {buildCoreInventory} from './core';
 import {decideDisposition, type Disposition} from './disposition';
@@ -46,8 +47,11 @@ import {
 import {
   EMPTY_PR_INDEX,
   fetchPullRequests,
+  openPullRequests,
   prForBranch,
   type PrIndex,
+  prsForBranch,
+  type PullRequest,
 } from './prs';
 import {
   buildSubmoduleInventory,
@@ -109,6 +113,49 @@ export interface PrSummary {
   url: string;
 }
 
+/** One PR on a branch row when `allPrs` asked for every one (home-base-5igc3.113.1). */
+export interface PrDetail extends PrSummary {
+  title: string;
+}
+
+/** One open PR in the report's `openPrs`, with the head branch it came from. */
+export interface OpenPr extends PrDetail {
+  headRefName: string;
+}
+
+/**
+ * Every OPEN PR in the index (`allPrs`), drafts included, whether or not its
+ * head branch has a row here. `indexCount` reaching `indexLimit` means the one
+ * `gh pr list` was cut off, and an older open PR may be missing from `prs`.
+ */
+export interface OpenPrList {
+  indexCount: number;
+  indexLimit: number;
+  prs: OpenPr[];
+}
+
+function prDetail(pr: PullRequest): PrDetail {
+  return {
+    baseRefName: pr.baseRefName,
+    isDraft: pr.isDraft,
+    number: pr.number,
+    state: pr.state,
+    title: pr.title,
+    url: pr.url,
+  };
+}
+
+/** The report's `openPrs`: null when the index was not read. */
+function openPrList(index: PrIndex): OpenPrList | null {
+  const open = openPullRequests(index);
+  if (open == null || index.listed == null) return null;
+  return {
+    indexCount: index.listed.count,
+    indexLimit: index.listed.limit,
+    prs: open.map((pr) => ({...prDetail(pr), headRefName: pr.headRefName})),
+  };
+}
+
 export interface BranchRow {
   /**
    * Kept because it is the standard metric and reads fine — but see `why`.
@@ -132,11 +179,17 @@ export interface BranchRow {
    * How many files this branch changed relative to its merge base with the
    * baseline — the cheapest available proxy for how big a merge this is. Null
    * when not computed or not readable; the LIST lives on `changedFiles`, and
-   * only in the `branch` deep-dive.
+   * only in the `branch` deep-dive or with `keepChangedFiles`.
    */
   changedFileCount: number | null;
-  /** Same: the full changed-file list is deep-dive detail, not ledger material. */
-  changedFiles?: string[];
+  /**
+   * The full changed-file list: deep-dive detail, not ledger material. Absent
+   * unless the `branch` deep-dive or `keepChangedFiles` asked. With
+   * `keepChangedFiles` it is on EVERY row: null when the list was not read (an
+   * unmeasured divergence, or a failed diff), and `[]` derived without a git
+   * call when the branch has no unique commits, as `changedFileCount` is 0.
+   */
+  changedFiles?: string[] | null;
   /** Populated only by the `branch` deep-dive, which is where detail belongs. */
   commits?: CommitVerdict[];
   disposition: Disposition;
@@ -178,6 +231,13 @@ export interface BranchRow {
   mergeShape: MergeShape;
   name: string;
   pr: PrSummary | null;
+  /**
+   * EVERY PR whose head is this branch, newest first (`allPrs`): `pr` above is
+   * the one most decisive for the disposition, MERGED first, so a newer open or
+   * draft PR can hide behind it. Absent unless asked; NULL when PR data was not
+   * read, which is "PR not checked", never "no PR".
+   */
+  prs?: PrDetail[] | null;
   provenSafe: boolean;
   /**
    * Where else this branch exists. Null means NO remote has it — the branch is
@@ -257,6 +317,11 @@ export interface RepoStatusReport {
   };
   enumerationFailures?: EnumerationFailure[];
   /**
+   * Every open and draft PR in the index (`allPrs`). Absent unless asked; NULL
+   * when PR data was not read (`enrichments.prsUnavailableReason` says why).
+   */
+  openPrs?: OpenPrList | null;
+  /**
    * What the walk DROPPED before `branches` was built. Always present, so a
    * short ledger can never be mistaken for a small repo (home-base-qyu1.33.1).
    */
@@ -315,6 +380,18 @@ export interface RepoStatusReport {
 
 export interface ReportOptions {
   /**
+   * Put every PR of each branch on its row (`prs`) and every open or draft PR
+   * on the report (`openPrs`), titles included (home-base-5igc3.113.1, D7).
+   * Reads nothing more: the one `gh pr list` already returns them all. Off by
+   * default, so the default object is unchanged.
+   */
+  allPrs?: boolean;
+  /**
+   * Keep every uncommitted path in each worktree state (`paths`), not only the
+   * five samples. Off by default.
+   */
+  allUncommittedPaths?: boolean;
+  /**
    * Read every checkout's own facts into `checkouts` (home-base-39co9.5). A few
    * git reads per checkout; off by default.
    */
@@ -329,6 +406,13 @@ export interface ReportOptions {
    * callers that must see every branch — get the full set without asking.
    */
   excludeArchive?: boolean;
+  /**
+   * Publish each row's changed-file list as `changedFiles` (home-base-
+   * 5igc3.113.1, D7). The lists are read whether or not `overlaps` is on, one
+   * `git diff --name-only` per branch with unique work, the same read the
+   * overlaps already make. Off by default.
+   */
+  keepChangedFiles?: boolean;
   /**
    * Run `git merge-tree` per branch with unique work: one cheap local call each
    * (~0.1s), answering whether the merge applies cleanly.
@@ -383,8 +467,10 @@ function buildRow(
   baselineSha: string,
   cwd: string,
   ctx: {
+    allPrs: boolean;
     changed: ChangedFileSet | null;
     content: boolean;
+    keepChangedFiles: boolean;
     lastWork: LastWork | null;
     mergePreview: boolean;
     only: string | undefined;
@@ -441,9 +527,14 @@ function buildRow(
     // zero" distinguishable from "not measured", which a blank is not.
     changedFileCount:
       ctx.changed?.count ?? (branch.divergence?.ahead === 0 ? 0 : null),
-    ...(ctx.only != null && ctx.changed?.files != null
-      ? {changedFiles: ctx.changed.files}
-      : {}),
+    ...(ctx.keepChangedFiles
+      ? {
+          changedFiles:
+            ctx.changed?.files ?? (branch.divergence?.ahead === 0 ? [] : null),
+        }
+      : ctx.only != null && ctx.changed?.files != null
+        ? {changedFiles: ctx.changed.files}
+        : {}),
     ...(ctx.only != null && proof != null
       ? {commits: proof.uniqueCommits}
       : {}),
@@ -464,6 +555,9 @@ function buildRow(
             url: pr.url,
           }
         : null,
+    ...(ctx.allPrs
+      ? {prs: prsForBranch(ctx.prIndex, branch.name)?.map(prDetail) ?? null}
+      : {}),
     provenSafe,
     remote: branch.remote,
     tipSha: branch.tipSha,
@@ -475,10 +569,13 @@ function buildRow(
 
 export function buildReport(opts: ReportOptions): RepoStatusReport | null {
   const {
+    allPrs = false,
+    allUncommittedPaths = false,
     checkouts = false,
     content = true,
     cwd,
     excludeArchive = false,
+    keepChangedFiles = false,
     mergePreview = true,
     only,
     overlaps = true,
@@ -540,7 +637,7 @@ export function buildReport(opts: ReportOptions): RepoStatusReport | null {
   // footprint of its own to compare, and one with an unmeasured divergence has
   // already failed the walk this would repeat.
   const changedByBranch = new Map<string, ChangedFileSet>();
-  if (overlaps) {
+  if (overlaps || keepChangedFiles) {
     for (const branch of selected ?? []) {
       if (branch.divergence == null || branch.divergence.ahead === 0) continue;
       changedByBranch.set(
@@ -555,7 +652,10 @@ export function buildReport(opts: ReportOptions): RepoStatusReport | null {
   // One `git status` per CHECKOUT, not per branch — several branches can share
   // none and no worktree is inspected twice.
   const worktreeStates = worktreeState
-    ? readWorktreeStates((inventory.worktrees ?? []).map((w) => w.path))
+    ? readWorktreeStates(
+        (inventory.worktrees ?? []).map((w) => w.path),
+        {allPaths: allUncommittedPaths},
+      )
     : new Map();
 
   // Submodule paths for the merge preview's gitlink check. Taken from the
@@ -566,27 +666,33 @@ export function buildReport(opts: ReportOptions): RepoStatusReport | null {
     ? submoduleInventory.entries.map((e) => e.path)
     : [];
 
-  const rows: BranchRow[] | null =
-    selected?.map((branch) =>
-      buildRow(branch, inventory.baselineRef, inventory.baselineSha, cwd, {
-        changed: changedByBranch.get(branch.name) ?? null,
-        content,
-        // Only branches with unique work have a "last work" to find; on the rest
-        // the answer is empty by construction and the call would be wasted.
-        lastWork:
-          branch.divergence != null && branch.divergence.ahead > 0
-            ? readLastWork(inventory.baselineSha, branch.tipSha, cwd)
-            : null,
-        mergePreview,
-        only,
-        prIndex,
-        submodulePaths,
-        worktreeState:
-          branch.worktreePath != null
-            ? (worktreeStates.get(branch.worktreePath) ?? null)
-            : null,
-      }),
-    ) ?? null;
+  // Path lookups repeat across rows (the same file on the same baseline), so
+  // they are remembered for this report's rows only (home-base-5igc3.113.2).
+  const rows: BranchRow[] | null = withPathLookupMemo(
+    () =>
+      selected?.map((branch) =>
+        buildRow(branch, inventory.baselineRef, inventory.baselineSha, cwd, {
+          allPrs,
+          changed: changedByBranch.get(branch.name) ?? null,
+          content,
+          keepChangedFiles,
+          // Only branches with unique work have a "last work" to find; on the rest
+          // the answer is empty by construction and the call would be wasted.
+          lastWork:
+            branch.divergence != null && branch.divergence.ahead > 0
+              ? readLastWork(inventory.baselineSha, branch.tipSha, cwd)
+              : null,
+          mergePreview,
+          only,
+          prIndex,
+          submodulePaths,
+          worktreeState:
+            branch.worktreePath != null
+              ? (worktreeStates.get(branch.worktreePath) ?? null)
+              : null,
+        }),
+      ) ?? null,
+  );
 
   // Pairs are built from the rows this report actually SHOWS, so the overlap
   // section is a claim about the ledger above it rather than about some larger
@@ -668,13 +774,17 @@ export function buildReport(opts: ReportOptions): RepoStatusReport | null {
       ),
     },
     overlaps: overlapReport,
+    // Present only when asked for, like `checkouts`.
+    ...(allPrs ? {openPrs: openPrList(prIndex)} : {}),
     repo: {
       baselineRef: inventory.baselineRef,
       baselineSha: inventory.baselineSha,
       currentBranch: inventory.currentBranch,
       defaultBranch: inventory.defaultBranch,
       here: {
-        state: worktreeState ? readWorktreeState(cwd) : null,
+        state: worktreeState
+          ? readWorktreeState(cwd, {allPaths: allUncommittedPaths})
+          : null,
         // MEASURED FROM THE PIN when the branch under the reader's feet IS the
         // baseline. This runs at the END of the walk while the branch table was
         // computed at the start, so it is the half that stayed live in the

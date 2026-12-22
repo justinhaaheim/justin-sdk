@@ -105,8 +105,9 @@ function installHooks(root: string): string[] {
 
 const PER_HANDLER_COMMANDS = HOOK_HANDLERS.map((h) => h.command);
 
-// Per-handler UserPromptSubmit carries 5 entries: repo-state, quiet hook
-// (home-base-9uobg.2), time-check, usage-check and thread capture.
+// Per-handler UserPromptSubmit carries 6 entries: repo-state, quiet hook
+// (home-base-9uobg.2), prompt-context hook (home-base-5igc3.113.6),
+// time-check, usage-check and thread capture.
 
 /**
  * home-base-rtsx1.7: dispatch is the DEFAULT. An absent knob is on; only an
@@ -173,7 +174,7 @@ describe('the knob: absent means on (rtsx1.7)', () => {
   test('a per-handler repo whose config has no hooks key moves to the dispatcher entries on install', () => {
     const root = project({hooks: {dispatch: false}});
     installHooks(root);
-    expect(commands(root, 'UserPromptSubmit')).toHaveLength(5);
+    expect(commands(root, 'UserPromptSubmit')).toHaveLength(6);
 
     // Every consumer config: the key was never written.
     writeFileSync(join(root, 'justin-sdk.config.json'), '{}');
@@ -200,7 +201,7 @@ describe('the knob: absent means on (rtsx1.7)', () => {
     const sandbox = createSandbox();
     sandboxes.push(sandbox);
     installHooks(sandbox.path);
-    expect(commands(sandbox.path, 'UserPromptSubmit')).toHaveLength(5);
+    expect(commands(sandbox.path, 'UserPromptSubmit')).toHaveLength(6);
     for (const event of UNGATED_EVENTS) {
       expect(commands(sandbox.path, event)).not.toContain(
         dispatchCommand(event),
@@ -238,7 +239,7 @@ describe('dispatch on', () => {
   test('switching on takes back each per-handler entry by identity and says so', () => {
     const root = project({hooks: {dispatch: false}});
     installHooks(root);
-    expect(commands(root, 'UserPromptSubmit')).toHaveLength(5);
+    expect(commands(root, 'UserPromptSubmit')).toHaveLength(6);
 
     setDispatch(root, true);
     const lines = installHooks(root);

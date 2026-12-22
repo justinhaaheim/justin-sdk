@@ -999,7 +999,7 @@ describe('install with no hooks key writes the hook dispatcher (home-base-rtsx1.
     // 11, and quiet mode's session hook (home-base-9uobg.2) adds two; 13 with
     // the chain budget's PreToolUse and PostToolBatch entries.
     expect(doctor()).toEqual({
-      message: 'per-handler: 13 SDK hook entries match what install writes',
+      message: 'per-handler: 14 SDK hook entries match what install writes',
       pass: true,
     });
 

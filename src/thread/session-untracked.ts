@@ -284,7 +284,11 @@ export interface UntrackedSession {
    */
   repoTag: string;
   resume: string;
-  /** The main transcript's last record, from the scan: the order's fallback. */
+  /**
+   * The main transcript's last user or assistant record, from the scan
+   * (`TranscriptMessages.lastTimestamp`, home-base-5igc3.113 D8): the
+   * order's fallback.
+   */
   scannedLastAt: string;
   sessionId: string;
   /**
@@ -293,6 +297,12 @@ export interface UntrackedSession {
    */
   testDataMarker: boolean;
   transcriptPath: string;
+  /**
+   * The main transcript's last record of ANY type
+   * (`TranscriptMessages.lastRecordAnyAt`, home-base-5igc3.113.10 F4): when it
+   * was last written to, a message or not. Null when no record carries a time.
+   */
+  transcriptTouchedAt: string | null;
   /** usage-check's wrap-up threshold in its checkout; null = none configured. */
   wrapUpAt: number | null;
 }
@@ -500,18 +510,26 @@ const UNTITLED_PREFIX = '(untitled)';
 const TOUCHED_AFTER_MS = 24 * 60 * 60_000;
 
 /**
- * "3 days ago", from the last CONVERSATION record. The window is
- * repo-status's (the transcript's last record of any kind), and opening an
- * old session writes hook output and bookkeeping records into it without a
- * message (measured 2026-10-15: a session last spoken in on 2026-07-12 was
- * written to on 2026-10-05). So when the transcript was written to more than
- * a day after the last message, the age says both.
+ * "3 days ago", from the last CONVERSATION record. Opening an old session
+ * writes hook output and bookkeeping records into it without a message
+ * (measured 2026-10-15: a session last spoken in on 2026-07-12 was written to
+ * on 2026-10-05), so when the transcript was written to more than a day after
+ * the last message, the age says both. The write time is the last record of
+ * any type (`transcriptTouchedAt`), never `scannedLastAt`, which since
+ * home-base-5igc3.113.3 is a conversation record too (home-base-5igc3.113.10
+ * F4).
  */
-function untrackedAge(session: UntrackedSession, now: Date): string | null {
+export function untrackedAge(
+  session: UntrackedSession,
+  now: Date,
+): string | null {
   const at = Date.parse(untrackedActivityAt(session));
   if (Number.isNaN(at)) return null;
   const words = ageWords(new Date(at), now);
-  const touched = Date.parse(session.scannedLastAt);
+  const touched =
+    session.transcriptTouchedAt == null
+      ? Number.NaN
+      : Date.parse(session.transcriptTouchedAt);
   if (Number.isNaN(touched) || touched - at < TOUCHED_AFTER_MS) return words;
   return `${words}; transcript touched ${ageWords(new Date(touched), now)}`;
 }
@@ -876,6 +894,7 @@ export async function readUntracked(input: {
           fromLog ? (first.value?.text ?? null) : messages.firstUserMessage,
         ),
         transcriptPath: session.transcriptPath,
+        transcriptTouchedAt: messages.lastRecordAnyAt,
         wrapUpAt,
       };
     }),

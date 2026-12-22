@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.90.2",
+  "version": "0.91.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -16,6 +16,7 @@
     "test:parallel:evidence": "bun scripts/test-stall-evidence.ts",
     "test:parallel:negative-control": "bun scripts/test-parallel-negative-control.ts",
     "test:parallel:symbolize": "bun scripts/symbolize-bun-sample.ts",
+    "measure:prompt-context-off": "bun scripts/measure-prompt-context-off.ts",
     "test:transcript-cache:golden": "bun scripts/transcript-cache-golden.ts",
     "test:quiet-hook:controls": "bun scripts/quiet-hook-controls.ts",
     "test:ej8ag5:controls": "bun scripts/negative-controls-ej8ag5.ts",

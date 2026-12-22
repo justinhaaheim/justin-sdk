@@ -436,6 +436,8 @@ describe('the real registry, through the real CLI, without running a handler', (
       'thread drafts hook',
       // home-base-9uobg.2: base-setup's, in every repo; silent with no state.
       'quiet hook',
+      // home-base-5igc3.113.6: base-setup's; off, it reads one file.
+      'prompt-context hook',
     ]);
     expect(body.componentSource).toBe('core');
   });
@@ -470,6 +472,7 @@ describe('the real registry, through the real CLI, without running a handler', (
       'repo-state --hook',
       'time-check',
       'quiet hook',
+      'prompt-context hook',
     ]);
   });
 

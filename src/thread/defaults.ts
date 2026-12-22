@@ -517,6 +517,19 @@ export const RUN_APPROVED_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.permissionCheck (home-base-8etk4.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Off until Justin turns it on: `thread ask` files every valid question, as
+ * before. On, it refuses a P0 that only asks permission to merge, push,
+ * publish or leave a worktree, and prints how to file it anyway.
+ */
+export const PERMISSION_CHECK_DEFAULTS = {
+  enabled: false,
+} as const;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.continueOnAnswers (home-base-qzftf.42.1)
 // ---------------------------------------------------------------------------
 

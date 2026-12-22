@@ -37,13 +37,73 @@ export interface WorktreeState {
   /** Null when `git status` failed — never assume clean. */
   dirty: boolean | null;
   path: string;
-  /** A few of them, for the report. Empty when clean, null when unmeasured. */
+  /**
+   * EVERY uncommitted path, exactly as git reports it (read with `-z`, so no
+   * quoting), and both sides of a rename or copy (home-base-5igc3.113.1, D7).
+   * PRESENT ONLY when `allPaths` asked for it, so the default object is the one
+   * it always was. Null when `git status` failed: never an empty list standing
+   * in for "could not read".
+   */
+  paths?: string[] | null;
+  /**
+   * A few of them, for the report. Empty when clean, null when unmeasured.
+   * With `allPaths` they come from the `-z` read: unquoted, and a rename as
+   * `old -> new`.
+   */
   samplePaths: string[] | null;
   /** Why it could not be read. Null when it could. */
   unreadableReason: string | null;
 }
 
+export interface WorktreeStateOptions {
+  /** Keep the full path list in `paths`, not only the samples. */
+  allPaths?: boolean;
+}
+
 const SAMPLE_CAP = 5;
+
+/**
+ * The environment every `git status` here runs with. GIT_OPTIONAL_LOCKS=0 stops
+ * status from refreshing and rewriting the index of a checkout another session
+ * may be working in (home-base-5igc3.113, D2): this module reads, and a read
+ * must never take that checkout's index.lock.
+ */
+function statusEnv(): NodeJS.ProcessEnv {
+  return {...process.env, GIT_OPTIONAL_LOCKS: '0'};
+}
+
+/** One entry of `git status --porcelain=v1 -z`: its sample text and its paths. */
+interface PorcelainEntry {
+  paths: string[];
+  sample: string;
+}
+
+/**
+ * Parse `--porcelain=v1 -z`. Each entry is `XY <path>`; when X or Y is R or C
+ * the NEXT field is the path it came from (git-status(1), "Porcelain Format
+ * Version 1": with -z the "from" path follows the "to" path).
+ */
+export function parsePorcelainZ(out: string): PorcelainEntry[] {
+  const fields = out.split('\0');
+  const entries: PorcelainEntry[] = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i] ?? '';
+    if (field.length < 4) continue;
+    const code = field.slice(0, 2);
+    const path = field.slice(3);
+    if (/[RC]/u.test(code)) {
+      const from = fields[i + 1] ?? '';
+      i += 1;
+      entries.push({
+        paths: from === '' ? [path] : [from, path],
+        sample: from === '' ? path : `${from} -> ${path}`,
+      });
+      continue;
+    }
+    entries.push({paths: [path], sample: path});
+  }
+  return entries;
+}
 
 /**
  * Read one checkout's uncommitted state.
@@ -56,7 +116,11 @@ const SAMPLE_CAP = 5;
  * `--ignore-submodules=none` so a dirty submodule inside the checkout registers
  * too — in this fleet that is where the live work often is.
  */
-export function readWorktreeState(path: string): WorktreeState {
+export function readWorktreeState(
+  path: string,
+  options: WorktreeStateOptions = {},
+): WorktreeState {
+  const allPaths = options.allPaths === true;
   let out: string;
   try {
     out = execFileSync(
@@ -66,10 +130,14 @@ export function readWorktreeState(path: string): WorktreeState {
         '--porcelain=v1',
         '--untracked-files=normal',
         '--ignore-submodules=none',
+        // `-z` only when every path is wanted: the default read, and so every
+        // default sample, stays byte-identical to what it always was.
+        ...(allPaths ? ['-z'] : []),
       ],
       {
         cwd: path,
         encoding: 'utf-8',
+        env: statusEnv(),
         maxBuffer: 16 * 1024 * 1024,
         stdio: 'pipe',
       },
@@ -80,11 +148,23 @@ export function readWorktreeState(path: string): WorktreeState {
       changedPaths: null,
       dirty: null,
       path,
+      ...(allPaths ? {paths: null} : {}),
       samplePaths: null,
       unreadableReason:
         detail != null && detail.length > 0
           ? detail
           : `\`git -C ${path} status --porcelain\` failed`,
+    };
+  }
+  if (allPaths) {
+    const entries = parsePorcelainZ(out);
+    return {
+      changedPaths: entries.length,
+      dirty: entries.length > 0,
+      path,
+      paths: entries.flatMap((e) => e.paths),
+      samplePaths: entries.slice(0, SAMPLE_CAP).map((e) => e.sample),
+      unreadableReason: null,
     };
   }
   const lines = out.split('\n').filter((l) => l.trim().length > 0);
@@ -101,8 +181,9 @@ export function readWorktreeState(path: string): WorktreeState {
 /** Every checkout's uncommitted state, keyed by path. */
 export function readWorktreeStates(
   paths: string[],
+  options: WorktreeStateOptions = {},
 ): Map<string, WorktreeState> {
-  return new Map(paths.map((p) => [p, readWorktreeState(p)]));
+  return new Map(paths.map((p) => [p, readWorktreeState(p, options)]));
 }
 
 /**

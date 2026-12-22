@@ -98,6 +98,16 @@ if (hookEvent != null) {
   // quiet/hook.ts and the state reader. `quiet hook --help` goes to cli-main.
   const {runQuietHook} = await import('./quiet/hook');
   process.exit(await runQuietHook());
+} else if (
+  argv[0] === 'prompt-context' &&
+  argv[1] === 'hook' &&
+  argv.length === 2
+) {
+  // project-state on every mayor prompt (home-base-5igc3.113.6) runs on EVERY
+  // prompt in every enrolled repo: off, it reads one file and loads nothing
+  // else. `prompt-context hook --help` goes to cli-main.
+  const {runPromptContextHook} = await import('./prompt-context/hook');
+  process.exit(await runPromptContextHook());
 } else if (argv[0] === 'thread' && argv[1] === 'brake' && argv.length === 2) {
   // The quota brake runs on EVERY tool call where the quota is on (home-base-
   // ys9t7.5 D6): its cached path must not load the command tree.

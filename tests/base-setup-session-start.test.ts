@@ -24,6 +24,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
 import {
+  PROMPT_CONTEXT_HOOK_COMMAND,
   QUIET_HOOK_COMMAND,
   REPO_STATE_HOOK_COMMAND,
   SESSION_START_HOOK_COMMAND,
@@ -173,11 +174,13 @@ describe('the UserPromptSubmit repo-state hook base-setup writes', () => {
         hooks: Record<string, unknown[]>;
       };
       // No config file means per-handler entries; quiet mode's session hook
-      // (home-base-9uobg.2) is base-setup's too.
+      // (home-base-9uobg.2) and the prompt-context hook (home-base-5igc3.113.6)
+      // are base-setup's too.
       expect(commandsOf(settings.hooks.UserPromptSubmit ?? [])).toEqual([
         [TIME_CHECK],
         [REPO_STATE_HOOK_COMMAND],
         [QUIET_HOOK_COMMAND],
+        [PROMPT_CONTEXT_HOOK_COMMAND],
       ]);
       expect(commandsOf(settings.hooks.SessionStart ?? [])).toEqual([
         [SESSION_START_HOOK_COMMAND],

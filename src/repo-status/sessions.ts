@@ -14,7 +14,7 @@
  * bead it has, if any.
  *
  * NOTHING HERE READS A TRANSCRIPT ITSELF. Discovery, the mtime pre-filter, the
- * last-record window and the message definitions are `thread backfill`'s
+ * last-conversation-record window and the message definitions are `thread backfill`'s
  * (`discoverSessionFiles`, `scanSessions`, `extractTranscriptMessages`), so
  * "substantive user message" and "last activity" mean exactly what they mean on
  * the thread board.
@@ -238,7 +238,8 @@ function toSessionFacts(
 }
 
 /**
- * Every session whose LAST RECORD falls inside the window, newest first,
+ * Every session whose LAST CONVERSATION RECORD (a user or assistant record,
+ * `TranscriptMessages.lastTimestamp`) falls inside the window, newest first,
  * optionally narrowed to one repo.
  */
 export async function scanRepoSessions(

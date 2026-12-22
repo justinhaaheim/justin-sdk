@@ -26,7 +26,7 @@
  */
 
 import {describe, expect, test} from 'bun:test';
-import {mkdirSync, mkdtempSync, writeFileSync} from 'fs';
+import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {dirname, join} from 'path';
 
@@ -34,11 +34,13 @@ import {
   assistantText,
   buildResumeCommand,
   extractTranscriptMessages,
+  extractTranscriptTurns,
   forEachTranscriptLine,
   projectDirSlug,
   readLastRecordTimestamp,
   stripHarnessNoise,
   substantiveUserText,
+  transcriptMessagesOfBytes,
 } from '../src/thread/transcript-messages';
 
 // P5 (home-base-vzwbj.4.9): hook and system records are written AT the yield,
@@ -87,6 +89,165 @@ describe('readLastRecordTimestamp: conversation records only (P5)', () => {
       {timestamp: '2030-01-01T10:05:02.000Z', type: 'system'},
     ]);
     expect(readLastRecordTimestamp(path).kind).toBe('none');
+  });
+});
+
+// D8 (home-base-5igc3.113, dispatch .113.3): on 2026-12-13 a reloaded mod
+// wrote a `system`/`informational` notice into every open session, and every
+// reader that took the last record of ANY type called that notice "last
+// active" for sessions idle for days. Invented records, in the shapes Claude
+// Code writes after a turn ends. NEGATIVE CONTROLS (recorded on
+// home-base-5igc3.113.3): with the old any-record line back in
+// `messagesFoldLine` and `extractTranscriptTurns`, the four `lastTimestamp`
+// tests fail with the reload's 2030-03-08T10:35:15.000Z; with the type check
+// dropped from `activityTimestamp`, `readLastRecordTimestamp`'s fails too.
+describe('D8 · last active is the last user or assistant record', () => {
+  const LAST_REAL = '2030-03-01T09:05:00.000Z';
+  const RELOAD = '2030-03-08T10:35:15.000Z';
+  const SESSION_ID = '0d8a11ce-0000-4000-8000-000000000113';
+
+  function idleTranscript(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'tm-idle-'));
+    const path = join(dir, `${SESSION_ID}.jsonl`);
+    const base = {
+      cwd: '/tmp/d8-repo',
+      isSidechain: false,
+      sessionId: SESSION_ID,
+    };
+    const records: object[] = [
+      // Not a conversation record, so it opens the span but dates nothing.
+      {
+        ...base,
+        content: 'session opened',
+        subtype: 'informational',
+        timestamp: '2030-03-01T08:59:59.000Z',
+        type: 'system',
+      },
+      {
+        ...base,
+        message: {content: 'Please write the summary.', role: 'user'},
+        timestamp: '2030-03-01T09:00:00.000Z',
+        type: 'user',
+      },
+      {
+        ...base,
+        message: {
+          content: [{text: 'The summary is written.', type: 'text'}],
+          model: 'claude-test',
+          role: 'assistant',
+        },
+        timestamp: LAST_REAL,
+        type: 'assistant',
+      },
+      // A subagent's record in the main file: never this session's activity.
+      {
+        ...base,
+        isSidechain: true,
+        message: {content: [{text: 'helper text', type: 'text'}]},
+        timestamp: '2030-03-01T09:30:00.000Z',
+        type: 'assistant',
+      },
+      {
+        ...base,
+        attachment: {type: 'hook_success'},
+        timestamp: '2030-03-01T09:05:00.500Z',
+        type: 'attachment',
+      },
+      {
+        ...base,
+        subtype: 'stop_hook_summary',
+        timestamp: '2030-03-01T09:05:01.000Z',
+        type: 'system',
+      },
+      {
+        ...base,
+        durationMs: 300_000,
+        subtype: 'turn_duration',
+        timestamp: '2030-03-01T09:05:01.100Z',
+        type: 'system',
+      },
+      {type: 'data-flow-records'},
+      {
+        ...base,
+        content: 'We wrote the summary.',
+        subtype: 'away_summary',
+        timestamp: '2030-03-01T09:08:00.000Z',
+        type: 'system',
+      },
+      {
+        ...base,
+        content:
+          'compact-handoff: reloaded (2 hooks: session.start, turn.complete)',
+        level: 'notice',
+        subtype: 'informational',
+        timestamp: RELOAD,
+        type: 'system',
+      },
+      {type: 'cost-state'},
+      {lastPrompt: 'Please write the summary.', type: 'last-prompt'},
+    ];
+    writeFileSync(
+      path,
+      `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
+    );
+    return path;
+  }
+
+  test('extractTranscriptMessages: lastTimestamp is the last real message, not the reload', () => {
+    expect(extractTranscriptMessages(idleTranscript()).lastTimestamp).toBe(
+      LAST_REAL,
+    );
+  });
+
+  test('lastRecordAnyAt is the last record of any type: the reload (F4)', () => {
+    const path = idleTranscript();
+    expect(extractTranscriptMessages(path).lastRecordAnyAt).toBe(RELOAD);
+    expect(
+      transcriptMessagesOfBytes(readFileSync(path), path).lastRecordAnyAt,
+    ).toBe(RELOAD);
+  });
+
+  test('the transcript cache’s reader (bytes): the same', () => {
+    const path = idleTranscript();
+    expect(
+      transcriptMessagesOfBytes(readFileSync(path), path).lastTimestamp,
+    ).toBe(LAST_REAL);
+  });
+
+  test('extractTranscriptTurns: the same', () => {
+    expect(extractTranscriptTurns(idleTranscript()).lastTimestamp).toBe(
+      LAST_REAL,
+    );
+  });
+
+  test('readLastRecordTimestamp: the same', () => {
+    expect(readLastRecordTimestamp(idleTranscript())).toEqual({
+      at: LAST_REAL,
+      kind: 'found',
+    });
+  });
+
+  test('firstTimestamp still counts any record: the span opens at the first one', () => {
+    expect(extractTranscriptMessages(idleTranscript()).firstTimestamp).toBe(
+      '2030-03-01T08:59:59.000Z',
+    );
+  });
+
+  test('no timestamped conversation record: lastTimestamp is null, never the reload', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tm-idle-none-'));
+    const path = join(dir, `${SESSION_ID}.jsonl`);
+    writeFileSync(
+      path,
+      `${JSON.stringify({
+        content: 'compact-handoff: reloaded',
+        subtype: 'informational',
+        timestamp: RELOAD,
+        type: 'system',
+      })}\n`,
+    );
+    const messages = extractTranscriptMessages(path);
+    expect(messages.lastTimestamp).toBeNull();
+    expect(messages.firstTimestamp).toBe(RELOAD);
   });
 });
 
@@ -401,8 +562,9 @@ describe('K1 · the session facts and the streaming read', () => {
     expect(messages.model).toBe('claude-fable-5-1');
     expect(messages.entrypoint).toBe('cli');
     expect(messages.firstTimestamp).toBe('2026-09-19T10:50:59.000Z');
-    // The last RECORD's stamp — a `system` record here — never the file mtime.
-    expect(messages.lastTimestamp).toBe('2026-09-19T11:28:09.846Z');
+    // The last CONVERSATION record's stamp, never the file mtime, and never
+    // the trailing `system` record's 11:28:09.846Z (home-base-5igc3.113 D8).
+    expect(messages.lastTimestamp).toBe('2026-09-19T11:28:09.000Z');
     // The fixture lives in `tests/fixtures/`, which is nobody's project slug,
     // so the resume command CORRECTLY reports that it may not find the session.
     // Nothing else failed; the last group re-files it properly and gets a clean

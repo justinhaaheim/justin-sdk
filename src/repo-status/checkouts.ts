@@ -349,6 +349,20 @@ export type BranchBeads =
   | {beads: BeadRef[]; kind: 'measured'}
   | {kind: 'no-beads-file'};
 
+/**
+ * What one `readCheckouts` already read about branch beads, so checkouts on
+ * the same commit share it (home-base-5igc3.113.2). Never outlives the call:
+ * the baseline file it was compared with belongs to that call.
+ */
+export interface BranchBeadsMemo {
+  diffs: Map<string, {beads: BeadRef[]; malformed: number}>;
+  reads: Map<string, ReturnType<typeof gitRead>>;
+}
+
+export function newBranchBeadsMemo(): BranchBeadsMemo {
+  return {diffs: new Map(), reads: new Map()};
+}
+
 export interface CheckoutFacts {
   branch: string | null;
   /** Open beads only this branch carries. Null when unmeasured (see failures). */
@@ -389,6 +403,7 @@ export function readCheckoutFacts(
   baselineBeads: string | null | undefined,
   knownStates: ReadonlyMap<string, WorktreeState>,
   sharedExports: SharedExportCache = new Map(),
+  beadsMemo: BranchBeadsMemo = newBranchBeadsMemo(),
 ): CheckoutFacts {
   const failures: string[] = [];
   const facts: CheckoutFacts = {
@@ -444,9 +459,21 @@ export function readCheckoutFacts(
       'branch-only beads: the baseline beads file could not be read',
     );
   } else {
-    const branchBeads = gitRead(repo, ['show', `${head}:${BEADS_PATH}`]);
+    // Many checkouts stand on the same commit (97 of home-base's 301 did on
+    // 2026-12-21), and each read of its 22 MB beads file plus the comparison
+    // cost ~60 ms. A commit's file is fixed, so a successful read or a
+    // missing file is kept for the rest of this `readCheckouts`; any other
+    // failure is read again, as before (home-base-5igc3.113.2).
+    let branchBeads = beadsMemo.reads.get(head);
+    if (branchBeads == null) {
+      branchBeads = gitRead(repo, ['show', `${head}:${BEADS_PATH}`]);
+      if (branchBeads.ok || isMissingPath(branchBeads.error)) {
+        beadsMemo.reads.set(head, branchBeads);
+      }
+    }
     if (branchBeads.ok) {
       let sharedIds: ReadonlySet<string> = new Set();
+      let sharedKey = '';
       if (facts.exists) {
         const shared = sharedDbBeadIds(entry.path, sharedExports);
         if (shared.kind === 'failed') {
@@ -455,6 +482,7 @@ export function readCheckoutFacts(
           );
         } else if (shared.kind === 'shared') {
           sharedIds = shared.ids;
+          sharedKey = shared.path;
           if (shared.malformed > 0) {
             failures.push(
               `branch-only beads: ${shared.malformed} malformed line(s) in ${shared.path} were skipped`,
@@ -462,12 +490,15 @@ export function readCheckoutFacts(
           }
         }
       }
-      const diff = branchOnlyOpenBeads(
-        branchBeads.value,
-        baselineBeads,
-        sharedIds,
-      );
-      facts.branchOnlyBeads = {beads: diff.beads, kind: 'measured'};
+      // The comparison is a function of the branch file (its commit), the
+      // baseline file (one per call) and the shared ids (one per export).
+      const diffKey = `${head}\0${sharedKey}`;
+      let diff = beadsMemo.diffs.get(diffKey);
+      if (diff == null) {
+        diff = branchOnlyOpenBeads(branchBeads.value, baselineBeads, sharedIds);
+        beadsMemo.diffs.set(diffKey, diff);
+      }
+      facts.branchOnlyBeads = {beads: [...diff.beads], kind: 'measured'};
       if (diff.malformed > 0) {
         failures.push(
           `branch-only beads: ${diff.malformed} malformed line(s) in ${BEADS_PATH} were skipped`,
@@ -583,6 +614,8 @@ export function readCheckouts(
   );
   // One read of the shared DB's export for every worktree that uses it.
   const sharedExports: SharedExportCache = new Map();
+  // One read and one comparison of each commit's beads file.
+  const beadsMemo = newBranchBeadsMemo();
   return {
     checkouts: entries.map((entry, index) =>
       readCheckoutFacts(
@@ -593,6 +626,7 @@ export function readCheckouts(
         baselineBeads,
         knownStates,
         sharedExports,
+        beadsMemo,
       ),
     ),
     failures,

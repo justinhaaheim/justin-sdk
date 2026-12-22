@@ -807,6 +807,8 @@ ABOUT ANOTHER SESSION (home-base-zoaly D7): --about <session> names the session 
 
 --run (EXPERIMENTAL AND OFF, home-base-vy95a.17.1): refused with exit 2 unless componentConfig.thread.runApproved.enabled is true in the user config. It is not an approval path and no allow rule exists for it (gaps: home-base-vy95a.17.3); do not use it to act on Justin's answers. With the switch on, the question records the command as a "Run: <command>" line and is labelled run-approval; see thread run-approved --help.
 
+PERMISSION CHECK (OFF BY DEFAULT, home-base-8etk4.1): with componentConfig.thread.permissionCheck.enabled true in the user or the repo config, a P0 whose question only asks permission to merge, push, publish or leave a worktree is refused with exit 2 and nothing is filed. The refusal says what to do instead and prints the same command with --anyway '<why this case is different>', which files the question once you replace that text with your reason: the reason becomes its first context line, and it gets the label asked-anyway. P1 to P4 and --do questions are never checked. If the switch cannot be read or the check fails, the question is filed and one line on stderr says the check did not run.
+
 REFUSED (exit 2, one line): no --priority; a P0 with --default; a P1–P3
 without one; exactly one --option; --recommend naming a missing option; a
 question over 200 characters (put the detail in --context); a --header over
@@ -814,7 +816,7 @@ question over 200 characters (put the detail in --context); a --header over
 --default-waits on a P0, a P4 or --do; --run
 without --approve, given twice, empty, over 500 characters, or holding a
 newline, a single quote, a backslash, a backtick, a tab, a run of spaces, or a
-leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h); --about given twice, empty, or naming no known session.
+leading or trailing space; --timeout on a P0, a P1, a P4, --do or --risky-default, given twice, or not <N>h or <N>d from 1h to 90d (2160h); --about given twice, empty, or naming no known session; --anyway given twice, empty, or still holding the placeholder.
 
 Prints the bead id and the question exactly as Justin will see it.`;
 
@@ -2398,6 +2400,11 @@ export const threadCommand: CommandModule = {
                 'The other session this question is about, such as "restart session X?": a claude session id, a session bead id or a chain name. Checked when the question is filed, from the sessions index and the chain-name registry (no br read); one that names no known session is refused (exit 2) and nothing is filed. Recorded as the label about-session:<session bead id>; the report then prints About the session: and Its tab:, the thread focus command for that session’s tab. Give it once.',
               type: 'string' as const,
             })
+            .option('anyway', {
+              describe:
+                'Why this question must be asked although it asks permission to merge, push, publish or leave a worktree. Files a P0 the permission check would refuse, with the reason as its first context line and the label asked-anyway. It changes nothing where the check is off (the default) or would not refuse the question. Give it once.',
+              type: 'string' as const,
+            })
             .option('do', {
               default: false,
               describe:
@@ -2445,6 +2452,7 @@ export const threadCommand: CommandModule = {
           process.exit(
             await runThreadAsk({
               about: flagText(flags.about),
+              anyway: flagText(flags.anyway),
               approve: argv.approve === true,
               context: repeated(argv.context),
               default: flagText(flags.default),
@@ -2466,6 +2474,8 @@ export const threadCommand: CommandModule = {
                 // home-base-zoaly D7: one question is about one session.
                 'about',
                 'session',
+                // home-base-8etk4.1: one question has one reason.
+                'anyway',
               ]),
               riskyDefault: argv['risky-default'] === true,
               run: typeof runFlag === 'string' ? runFlag : null,

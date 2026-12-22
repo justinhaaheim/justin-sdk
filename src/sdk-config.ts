@@ -672,6 +672,19 @@ const componentConfigSchema = z
           .describe(
             'THREAD OPEN WINDOW (home-base-yukaf.22, built 2026-10-19). DEFAULT "7d". How far back `thread open` looks for unfinished sessions when neither --since nor --days is given: a whole number and h (hours), d (days) or w (weeks), like "24h", "3d", "2w". A value in any other shape is named as a config problem and ignored (the default applies). --since <duration> or --days <n> override it per run.',
           ),
+        permissionCheck: z
+          .looseObject({
+            enabled: z
+              .boolean()
+              .optional()
+              .describe(
+                'NO QUESTION FOR WHAT NEEDS NO PERMISSION (home-base-8etk4.1, built 2026-12-21). DEFAULT FALSE: `thread ask` files every valid question, as before. True: a P0 whose question line only asks Justin for permission to merge, push, publish or leave a worktree is refused with exit 2 and nothing is filed; the refusal says what to do instead and prints the same command with `--anyway`, which files the question with the reason and the label asked-anyway. P1 to P4 questions and `--do` are never checked. When this switch cannot be read, or the check fails, the question is filed and one line on stderr says the check did not run.',
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.permissionCheck: whether `thread ask` sends back a blocking question that only asks for a permission no session needs (home-base-8etk4.1). default ← user file ← project file; either file can turn it on or off.',
+          ),
         pinnedProjects: z
           .array(z.string())
           .optional()

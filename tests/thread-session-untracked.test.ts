@@ -61,6 +61,7 @@ import {
   unmeasured,
 } from '../src/thread/session-model';
 import {
+  untrackedAge,
   untrackedCard,
   untrackedLine,
   untrackedVerdict,
@@ -116,12 +117,36 @@ function fixture(over: Partial<UntrackedSession> = {}): UntrackedSession {
     sessionId: 's-1',
     testDataMarker: false,
     transcriptPath: '/projects/-dev-alpha/s-1.jsonl',
+    transcriptTouchedAt: null,
     wrapUpAt: 150_000,
     ...over,
   };
 }
 
 const RESUME = "cd '/dev/alpha' && claude --resume s-1";
+
+describe('F4: the age says when the transcript was last written to', () => {
+  const daysAgo = new Date(NOW.getTime() - 3 * 24 * 3600_000).toISOString();
+  const hoursAgo = new Date(NOW.getTime() - 2 * 3600_000).toISOString();
+  test('[NC-touched] last message 3 days old, last record 2 hours old: the age says both', () => {
+    const session = fixture({
+      lastActivityAt: measured(daysAgo),
+      scannedLastAt: daysAgo,
+      transcriptTouchedAt: hoursAgo,
+    });
+    const age = untrackedAge(session, NOW);
+    expect(age).toContain('; transcript touched ');
+    expect(age?.startsWith('3 days ago')).toBe(true);
+  });
+  test('a record within a day of the last message: the age alone', () => {
+    const session = fixture({
+      lastActivityAt: measured(daysAgo),
+      scannedLastAt: daysAgo,
+      transcriptTouchedAt: daysAgo,
+    });
+    expect(untrackedAge(session, NOW)).not.toContain('transcript touched');
+  });
+});
 
 describe('D6 verdict: one line when nothing open is found', () => {
   test('a stopped session on a clean default branch is one line, "no request recorded" (j8q3e.7 D4)', () => {

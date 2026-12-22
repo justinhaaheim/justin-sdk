@@ -38,6 +38,12 @@ export interface PrIndex {
   available: boolean;
   /** Head branch name -> its PRs, newest first. */
   byHeadRef: Map<string, PullRequest[]>;
+  /**
+   * How many PRs the one `gh pr list` returned, and the limit it ran with. When
+   * `count` reaches `limit`, older PRs, open ones included, are not in the index
+   * (home-base-5igc3.113, D3). Null when no list was read.
+   */
+  listed: {count: number; limit: number} | null;
   /** Why PR data is missing — sandbox TLS, not authenticated, offline, no remote. */
   unavailableReason: string | null;
 }
@@ -45,6 +51,7 @@ export interface PrIndex {
 export const EMPTY_PR_INDEX: PrIndex = {
   available: false,
   byHeadRef: new Map(),
+  listed: null,
   unavailableReason: 'not requested',
 };
 
@@ -113,6 +120,7 @@ export function fetchPullRequests(opts: PrOptions): PrIndex {
     return {
       available: false,
       byHeadRef: new Map(),
+      listed: null,
       unavailableReason: summariseGhFailure(`${message}\n${stderr}`),
     };
   }
@@ -124,6 +132,7 @@ export function fetchPullRequests(opts: PrOptions): PrIndex {
     return {
       available: false,
       byHeadRef: new Map(),
+      listed: null,
       unavailableReason: 'gh returned output that was not valid JSON',
     };
   }
@@ -139,7 +148,12 @@ export function fetchPullRequests(opts: PrOptions): PrIndex {
     list.sort((a, b) => rank(a.state) - rank(b.state) || b.number - a.number);
   }
 
-  return {available: true, byHeadRef, unavailableReason: null};
+  return {
+    available: true,
+    byHeadRef,
+    listed: {count: parsed.length, limit},
+    unavailableReason: null,
+  };
 }
 
 /**
@@ -157,4 +171,41 @@ export function prForBranch(
     ? branchName.slice('origin/'.length)
     : branchName;
   return index.byHeadRef.get(bare)?.[0] ?? null;
+}
+
+function bareName(branchName: string): string {
+  return branchName.startsWith('origin/')
+    ? branchName.slice('origin/'.length)
+    : branchName;
+}
+
+/**
+ * EVERY PR whose head is this branch, newest first (home-base-5igc3.113.1,
+ * D7), whatever its state. `prForBranch` keeps its MERGED-first pick for the
+ * dispositions; this is the list behind it, so a newer open or draft PR is
+ * never hidden behind a merged one.
+ *
+ * NULL when the index is unavailable: "PR not checked" is not "no PR", and an
+ * empty list here means gh was read and holds none for this head.
+ */
+export function prsForBranch(
+  index: PrIndex,
+  branchName: string,
+): PullRequest[] | null {
+  if (!index.available) return null;
+  return [...(index.byHeadRef.get(bareName(branchName)) ?? [])].sort(
+    (a, b) => b.number - a.number,
+  );
+}
+
+/**
+ * Every OPEN PR in the index, drafts included, newest first, including those
+ * whose head branch is not in this clone. Null when the index is unavailable.
+ */
+export function openPullRequests(index: PrIndex): PullRequest[] | null {
+  if (!index.available) return null;
+  return [...index.byHeadRef.values()]
+    .flat()
+    .filter((pr) => pr.state === 'OPEN')
+    .sort((a, b) => b.number - a.number);
 }

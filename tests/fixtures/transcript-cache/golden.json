@@ -44,7 +44,8 @@
         "gitBranch": "main",
         "lastAssistantMessage": "The notes are drafted and committed.",
         "lastAssistantMessageAt": "2030-01-01T09:20:00.000Z",
-        "lastTimestamp": "2030-01-01T09:20:01.000Z",
+        "lastRecordAnyAt": "2030-01-01T09:20:01.000Z",
+        "lastTimestamp": "2030-01-01T09:20:00.000Z",
         "lastUserMessage": "Build the release notes [TEST_DATA_DELETABLE 9b0eb49b-f4dd-43f5-93e5-f6e6f3de4ef9 ]",
         "lastUserMessageAt": "2030-01-01T09:00:00.000Z",
         "model": "claude-test",
@@ -101,6 +102,7 @@
         "gitBranch": null,
         "lastAssistantMessage": null,
         "lastAssistantMessageAt": null,
+        "lastRecordAnyAt": null,
         "lastTimestamp": null,
         "lastUserMessage": null,
         "lastUserMessageAt": null,
@@ -152,6 +154,7 @@
         "gitBranch": null,
         "lastAssistantMessage": null,
         "lastAssistantMessageAt": null,
+        "lastRecordAnyAt": null,
         "lastTimestamp": null,
         "lastUserMessage": null,
         "lastUserMessageAt": null,
@@ -203,6 +206,7 @@
         "gitBranch": "main",
         "lastAssistantMessage": "It reads rows. [TEST_DATA_DELETABLE 9b0eb49b-f4dd-43f5-93e5-f6e6f3de4ef9 ]",
         "lastAssistantMessageAt": "2030-01-01T09:31:00.000Z",
+        "lastRecordAnyAt": "2030-01-01T09:31:00.000Z",
         "lastTimestamp": "2030-01-01T09:31:00.000Z",
         "lastUserMessage": "What does the importer do?",
         "lastUserMessageAt": "2030-01-01T09:30:00.000Z",
@@ -248,6 +252,7 @@
         "gitBranch": null,
         "lastAssistantMessage": null,
         "lastAssistantMessageAt": null,
+        "lastRecordAnyAt": null,
         "lastTimestamp": null,
         "lastUserMessage": null,
         "lastUserMessageAt": null,
@@ -265,5 +270,5 @@
       }
     }
   },
-  "version": 2
+  "version": 4
 }

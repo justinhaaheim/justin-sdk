@@ -35,6 +35,19 @@ import {revParseBatchArgs, splitRevParseBatch} from '../git-rev-parse-batch';
 
 const DEFAULT_SINCE_DAYS = 30;
 
+/**
+ * The default age window for `repo-status status`, in days; project-state
+ * names the same window (home-base-5igc3.113.10 F3).
+ *
+ * NINETY, not core's thirty. The two gates answer different questions: the
+ * session-start view asks "what might I be about to duplicate right now", where
+ * a month is generous; `status` is what a reconcile reads, and a branch left
+ * alone for two months is exactly the kind of thing a reconcile exists to find.
+ * Anything with a worktree is exempt at any age, and `--all` removes the window
+ * entirely.
+ */
+export const DEFAULT_STATUS_SINCE_DAYS = 90;
+
 const ARCHIVE_PREFIX = 'archive/';
 
 /**
@@ -375,6 +388,14 @@ export function getBranchTips(
  * and the tip each ref already resolved to (home-base-qyu1.33.6, D1). A name
  * still works and is what a direct caller means; it measures whatever the name
  * points at when this runs, which is the thing the pin exists to avoid.
+ *
+ * ONE CALL PER BRANCH, ON PURPOSE. Batching every branch into one
+ * `git for-each-ref --format='%(ahead-behind:<sha>)'` was built and rejected
+ * (home-base-5igc3.113.2, 2026-12-21): with a mid-history commit object
+ * missing, where this `rev-list` fails, git 2.54's ahead-behind exits 0 and
+ * prints made-up counts (`2 2` for a branch 2 ahead and 1 behind), so a broken
+ * repo would read as measured. `repo-status-divergence-failure.test.ts` caught
+ * it. The per-branch calls cost 3.6 s over home-base's ~320 branches.
  */
 export function countDivergence(
   cwd: string,
@@ -396,6 +417,52 @@ export function countDivergence(
 // ---------------------------------------------------------------------------
 // Inventory
 // ---------------------------------------------------------------------------
+
+/**
+ * THE DEFAULT FILTERS' ONE RULE (archive/ and the age window, with the
+ * worktree exemption), shared with home-base's project-state so the two
+ * cannot drift (home-base-5igc3.113.10 F3).
+ *
+ * A CHECKED-OUT BRANCH IS NEVER HIDDEN, by either filter. Something is
+ * standing in it right now, which is the strongest available signal that it is
+ * live work, and hiding it is the exact failure the prime view exists to
+ * prevent: `keptForWorktree` when a filter would otherwise have dropped it.
+ *
+ * `ageOutWorktrees` is the session-start view's exception: there, a worktree
+ * nobody has committed to in `sinceDays` is the same stale branch as any
+ * other, and listing it every session is noise (home-base-p05kz.4). The
+ * branch this session stands on is never aged out.
+ *
+ * Age is judged over what SURVIVED the archive filter, so a stale archive
+ * mirror is counted once, under the rule that actually removed it.
+ */
+export function defaultFilterVerdict(
+  tip: {
+    isRemoteOnly: boolean;
+    lastCommitDate: string;
+    name: string;
+    worktreePath: string | null;
+  },
+  opts: {
+    ageOutWorktrees: boolean;
+    currentBranch: string | null;
+    excludeArchive: boolean;
+    sinceDays: number | null;
+  },
+): 'archive' | 'kept' | 'keptForWorktree' | 'stale' {
+  const stale =
+    opts.sinceDays !== null &&
+    !isRecentEnough(tip.lastCommitDate, opts.sinceDays);
+  const agedOut =
+    opts.ageOutWorktrees && stale && tip.name !== opts.currentBranch;
+  const archived = opts.excludeArchive && isArchiveRef(tip);
+  if (tip.worktreePath != null && !agedOut) {
+    return archived || stale ? 'keptForWorktree' : 'kept';
+  }
+  if (archived) return 'archive';
+  if (stale) return 'stale';
+  return 'kept';
+}
 
 function isRecentEnough(lastCommitDate: string, sinceDays: number): boolean {
   const ageMs = Date.now() - new Date(lastCommitDate).getTime();
@@ -504,28 +571,19 @@ export function buildCoreInventory(opts: CoreOptions): CoreInventory | null {
     candidates = [];
     for (const tip of tips) {
       if (tip.name === baselineRef) continue;
-      // A CHECKED-OUT BRANCH IS NEVER HIDDEN, by either filter. Something is
-      // standing in it right now, which is the strongest available signal that
-      // it is live work — and hiding it is the exact failure the prime view
-      // exists to prevent. Checked before both tests so the exemption is
-      // visible as one rule rather than repeated inside each.
-      //
-      // `ageOutWorktrees` is the session-start view's exception: there, a
-      // worktree nobody has committed to in 30 days is the same stale branch as
-      // any other, and listing it every session is noise (home-base-p05kz.4).
-      // The branch this session stands on is never aged out.
-      const stale =
-        sinceDays !== null && !isRecentEnough(tip.lastCommitDate, sinceDays);
-      const agedOut =
-        opts.ageOutWorktrees === true && stale && tip.name !== currentBranch;
-      if (tip.worktreePath != null && !agedOut) {
-        if ((excludeArchive && isArchiveRef(tip)) || stale) {
-          keptForWorktree += 1;
-        }
+      // One rule, shared with project-state: `defaultFilterVerdict`.
+      const verdict = defaultFilterVerdict(tip, {
+        ageOutWorktrees: opts.ageOutWorktrees === true,
+        currentBranch,
+        excludeArchive,
+        sinceDays,
+      });
+      if (verdict === 'keptForWorktree') {
+        keptForWorktree += 1;
         candidates.push(tip);
         continue;
       }
-      if (excludeArchive && isArchiveRef(tip)) {
+      if (verdict === 'archive') {
         excludedAsArchive += 1;
         hiddenTips.push({
           name: tip.name,
@@ -534,13 +592,7 @@ export function buildCoreInventory(opts: CoreOptions): CoreInventory | null {
         });
         continue;
       }
-      // Age is judged over what SURVIVED the archive filter, so a stale archive
-      // mirror is counted once — under the rule that actually removed it — and
-      // the two numbers sum to the total dropped.
-      if (
-        sinceDays !== null &&
-        !isRecentEnough(tip.lastCommitDate, sinceDays)
-      ) {
+      if (verdict === 'stale') {
         excludedAsStale += 1;
         hiddenTips.push({name: tip.name, reason: 'stale', tipSha: tip.tipSha});
         continue;

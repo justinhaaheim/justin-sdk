@@ -103,6 +103,13 @@ export const RUN_APPROVAL_LABEL = 'run-approval';
  */
 export const RUN_USED_LABEL = 'run-used';
 
+/**
+ * home-base-8etk4.1: `thread ask --anyway '<why>'` labels the question this
+ * way when the permission check would have refused it, so the overrides can be
+ * counted. Its reason is the question's first context line.
+ */
+export const ASKED_ANYWAY_LABEL = 'asked-anyway';
+
 /** D2: the longest command `--run` takes. */
 export const RUN_MAX = 500;
 

@@ -30,6 +30,8 @@
 
 import {execFileSync} from 'child_process';
 
+import {cherryOutput} from './cherry-cache';
+
 const ARCHIVE_PREFIX = 'archive/';
 
 /**
@@ -278,7 +280,11 @@ export type PathOnRef =
  * common path keeps exactly the behaviour and the output it has always had, and
  * the second command runs only once the first has already failed.
  */
-function lookupPathOnRef(ref: string, path: string, cwd: string): PathOnRef {
+function lookupPathOnRefUncached(
+  ref: string,
+  path: string,
+  cwd: string,
+): PathOnRef {
   const revParseArgv = ['rev-parse', `${ref}:${path}`];
   const revParse = gitOutcome(revParseArgv, cwd);
   const sha = revParse.stdout.trim();
@@ -306,6 +312,46 @@ function lookupPathOnRef(ref: string, path: string, cwd: string): PathOnRef {
     ),
     kind: 'unreadable',
   };
+}
+
+const FULL_SHA_REF = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/** The answers kept for the report being built, or null outside one. */
+let activePathLookups: Map<string, PathOnRef> | null = null;
+
+/**
+ * Run `build` with path lookups remembered for its duration only. `buildReport`
+ * wraps its rows in this, so the memory never outlives one report.
+ */
+export function withPathLookupMemo<T>(build: () => T): T {
+  const previous = activePathLookups;
+  activePathLookups = new Map();
+  try {
+    return build();
+  } finally {
+    activePathLookups = previous;
+  }
+}
+
+/**
+ * `lookupPathOnRefUncached`, remembered inside one report.
+ *
+ * Inside `withPathLookupMemo`, a full sha names one immutable tree, so the
+ * same question has the same answer: on home-base a full report asked 1,310 of
+ * these and only 539 were different (home-base-5igc3.113.2). Only a `present`
+ * or `absent` answer is kept; an unreadable one is asked again each time,
+ * exactly as before, in case it was transient. Outside a report (plan's
+ * re-proof before it acts) nothing is kept.
+ */
+function lookupPathOnRef(ref: string, path: string, cwd: string): PathOnRef {
+  const memo = activePathLookups;
+  const key =
+    memo != null && FULL_SHA_REF.test(ref) ? `${cwd}\0${ref}\0${path}` : null;
+  const known = key != null ? memo?.get(key) : undefined;
+  if (known != null) return known;
+  const answer = lookupPathOnRefUncached(ref, path, cwd);
+  if (key != null && answer.kind !== 'unreadable') memo?.set(key, answer);
+  return answer;
 }
 
 /**
@@ -721,19 +767,13 @@ export function inspectArchiveMirror(
 // ---------------------------------------------------------------------------
 
 /**
- * `git cherry -v <upstream> <head>`: "- sha subject" when an equivalent patch is
- * already upstream, "+ sha subject" when it is not.
- *
- * ONE invocation shape, shared by the proof below and by
- * `countUnmergedByPatchId`. The two answer questions at different scales — a
- * per-commit verdict for a row that is SHOWN, a single count for a branch that
- * is HIDDEN — and the numbers appear in the same report, one as
- * "N commits exist only here" and one as "N of the M hidden branches carry
- * commits not on main". Built from one function so they cannot drift into
- * measuring subtly different things (home-base-qyu1.33.9, D4).
+ * `git cherry -v <upstream> <head>`, the ONE invocation shape shared by the
+ * proof below and by `countUnmergedByPatchId` (`cherryArgv`, home-base-qyu1.33.9
+ * D4). Both read it through `cherryOutput`, which remembers slow answers between
+ * runs and carries them forward exactly (cherry-cache.ts, home-base-5igc3.113.2).
  */
-function cherryArgv(baselineRev: string, branchRev: string): string[] {
-  return ['cherry', '-v', baselineRev, branchRev];
+function gitCherry(baselineRev: string, branchRev: string, cwd: string) {
+  return cherryOutput(baselineRev, branchRev, cwd).output;
 }
 
 /**
@@ -762,7 +802,7 @@ export function countUnmergedByPatchId(
   tipRev: string,
   cwd: string,
 ): number | null {
-  const cherry = gitArgv(cherryArgv(baselineRev, tipRev), cwd);
+  const cherry = gitCherry(baselineRev, tipRev, cwd);
   if (cherry == null) return null;
   return cherry.split('\n').filter((line) => line.startsWith('+')).length;
 }
@@ -805,7 +845,7 @@ export function proveContentOnBaseline(
   const branchRev = pins?.branch ?? branch;
   const archiveMirror = inspectArchiveMirror(branch, cwd);
 
-  const cherry = gitArgv(cherryArgv(baselineRev, branchRev), cwd);
+  const cherry = gitCherry(baselineRev, branchRev, cwd);
   if (cherry == null) {
     return {
       allContentOnBaseline: false,

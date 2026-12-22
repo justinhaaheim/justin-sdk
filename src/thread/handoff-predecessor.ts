@@ -697,6 +697,18 @@ export interface BackgroundTask {
   launchedAt: string | null;
 }
 
+/**
+ * A launch-shaped record whose task id could not be read: running. `at` is
+ * the record's own time when one could be read (the `timestamp` of a JSON
+ * record, or a `"timestamp":"…"` found in a line that is not JSON), else
+ * null, so a reader can tell a launch of an earlier process from a current
+ * one (home-base-5igc3.103.9 F10).
+ */
+export interface UnreadableLaunch {
+  at: string | null;
+  why: string;
+}
+
 export type BackgroundRead =
   | {kind: 'failed'; reason: string}
   | {kind: 'missing'; reason: string}
@@ -705,7 +717,7 @@ export type BackgroundRead =
       path: string;
       tasks: BackgroundTask[];
       /** Launch-shaped records whose task id could not be read: running. */
-      unreadable: string[];
+      unreadable: UnreadableLaunch[];
     };
 
 /** A notification status that ends a task; any other leaves it running. */
@@ -729,7 +741,13 @@ const LEDGER_WORDS = [
 /** The ledger as it is folded, record by record, in file order. */
 export interface BackgroundLedger {
   tasks: Map<string, BackgroundTask>;
-  unreadable: string[];
+  unreadable: UnreadableLaunch[];
+}
+
+/** A `"timestamp":"…"` in a line that is not JSON, when it names a time; else null. */
+function timestampInBrokenLine(line: string): string | null {
+  const found = /"timestamp"\s*:\s*"([^"\\]{1,64})"/u.exec(line)?.[1];
+  return found != null && !Number.isNaN(Date.parse(found)) ? found : null;
 }
 
 export function emptyLedger(): BackgroundLedger {
@@ -766,9 +784,10 @@ export function foldLedgerLine(ledger: BackgroundLedger, line: string): void {
   try {
     parsed = JSON.parse(line);
   } catch {
-    ledger.unreadable.push(
-      `a launch-shaped line that is not valid JSON (${line.slice(0, 80)}…)`,
-    );
+    ledger.unreadable.push({
+      at: timestampInBrokenLine(line),
+      why: `a launch-shaped line that is not valid JSON (${line.slice(0, 80)}…)`,
+    });
     return;
   }
   if (parsed == null || typeof parsed !== 'object') return;
@@ -788,9 +807,10 @@ export function foldLedgerLine(ledger: BackgroundLedger, line: string): void {
       if (typeof t.agentId === 'string' && t.agentId !== '') {
         launch(t.agentId, 'agent');
       } else {
-        ledger.unreadable.push(
-          `an async launch at ${at ?? 'an unknown time'} whose agent id could not be read`,
-        );
+        ledger.unreadable.push({
+          at,
+          why: `an async launch at ${at ?? 'an unknown time'} whose agent id could not be read`,
+        });
       }
     }
     // A successful TaskStop ends a task the ledger already holds, by its id
@@ -855,7 +875,7 @@ export function checkBackground(read: BackgroundRead): Condition {
     return {
       final: false,
       ok: false,
-      why: `background work is still running: ${[...named, ...read.unreadable].join('; ')}`,
+      why: `background work is still running: ${[...named, ...read.unreadable.map((each) => each.why)].join('; ')}`,
     };
   }
   return {
@@ -865,6 +885,45 @@ export function checkBackground(read: BackgroundRead): Condition {
         ? 'no background task was launched in this session'
         : `all ${read.tasks.length} background tasks of this session have ended`,
   };
+}
+
+/**
+ * Fold the bytes of an open transcript from `offset` (the start of a line) up
+ * to `size` into `ledger`, and return the offset of the first line not yet
+ * complete. Bytes, not strings: a chunk boundary may split a UTF-8 character.
+ * A partial last line is left for the next fold. Throws what `readSync`
+ * throws. Shared by `backgroundReaderOf` and the on-disk ledger cache
+ * (background-ledger-cache.ts, home-base-5igc3.103.2).
+ */
+export function foldLedgerBytes(
+  fd: number,
+  ledger: BackgroundLedger,
+  offset: number,
+  size: number,
+): number {
+  const chunk = 8 * 1024 * 1024;
+  let pending = Buffer.alloc(0);
+  let pos = offset;
+  let folded = offset;
+  while (pos < size) {
+    const length = Math.min(chunk, size - pos);
+    const buffer = Buffer.alloc(length);
+    const got = readSync(fd, buffer, 0, length, pos);
+    if (got === 0) break;
+    pos += got;
+    const data = Buffer.concat([pending, buffer.subarray(0, got)]);
+    const cut = data.lastIndexOf(0x0a);
+    if (cut < 0) {
+      pending = data;
+      continue;
+    }
+    for (const line of data.subarray(0, cut).toString('utf8').split('\n')) {
+      if (line.trim() !== '') foldLedgerLine(ledger, line);
+    }
+    folded += cut + 1;
+    pending = data.subarray(cut + 1);
+  }
+  return folded;
 }
 
 /**
@@ -901,32 +960,8 @@ export function backgroundReaderOf(
           offset = 0;
           ledger = emptyLedger();
         }
-        // Bytes, not strings: a chunk boundary may split a UTF-8 character.
         // `offset` is always the start of the first incomplete line.
-        const chunk = 8 * 1024 * 1024;
-        let pending = Buffer.alloc(0);
-        let pos = offset;
-        while (pos < size) {
-          const length = Math.min(chunk, size - pos);
-          const buffer = Buffer.alloc(length);
-          const got = readSync(fd, buffer, 0, length, pos);
-          if (got === 0) break;
-          pos += got;
-          const data = Buffer.concat([pending, buffer.subarray(0, got)]);
-          const cut = data.lastIndexOf(0x0a);
-          if (cut < 0) {
-            pending = data;
-            continue;
-          }
-          for (const line of data
-            .subarray(0, cut)
-            .toString('utf8')
-            .split('\n')) {
-            if (line.trim() !== '') foldLedgerLine(ledger, line);
-          }
-          offset += cut + 1;
-          pending = data.subarray(cut + 1);
-        }
+        offset = foldLedgerBytes(fd, ledger, offset, size);
       } finally {
         closeSync(fd);
       }

@@ -176,7 +176,8 @@ export function readPlistString(plistPath: string, key: string): string {
 }
 
 /** `<wrapper>/Wrapper/<scheme>.app` — the signed app inside the wrapper. */
-function innerAppPath(wrapperPath: string, scheme: string): string {
+/** The inner app of an installed copy; its Info.plist holds the versions. */
+export function innerAppPath(wrapperPath: string, scheme: string): string {
   return join(wrapperPath, 'Wrapper', `${scheme}.app`);
 }
 

@@ -240,6 +240,36 @@ export function upsertQuietHook(registered: readonly unknown[]): {
   );
 }
 
+/** The SDK subcommand of the project-state prompt hook; identifies it in any spelling. */
+const PROMPT_CONTEXT_HOOK_SUBCOMMAND = 'prompt-context hook';
+
+/**
+ * The every-mayor-message hook (home-base-5igc3.113.6, D11 of
+ * home-base-5igc3.113), on every prompt: no matcher. base-setup's, like the
+ * quiet hook, so a repo where hooks.dispatch is off gets its own entry too
+ * (home-base-5igc3.113.12 V1: the registry listed it, and per-handler installs
+ * did not write it). Off (the user switch absent), it reads one file and
+ * prints nothing.
+ */
+export const PROMPT_CONTEXT_HOOK_COMMAND = sdkRun(
+  PROMPT_CONTEXT_HOOK_SUBCOMMAND,
+);
+
+export const PROMPT_CONTEXT_HOOK_EVENT = 'UserPromptSubmit';
+
+/** Add the prompt-context hook, or rewrite an older SDK spelling of it in place. */
+export function upsertPromptContextHook(registered: readonly unknown[]): {
+  changed: boolean;
+  entries: unknown[];
+} {
+  return upsertHookCommand(
+    registered,
+    PROMPT_CONTEXT_HOOK_SUBCOMMAND,
+    PROMPT_CONTEXT_HOOK_COMMAND,
+    () => ({hooks: [{command: PROMPT_CONTEXT_HOOK_COMMAND, type: 'command'}]}),
+  );
+}
+
 /**
  * Recognises THIS hook, in any generation of spelling, so that installing over
  * an older repo REPLACES the command rather than appending a second entry.
@@ -805,6 +835,15 @@ export function stepClaudeSettings(projectRoot: string): boolean {
         hooks[event] = quiet.entries;
         modified = true;
       }
+    }
+    // The every-mayor-message hook (home-base-5igc3.113.6): its own
+    // UserPromptSubmit entry, where hooks.dispatch is off.
+    const promptContext = upsertPromptContextHook(
+      (hooks[PROMPT_CONTEXT_HOOK_EVENT] as unknown[] | undefined) ?? [],
+    );
+    if (promptContext.changed) {
+      hooks[PROMPT_CONTEXT_HOOK_EVENT] = promptContext.entries;
+      modified = true;
     }
     settings.hooks = hooks;
     const cleared = removeDispatchEntriesForComponent(settings, 'base-setup');

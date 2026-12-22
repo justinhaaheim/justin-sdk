@@ -46,7 +46,10 @@ export interface TranscriptMessages {
   failures: string[];
   /** The working directory of the FIRST record that carries one. */
   firstCwd: string | null;
-  /** The first record's timestamp — when the session began. */
+  /**
+   * The first record's timestamp, of any record type — when the session
+   * began. (`lastTimestamp` counts conversation records only.)
+   */
   firstTimestamp: string | null;
   /** Justin's first real message, verbatim and UNCAPPED. */
   firstUserMessage: string | null;
@@ -57,7 +60,21 @@ export interface TranscriptMessages {
   lastAssistantMessage: string | null;
   lastAssistantMessageAt: string | null;
   /**
-   * The LAST record's timestamp — when the session was last active.
+   * The timestamp of the last non-sidechain record of ANY type: when the
+   * transcript was last written to, a message or not (home-base-5igc3.113.10
+   * F4). Never activity: the inbox shows it only beside `lastTimestamp`, as
+   * "transcript touched", when it is more than a day later (opening an old
+   * session writes hook and bookkeeping records into it, measured 2026-10-15).
+   */
+  lastRecordAnyAt: string | null;
+  /**
+   * When the session was last active: the timestamp of its LAST CONVERSATION
+   * RECORD, a non-sidechain user or assistant record (`activityTimestamp`);
+   * null when no such record carries one. Not the last record of any kind:
+   * system and hook records are written into an idle session (a mod's reload
+   * notice, an `away_summary`, `turn_duration`), and one mod reload on
+   * 2026-12-13 became "last active" for 47 idle transcripts that way
+   * (home-base-5igc3.113.3).
    *
    * NEVER the file's mtime: resuming a session in cmux touches the file without
    * adding a record, so mtime reports activity that did not happen.
@@ -103,6 +120,36 @@ interface TranscriptRecord {
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * The time a record dates the session's ACTIVITY, or null when it dates none:
+ * the ONE rule for "last active" (home-base-5igc3.113 D8, .113.3). The
+ * `lastTimestamp` of `extractTranscriptMessages` and `extractTranscriptTurns`
+ * and the tail walk of `readLastRecordTimestamp` all call it.
+ *
+ * A record counts only when it is a CONVERSATION record, `type: "user"` (a
+ * typed message, a tool result, a task notification) or `type: "assistant"`,
+ * carries a timestamp, and is not a sidechain record. A subagent transcript is
+ * ALL sidechain records (pkg CLAUDE.md), so its reader passes `sidechain:
+ * true` (home-base-vzwbj.4.9 F6); a main transcript's readers skip them.
+ *
+ * Every other record can be written while nobody is working. Hook and system
+ * records are written AT the yield (`stop_hook_summary`, `turn_duration`,
+ * hook attachments), which kept a just-stopped session "working" for three
+ * minutes (home-base-vzwbj.4.9 P5). An `away_summary` follows minutes later.
+ * And a reloaded mod writes a `system`/`informational` notice into EVERY open
+ * session that loaded it: the compact-handoff change merged at 02:35 PST on
+ * 2026-12-13 (950ad081) became "last active" for 47 transcripts in 9 repos
+ * that had been idle for days.
+ */
+function activityTimestamp(
+  record: TranscriptRecord,
+  options: {sidechain?: boolean} = {},
+): string | null {
+  if (record.isSidechain === true && options.sidechain !== true) return null;
+  if (record.type !== 'user' && record.type !== 'assistant') return null;
+  return asString(record.timestamp);
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +636,7 @@ export function newMessagesFold(transcriptPath: string): MessagesFold {
       gitBranch: null,
       lastAssistantMessage: null,
       lastAssistantMessageAt: null,
+      lastRecordAnyAt: null,
       lastTimestamp: null,
       lastUserMessage: null,
       lastUserMessageAt: null,
@@ -625,10 +673,11 @@ export function messagesFoldLine(
   if (record.isSidechain === true) return;
 
   const timestamp = asString(record.timestamp);
-  if (timestamp != null) {
-    result.firstTimestamp ??= timestamp;
-    result.lastTimestamp = timestamp;
-  }
+  if (timestamp != null) result.firstTimestamp ??= timestamp;
+  // F4 (home-base-5igc3.113.10): the last record of any type, kept apart.
+  if (timestamp != null) result.lastRecordAnyAt = timestamp;
+  // D8 (home-base-5igc3.113): only a conversation record dates activity.
+  result.lastTimestamp = activityTimestamp(record) ?? result.lastTimestamp;
   const cwd = asString(record.cwd);
   if (cwd != null) {
     result.firstCwd ??= cwd;
@@ -825,15 +874,9 @@ function lastRecordIn(
         // A partial last line on a live transcript; keep walking back.
         continue;
       }
-      // A subagent transcript is ALL sidechain records (pkg CLAUDE.md), so
-      // its reader opts in (home-base-vzwbj.4.9 F6); the main transcript's
-      // reader skips them.
-      if (record.isSidechain === true && options.sidechain !== true) continue;
-      // P5 (home-base-vzwbj.4.9): only conversation records date activity.
-      // Hook and system records are written AT the yield, so counting them
-      // kept a just-stopped session "working" for three minutes.
-      if (record.type !== 'user' && record.type !== 'assistant') continue;
-      const timestamp = asString(record.timestamp);
+      // P5 and F6 (home-base-vzwbj.4.9), D8 (home-base-5igc3.113): the one
+      // rule for what dates activity, sidechains by the caller's option.
+      const timestamp = activityTimestamp(record, options);
       if (timestamp != null) return {at: timestamp, kind: 'found'};
     }
     if (start === 0) {
@@ -851,8 +894,8 @@ function lastRecordIn(
  * result is a user record; hook, system and attachment records do not count:
  * they are written at the yield, home-base-vzwbj.4.9 P5); NEVER the file
  * mtime, which a cmux resume touches — read from the END of the file instead
- * of a full pass. (`extractTranscriptMessages`' `lastTimestamp` counts every
- * record; this one deliberately does not.)
+ * of a full pass. It is `extractTranscriptMessages`' `lastTimestamp` by the
+ * same rule, `activityTimestamp` (home-base-5igc3.113 D8).
  *
  * Status report v4 asks "is this session working right now?" (epic
  * home-base-vzwbj.4 D2: last record under 3 minutes old) for every session it
@@ -1449,7 +1492,11 @@ export interface TranscriptTurns {
    */
   firstCwd: string | null;
   lastCwd: string | null;
-  /** The LAST record's timestamp — never the file mtime (see K1). */
+  /**
+   * The last CONVERSATION record's timestamp, by `extractTranscriptMessages`'
+   * rule (`activityTimestamp`, home-base-5igc3.113 D8); null when none
+   * carries one. Never the file mtime (see K1).
+   */
   lastTimestamp: string | null;
   sessionId: string | null;
   transcriptPath: string;
@@ -1537,7 +1584,8 @@ export function extractTranscriptTurns(
     }
     if (record.isSidechain === true) return;
     const timestamp = asString(record.timestamp);
-    if (timestamp != null) result.lastTimestamp = timestamp;
+    // D8 (home-base-5igc3.113): only a conversation record dates activity.
+    result.lastTimestamp = activityTimestamp(record) ?? result.lastTimestamp;
     result.sessionId ??= asString(record.sessionId);
     result.entrypoint ??= asString(record.entrypoint);
     const cwd = asString(record.cwd);

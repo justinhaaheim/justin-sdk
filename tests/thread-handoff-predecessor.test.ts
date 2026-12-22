@@ -1255,6 +1255,36 @@ function ledgerOf(lines: string[]): BackgroundRead {
 }
 
 describe('mbnjv.13: the background-task ledger', () => {
+  test('an unreadable launch keeps its record’s time where it has one (home-base-5igc3.103.9 F10)', () => {
+    const asyncNoId = JSON.stringify({
+      timestamp: '2030-01-01T09:58:00.000Z',
+      toolUseResult: {isAsync: true, status: 'async_launched'},
+      type: 'user',
+    });
+    const read = ledgerOf([
+      // Not JSON, with a time in it: the time is kept.
+      '{"timestamp":"2030-01-01T09:57:00.000Z","toolUseResult":{"backgroundTaskId":"bb1"',
+      // Not JSON, with no time: null, never a guess.
+      '{"toolUseResult":{"backgroundTaskId":"bb2"',
+      // Not JSON, with a "timestamp" that names no time: null.
+      '{"timestamp":"yesterday","toolUseResult":{"backgroundTaskId":"bb3"',
+      asyncNoId,
+    ]);
+    expect(
+      read.kind === 'read' ? read.unreadable.map((each) => each.at) : null,
+    ).toEqual([
+      '2030-01-01T09:57:00.000Z',
+      null,
+      null,
+      '2030-01-01T09:58:00.000Z',
+    ]);
+    // The watcher still counts every one of them as running, by its words.
+    const work = checkBackground(read);
+    expect(work.ok ? '' : work.why).toContain(
+      'an async launch at 2030-01-01T09:58:00.000Z whose agent id could not be read',
+    );
+  });
+
   test('a launched shell and subagent with no notification are running', () => {
     const work = checkBackground(
       ledgerOf([

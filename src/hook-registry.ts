@@ -255,6 +255,16 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
       {event: 'PostToolBatch', matcher: NO_MATCHER},
     ],
   ),
+  // project-state on every mayor prompt (home-base-5igc3.113.6, D11 of
+  // home-base-5igc3.113): runs the command componentConfig["prompt-context"]
+  // names (home-base only), in a mayor session, once the user switch
+  // `everyMayorMessage` in ~/.config/project-state/config.json is true. Off
+  // (the default), it reads that one file and prints nothing.
+  handler(
+    'base-setup',
+    ['prompt-context', 'hook'],
+    [{event: 'UserPromptSubmit', matcher: NO_MATCHER}],
+  ),
 ];
 
 export function isDispatchedEvent(event: string): event is DispatchedEvent {

@@ -741,6 +741,7 @@ describe('untrackedVerdict with helpers (F10)', () => {
     sessionId: 's-1',
     testDataMarker: false,
     transcriptPath: '/projects/-dev-alpha/s-1.jsonl',
+    transcriptTouchedAt: null,
     wrapUpAt: 150_000,
     ...over,
   });

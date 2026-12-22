@@ -97,7 +97,8 @@ export const DEFAULT_BACKFILL_DAYS = 30;
  * How far BEFORE the window a file's mtime may be and still be read.
  *
  * THE MTIME PRE-FILTER, AND WHY IT IS SOUND IN ONE DIRECTION ONLY. The window
- * is decided by the LAST RECORD'S TIMESTAMP, never mtime — cmux resume touches
+ * is decided by the LAST CONVERSATION RECORD'S TIMESTAMP (`lastTimestamp`: a
+ * user or assistant record, home-base-5igc3.113 D8), never mtime — cmux resume touches
  * a transcript without adding a record, so mtime reports activity that did not
  * happen. That failure is in the "too new" direction: a touched file looks
  * recent. The pre-filter only ever skips files that look OLD, and a record
@@ -293,7 +294,10 @@ export interface ScanResult {
   skippedNonInteractive: number;
   /** Read but last active before the window. */
   skippedOutOfWindow: number;
-  /** Read but with no readable timestamp at all: cannot be placed in or out. */
+  /**
+   * Read but with no timestamped user or assistant record (`lastTimestamp`
+   * null, home-base-5igc3.113 D8): cannot be placed in or out.
+   */
   skippedUndated: number;
   /**
    * The undated transcripts, by path, so the skip is named and not just counted.

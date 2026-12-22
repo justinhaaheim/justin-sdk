@@ -74,10 +74,11 @@ describe('a repo exactly as install wrote it passes', () => {
   test('per-handler mode', () => {
     const root = project({hooks: {dispatch: false}});
     installHooks(root);
-    // 11: quiet mode's session hook (home-base-9uobg.2) adds one on
-    // UserPromptSubmit and one on PostToolBatch.
+    // 12: quiet mode's session hook (home-base-9uobg.2) adds one on
+    // UserPromptSubmit and one on PostToolBatch; the prompt-context hook
+    // (home-base-5igc3.113.6) one on UserPromptSubmit.
     expect(check(root)).toEqual({
-      message: 'per-handler: 11 SDK hook entries match what install writes',
+      message: 'per-handler: 12 SDK hook entries match what install writes',
       pass: true,
     });
   });

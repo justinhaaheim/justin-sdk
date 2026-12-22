@@ -1006,7 +1006,9 @@ describe('K10 e · extractTranscriptTurns', () => {
     const turns = extractTranscriptTurns(FIXTURE);
     expect(turns.failures).toEqual([]);
     expect(turns.entrypoint).toBe('cli');
-    expect(turns.lastTimestamp).toBe('2026-09-19T11:28:09.846Z');
+    // The last CONVERSATION record's stamp, not the trailing `system` record's
+    // 11:28:09.846Z (home-base-5igc3.113 D8).
+    expect(turns.lastTimestamp).toBe('2026-09-19T11:28:09.000Z');
     expect(turns.turns).toHaveLength(2);
     const [one, two] = turns.turns;
     expect(one?.user?.text.startsWith('You are the /conductor.')).toBe(true);

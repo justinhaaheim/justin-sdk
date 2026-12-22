@@ -40,7 +40,8 @@ export const forensicsCommand: CommandModule = {
           yy
             .option('days', {
               default: DEFAULT_DAYS,
-              describe: 'Window, by each transcript’s last record',
+              describe:
+                'Window, by each transcript’s last user or assistant record',
               type: 'number' as const,
             })
             .option('json', {
@@ -86,7 +87,8 @@ export const forensicsCommand: CommandModule = {
             })
             .option('days', {
               default: DEFAULT_DAYS,
-              describe: 'Window, by each transcript’s last record',
+              describe:
+                'Window, by each transcript’s last user or assistant record',
               type: 'number' as const,
             })
             .option('json', {

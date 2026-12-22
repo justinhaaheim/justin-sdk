@@ -96,8 +96,13 @@ import {helperTailFromFacts} from './transcript-messages';
  * (tests/thread-transcript-cache.test.ts) fails when an output changes and
  * this number does not, and `bun run test:transcript-cache:golden --update`
  * refuses to record a new output under an old number.
+ *
+ * Version 3 (home-base-5igc3.113.3): `messages.lastTimestamp` counts only
+ * conversation records (`activityTimestamp` in transcript-messages.ts).
+ * Version 4 (home-base-5igc3.113.10 F4): `messages.lastRecordAnyAt`, the last
+ * non-sidechain record of any type.
  */
-export const TRANSCRIPT_CACHE_VERSION = 2;
+export const TRANSCRIPT_CACHE_VERSION = 4;
 
 /** The knob: this environment variable set to `off` turns the cache off. */
 export const TRANSCRIPT_CACHE_KNOB = 'JUSTIN_THREADS_TRANSCRIPT_CACHE';

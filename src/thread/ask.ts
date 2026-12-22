@@ -6,7 +6,7 @@
  *   thread ask "<one-line question>" --priority <0-4> [--header "<≤12>"]
  *       [--context "<text>"]… [--option "<Label>: <why>"]… [--recommend <a|b|…>]
  *       [--default "<what I do if he never answers>"] [--to <bead id>]
- *       [--do | --approve] [--timeout <N>h|<N>d]
+ *       [--do | --approve] [--timeout <N>h|<N>d] [--anyway "<why>"]
  *
  * Creates ONE `question` bead (priority = the ask's, labels `ask` +
  * `sid:<session id>`) in the beads DB that holds the session bead, as a CHILD
@@ -24,12 +24,14 @@
  * need `--default`; P4 is FYI and may have none.
  *
  * Exit: 0 filed · 1 refused for a reason outside the ask (no session, knob
- * off, br failed) · 2 the ask itself is invalid (one-line reason).
+ * off, br failed) · 2 the ask itself is invalid (one-line reason), or the
+ * permission check sent it back (home-base-8etk4.1, off by default).
  */
 
 import type {OutputStyle} from '../cli-style';
 import type {AboutVia} from './ask-about';
 import type {AskDefault, AskFields, AskForm, AskOption} from './ask-format';
+import type {PermissionAction} from './ask-permission-check';
 import type {AboutSessionRender} from './ask-render';
 import type {EnvLike} from './paths';
 import type {reserveQuestionNumbers} from './question-counter';
@@ -48,6 +50,7 @@ import {outputStyle} from '../cli-style';
 import {
   aboutSessionLabel,
   ASK_LABEL,
+  ASKED_ANYWAY_LABEL,
   DEFAULT_JUDGED_LABEL,
   DEFAULT_TIMEOUT_HOURS,
   DEFAULT_WAITS_LABEL,
@@ -71,6 +74,14 @@ import {
   TIMEOUT_MIN_HOURS,
   timeoutLabel,
 } from './ask-format';
+import {permissionAskedFor} from './ask-permission-check';
+import {
+  ANYWAY_PLACEHOLDER,
+  anywayContextLine,
+  askAnywayCommand,
+  isAnywayPlaceholder,
+  renderPermissionRefusal,
+} from './ask-permission-refusal';
 import {priorityBadge, renderAsk} from './ask-render';
 import {repeatedFlagsReason} from './flag-values';
 import {nextQuestionIdLabel} from './question-id-assign';
@@ -92,6 +103,12 @@ export interface AskInput {
    * name. Absent or null: none. Given twice: `repeatedFlags` holds `about`.
    */
   about?: null | string;
+  /**
+   * home-base-8etk4.1: `--anyway '<why>'`, why a question the permission check
+   * would refuse is asked all the same. Absent or null: not given. Empty is
+   * refused. It changes nothing where the check does not refuse the question.
+   */
+  anyway?: null | string;
   approve: boolean;
   context: readonly string[];
   default: string | null;
@@ -140,6 +157,8 @@ export interface AskInput {
 
 export type AskValidation =
   | {
+      /** home-base-8etk4.1: `--anyway`'s reason. Absent when not given. */
+      anyway?: string;
       /** home-base-qzftf.34.2 F2: `--default-waits`, labelled default-waits. */
       defaultWaits: boolean;
       fields: AskFields;
@@ -403,7 +422,20 @@ export function validateAsk(input: AskInput): AskValidation {
   });
   if (!timer.ok) return refuse(timer.reason);
 
+  const anyway = input.anyway == null ? null : oneLine(input.anyway);
+  if (anyway === '') {
+    return refuse(
+      '--anyway is empty; say why this case is different, or drop --anyway',
+    );
+  }
+  if (anyway != null && isAnywayPlaceholder(anyway)) {
+    return refuse(
+      `--anyway still holds the placeholder '${ANYWAY_PLACEHOLDER}'; replace it with your reason, or drop --anyway`,
+    );
+  }
+
   return {
+    ...(anyway == null ? {} : {anyway}),
     defaultWaits,
     fields: {
       context: input.context.map(oneLine).filter((line) => line !== ''),
@@ -430,6 +462,8 @@ export interface ThreadAskOptions extends AskInput {
   env?: EnvLike;
   /** When the race window is measured from (home-base-4ay2j); tests pin it. */
   now?: Date;
+  /** The permission check (home-base-8etk4.1); tests inject one that throws. */
+  permissionAskedFor?: typeof permissionAskedFor;
   /** How the report's ids are read after filing; tests inject a failing one. */
   readShownIds?: typeof readShownQuestionIds;
   /** The question counter (home-base-4wfoz); tests inject a failing one. */
@@ -473,6 +507,12 @@ export type ThreadAskOutcome =
       kind: 'filed';
       /** Always the session bead (home-base-vzwbj.4.16 G1). */
       parent: string;
+      /**
+       * home-base-8etk4.1 P2: why the permission check did not run on this P0,
+       * so it was filed unchecked. Null when it ran, is switched off, or does
+       * not apply; optional only so an outcome built by hand reads as null.
+       */
+      permissionCheckNotRun?: null | string;
       priority: number;
       question: string;
       /**
@@ -505,7 +545,53 @@ export type ThreadAskOutcome =
   | {kind: 'disabled'; reason: string}
   | {kind: 'failed'; reason: string}
   | {kind: 'invalid'; reason: string}
-  | {kind: 'noSession'; reason: string};
+  | {kind: 'noSession'; reason: string}
+  | {
+      /** home-base-8etk4.1: what it asks permission for. Nothing was filed. */
+      action: PermissionAction;
+      /** The same ask with `--anyway`, ready to paste once its reason is replaced. */
+      command: string;
+      kind: 'permissionNotNeeded';
+    };
+
+/**
+ * home-base-8etk4.1: the permission check on one valid ask. Only a P0, and only
+ * where `componentConfig.thread.permissionCheck.enabled` is on. FAILS OPEN
+ * (decision P2): a switch that cannot be read, or a check that throws, is
+ * `notRun`, and the question is filed. This is the one place where "could not
+ * check" means "go on", because swallowing a question is the harm here.
+ */
+async function checkPermission(input: {
+  check: typeof permissionAskedFor | undefined;
+  cwd: string;
+  env: EnvLike;
+  valid: Extract<AskValidation, {ok: true}>;
+}): Promise<
+  | {action: PermissionAction; kind: 'fires'}
+  | {kind: 'notRun'; why: string}
+  | {kind: 'passes'}
+> {
+  const {cwd, env, valid} = input;
+  if (valid.priority !== 0) return {kind: 'passes'};
+  try {
+    const {resolveThreadConfig} = await import('./config');
+    const knob = resolveThreadConfig({cwd, env}).permissionCheck;
+    if (knob.unknown != null) return {kind: 'notRun', why: knob.unknown};
+    if (!knob.enabled) return {kind: 'passes'};
+    const action = (input.check ?? permissionAskedFor)({
+      context: valid.fields.context,
+      form: valid.fields.form,
+      priority: valid.priority,
+      question: valid.question,
+    });
+    return action == null ? {kind: 'passes'} : {action, kind: 'fires'};
+  } catch (error) {
+    return {
+      kind: 'notRun',
+      why: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 /**
  * home-base-sg9q9.11 F4: the id the report will show for the question just
@@ -564,6 +650,31 @@ export async function fileAsk(
           '--run is refused: the experimental thread run-approved feature is off here (componentConfig.thread.runApproved.enabled is not true in the user config). Ask without --run',
       };
     }
+  }
+
+  // home-base-8etk4.1: a P0 that only asks permission for what needs none goes
+  // back, unless --anyway says why this case is different. Before anything is
+  // read or written for this session, so a refusal files nothing.
+  const permission = await checkPermission({
+    check: options.permissionAskedFor,
+    cwd,
+    env,
+    valid,
+  });
+  if (permission.kind === 'fires' && valid.anyway == null) {
+    return {
+      action: permission.action,
+      command: askAnywayCommand({...options, question: valid.question}),
+      kind: 'permissionNotNeeded',
+    };
+  }
+  let fields = valid.fields;
+  if (permission.kind === 'fires' && valid.anyway != null) {
+    // First, so Justin reads why he is asked before anything else.
+    fields = {
+      ...fields,
+      context: [anywayContextLine(valid.anyway), ...fields.context],
+    };
   }
 
   // home-base-zoaly D7: the session --about names, settled from the sessions
@@ -697,6 +808,7 @@ export async function fileAsk(
   // question's deadline.
   if (valid.timeoutHours != null) labels.push(timeoutLabel(valid.timeoutHours));
   if (valid.fields.run != null) labels.push(RUN_APPROVAL_LABEL);
+  if (permission.kind === 'fires') labels.push(ASKED_ANYWAY_LABEL);
   if (aboutSession != null) labels.push(aboutSessionLabel(aboutSession.beadId));
   if (request != null) {
     const link = toLabelFor(request.id);
@@ -719,7 +831,7 @@ export async function fileAsk(
   });
   if (nextId.kind === 'label') labels.push(nextId.label);
 
-  const description = renderAskDescription(valid.fields);
+  const description = renderAskDescription(fields);
   const created = brCreate(target, {
     description,
     labels,
@@ -737,10 +849,11 @@ export async function fileAsk(
   return {
     aboutSession,
     description,
-    fields: valid.fields,
+    fields,
     id: created.id,
     kind: 'filed',
     parent,
+    permissionCheckNotRun: permission.kind === 'notRun' ? permission.why : null,
     priority: valid.priority,
     question: valid.question,
     repair,
@@ -919,6 +1032,8 @@ export function describeAskOutcome(
       };
     case 'invalid':
       return {exitCode: 2, lines: [`thread ask: refused — ${outcome.reason}`]};
+    case 'permissionNotNeeded':
+      return {exitCode: 2, lines: [renderPermissionRefusal(outcome, style)]};
     case 'checkoutMissing':
       return {
         exitCode: 1,
@@ -942,8 +1057,18 @@ export function describeAskOutcome(
 
 /** `thread ask`: validate, file, print, return the exit code. */
 export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
-  const style = options.style ?? outputStyle(process.stdout);
   const outcome = await fileAsk(options);
+  // The refusal goes to stderr, so its style is that stream's.
+  const style =
+    options.style ??
+    outputStyle(
+      outcome.kind === 'permissionNotNeeded' ? process.stderr : process.stdout,
+    );
+  if (outcome.kind === 'filed' && outcome.permissionCheckNotRun != null) {
+    console.error(
+      `thread ask: the permission check did not run, so the question was filed unchecked: ${oneLine(outcome.permissionCheckNotRun)}`,
+    );
+  }
   // home-base-4ay2j D1: the one loud line, on stderr so stdout keeps its shape.
   if (outcome.kind === 'filed' && outcome.repair != null) {
     console.error(outcome.repair.line);

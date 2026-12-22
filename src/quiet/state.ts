@@ -772,14 +772,18 @@ const realAppendIo: AppendIo = {
  * size is read again just before the cut, and a size that changed fails the
  * append: another appender wrote meanwhile, and its line is never cut.
  */
-export function appendPausedLine(
-  env: QuietEnv,
-  line: PausedLine,
+/**
+ * The append behind `appendPausedLine`, for any JSONL record at `path`, with
+ * every rule above (H2, J2, K1). Session pause's record uses it
+ * (home-base-5igc3.103.3, D-P5 and D-P6: the same record-append, its own file).
+ */
+export function appendJsonLine(
+  path: string,
+  value: unknown,
   lock: AppendLock,
   io: AppendIo = realAppendIo,
 ): QuietWrite {
-  const path = quietPaths(env).paused;
-  const bytes = Buffer.from(`${JSON.stringify(line)}\n`, 'utf8');
+  const bytes = Buffer.from(`${JSON.stringify(value)}\n`, 'utf8');
   let fd: number;
   let size: number;
   try {
@@ -858,6 +862,16 @@ export function appendPausedLine(
       // The result above already says whether the line was written.
     }
   }
+}
+
+/** Append one line to `paused.jsonl`: `appendJsonLine` at quiet's record path. */
+export function appendPausedLine(
+  env: QuietEnv,
+  line: PausedLine,
+  lock: AppendLock,
+  io: AppendIo = realAppendIo,
+): QuietWrite {
+  return appendJsonLine(quietPaths(env).paused, line, lock, io);
 }
 
 // ---------------------------------------------------------------------------

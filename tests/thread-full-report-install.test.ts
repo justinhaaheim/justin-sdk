@@ -101,7 +101,8 @@ function doctor(root: string, env: Record<string, string | undefined>) {
       (l) =>
         l.startsWith('UserPromptSubmit') &&
         !l.includes('repo-state') &&
-        !l.includes('quiet hook'),
+        !l.includes('quiet hook') &&
+        !l.includes('prompt-context hook'),
     );
   return {
     doubleRuns: about(report.doubleRuns),
