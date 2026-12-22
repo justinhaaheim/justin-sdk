@@ -46,6 +46,12 @@ import {
 import {loadSession} from '../src/thread/session-model';
 import {initRepo} from './git-fixtures';
 import {needBr} from './pinned-br';
+import {
+  afterPopUp,
+  askUserQuestion,
+  jsonl as jsonlLines,
+  POP_UP_QUESTION,
+} from './pop-up-transcript';
 import {createSandbox} from './sandbox';
 
 const NOW = new Date('2030-01-01T12:00:00.000Z');
@@ -543,6 +549,88 @@ describe('thread inbox: cut off mid-turn (home-base-kwand.4, G12)', () => {
         ': a tool call had no result (whether it runs now is unknown)',
       );
       expect(text.match(/\*\*Last turn:\*\*/g)?.length).toBe(1);
+    } finally {
+      writeFileSync(path, original);
+    }
+  });
+});
+
+describe('thread inbox: a session stopped at a pop-up in its tab (home-base-5igc3.123.1 A5)', () => {
+  function transcriptOf(n: number): string {
+    const projects = join(sb.path, 'projects');
+    for (const dir of readdirSync(projects)) {
+      const path = join(projects, dir, `${sid(n)}.jsonl`);
+      try {
+        readFileSync(path);
+        return path;
+      } catch {
+        // Not in this project directory.
+      }
+    }
+    throw new Error(`no transcript for session ${n}`);
+  }
+
+  test('[NC-I1] an open AskUserQuestion reads as waiting on you with its header and question, in the card and the JSON', async () => {
+    const path = transcriptOf(2);
+    const original = readFileSync(path, 'utf8');
+    try {
+      appendFileSync(
+        path,
+        `\n${jsonlLines([
+          askUserQuestion('2026-09-26T09:00:05.000Z'),
+          ...afterPopUp('2026-09-26T09:30:00.000Z'),
+        ])}`,
+      );
+      const r = await read();
+      const row = r.rows.find((each) => each.sessionId === sid(2));
+      expect(row?.loaded?.status.kind).toBe('waiting');
+      const status = row?.loaded?.status;
+      expect(status?.kind === 'waiting' ? status.popUp?.since : null).toBe(
+        '2026-09-26T09:00:05.000Z',
+      );
+      const text = render(r);
+      expect(text).toContain('🛑 Waiting on you: a question in its tab since ');
+      expect(text).toContain(
+        `${POP_UP_QUESTION.header}: ${POP_UP_QUESTION.question} (Brass / Paper)`,
+      );
+      expect(JSON.stringify(inboxJson(r))).toContain(POP_UP_QUESTION.question);
+      // A2: a live process whose registry entry says busy disagrees: unknown, never working.
+      const busy = await readInbox({
+        cwd: alpha,
+        days: 30,
+        env,
+        now: NOW,
+        repo: null,
+        sessionProcesses: () => ({
+          kind: 'live',
+          pid: 4242,
+          procStart: 'Sat Sep 26 08:00:00 2026',
+          registryStatus: 'busy',
+          startedAtMs: 0,
+          statusUpdatedAtMs: null,
+          stopped: false,
+          waitingFor: null,
+        }),
+      });
+      if (busy.kind !== 'read') throw new Error(busy.reason);
+      const busyRow = busy.read.rows.find((each) => each.sessionId === sid(2));
+      expect(busyRow?.loaded?.status.kind).toBe('unknown');
+      // F1: a registry read whole with no live entry: its process is gone,
+      // and its pop-up with it. Never waiting on you for the pop-up.
+      const noEntry = await readInbox({
+        cwd: alpha,
+        days: 30,
+        env,
+        now: NOW,
+        repo: null,
+        sessionProcesses: () => ({kind: 'none'}),
+      });
+      if (noEntry.kind !== 'read') throw new Error(noEntry.reason);
+      const goneStatus = noEntry.read.rows.find(
+        (each) => each.sessionId === sid(2),
+      )?.loaded?.status;
+      expect(goneStatus?.kind).not.toBe('waiting');
+      expect(goneStatus?.kind).not.toBe('unknown');
     } finally {
       writeFileSync(path, original);
     }

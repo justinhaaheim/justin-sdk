@@ -133,6 +133,13 @@ export const THREAD_DEFAULT_REQUEST_MESSAGE = false;
 export const THREAD_DEFAULT_TRIM_GUARD = false;
 
 /**
+ * home-base-5igc3.124 TL8 (2026-12-21): a report prints, under each question,
+ * the link that opens it in the Triage app. ON by default: Justin asked for
+ * the links, and without home-base or the app nothing is printed.
+ */
+export const THREAD_DEFAULT_TRIAGE_LINKS = true;
+
+/**
  * home-base-qzftf.34.2 F1 (2026-12-02): `thread status`'s What to mark names
  * each open question whose timer ran out, with its `thread default-used`
  * command. Off by default (feature-knobs rule): no real question had been

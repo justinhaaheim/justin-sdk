@@ -164,6 +164,122 @@ function ansiAboutLines(
   ];
 }
 
+/**
+ * home-base-5igc3.124 TL4: what the caller's one lookup (triage-links.ts) says
+ * of a question: the link that opens it in the Triage app, or why it has none.
+ * `id` is the id the lookup asked with, as his line names it (`Q107`).
+ */
+export type TriageLink =
+  | {id: string; reason: null; url: string}
+  | {id: string; reason: string; url: null};
+
+/**
+ * TL3: what the lookup found. `notSetUp` (no home-base, or no Triage app on
+ * this Mac) and `off` print nothing; `failed` prints one line.
+ */
+export type TriageLinksLookup =
+  | {
+      /** The one link over the questions that have one; null below two. */
+      focus: {count: number; notInIt: number; url: string} | null;
+      kind: 'read';
+      links: ReadonlyMap<string, TriageLink>;
+    }
+  | {kind: 'failed'; reason: string}
+  | {kind: 'notSetUp'; reason: string}
+  | {kind: 'off'};
+
+/** TL4: each question's link, for `renderAsks`; null when none was read. */
+export function linksRead(
+  lookup: null | TriageLinksLookup | undefined,
+): null | ReadonlyMap<string, TriageLink> {
+  return lookup?.kind === 'read' ? lookup.links : null;
+}
+
+/** TL6: the label of the line that holds a question's link. */
+export const TRIAGE_LABEL = 'Triage';
+const TRIAGE_SHORT_TEXT = 'Open in Triage';
+
+function noTriageLink(reason: string): string {
+  return `no link: ${reason.replace(/\.$/u, '')}`;
+}
+
+/** TL6, markdown: only a markdown link is clickable in Claude Code. */
+function markdownTriageLines(link: null | TriageLink): string[] {
+  if (link == null) return [];
+  return [
+    `**${TRIAGE_LABEL}:** ${link.url == null ? noTriageLink(link.reason) : `[Open ${link.id} in Triage](${link.url})`}`,
+  ];
+}
+
+/**
+ * A line on a TTY with `label` as a terminal link (OSC 8) to `url`, when
+ * `draw` keeps the label on one line; else the line with the plain address,
+ * since a link cut by a line break would also cover the indent.
+ */
+export function ansiLinkLine(
+  draw: (link: string) => string,
+  label: string,
+  url: string,
+): string {
+  const line = draw(label);
+  const at = line.lastIndexOf(label);
+  if (at === -1) return draw(url);
+  const osc = (target: string): string => `\u001B]8;;${target}\u0007`;
+  return `${line.slice(0, at)}${osc(url)}${label}${osc('')}${line.slice(at + label.length)}`;
+}
+
+/** TL7: the label of the line that opens every question at once. */
+export const ALL_OF_THEM_LABEL = 'In one link';
+
+function allOfThemParts(focus: {count: number; notInIt: number}): {
+  end: string;
+  text: string;
+} {
+  const more = focus.notInIt;
+  return {
+    end:
+      more === 0
+        ? ''
+        : ` (${more} more ${more === 1 ? 'is' : 'are'} not in it)`,
+    text: `Open ${focus.count} open questions in Triage`,
+  };
+}
+
+function lookupFailedLine(reason: string): string {
+  return `Triage links could not be made: ${reason.replace(/\.$/u, '')}.`;
+}
+
+/** TL7, markdown: the first line under a questions heading, or ''. */
+export function markdownAllOfThem(
+  lookup: null | TriageLinksLookup | undefined,
+): string {
+  if (lookup?.kind === 'failed') return `*${lookupFailedLine(lookup.reason)}*`;
+  if (lookup?.kind !== 'read' || lookup.focus == null) return '';
+  const {end, text} = allOfThemParts(lookup.focus);
+  return `**${ALL_OF_THEM_LABEL}:** [${text}](${lookup.focus.url})${end}`;
+}
+
+/** TL7 on a TTY: the same line, or ''. */
+export function ansiAllOfThem(
+  lookup: null | TriageLinksLookup | undefined,
+  style: OutputStyle,
+): string {
+  const {color, width} = style;
+  const draw = (text: string): string =>
+    wrapHanging(text, {hang: BODY_COLUMN + 2, indent: BODY_COLUMN, width});
+  if (lookup?.kind === 'failed') {
+    return draw(paint(lookupFailedLine(lookup.reason), ['italic'], color));
+  }
+  if (lookup?.kind !== 'read' || lookup.focus == null) return '';
+  const {end, text} = allOfThemParts(lookup.focus);
+  return ansiLinkLine(
+    (link) =>
+      draw(`${paint(`${ALL_OF_THEM_LABEL}:`, ['bold'], color)} ${link}${end}`),
+    text,
+    lookup.focus.url,
+  );
+}
+
 /** The priority badge: 🛑 P0 · 🟡 P1–P2 · ⚪ P3–P4. */
 export function priorityBadge(priority: number | null): string {
   if (priority === 0) return '🛑 P0';
@@ -301,6 +417,7 @@ function markdownItem(
   id: null | string,
   withDefault: boolean,
   about: AboutSessionRender,
+  link: null | TriageLink,
 ): string {
   const marker = `${number}. `;
   const indent = pad(marker.length);
@@ -310,10 +427,19 @@ function markdownItem(
   const form = parsed.ok ? `${formTag(parsed.ask)} ` : '';
   const first = `${marker}${markPrefix(shown)}${idPrefix(id)}${priorityBadge(question.priority)} · ${form}${header}**${question.title}** (${question.id})`;
   // home-base-1rxt0.4 D3: an unchanged P2 to P4 question is its first line.
-  if (shown?.compact === true) return first;
-  // home-base-zoaly D7: right under the title, each its own paragraph.
-  const aboutLines = markdownAboutLines(question.labels, about);
-  const blocks: Block[] = aboutLines.map((line) => ({lines: [line]}));
+  // home-base-5igc3.124 TL6: with its link at the end, when it has one.
+  if (shown?.compact === true) {
+    return link?.url == null
+      ? first
+      : `${first} · [${TRIAGE_SHORT_TEXT}](${link.url})`;
+  }
+  // home-base-5igc3.124 TL6, then home-base-zoaly D7: right under the title,
+  // each its own paragraph.
+  const titleLines = [
+    ...markdownTriageLines(link),
+    ...markdownAboutLines(question.labels, about),
+  ];
+  const blocks: Block[] = titleLines.map((line) => ({lines: [line]}));
   if (!parsed.ok) {
     blocks.push({
       lines:
@@ -344,7 +470,7 @@ function markdownItem(
       const items = [...context, ...options].map((line) => `${indent}${line}`);
       return spacedList([
         first,
-        ...aboutLines.map((line) => `${indent}${line}`),
+        ...titleLines.map((line) => `${indent}${line}`),
         markdownItems(items),
         ...run.map((line) => `${indent}${line}`),
         withDefault ? `${indent}${fallback}` : '',
@@ -373,6 +499,7 @@ function ansiItem(
   id: null | string,
   withDefault: boolean,
   about: AboutSessionRender,
+  link: null | TriageLink,
 ): string {
   const {color, width} = style;
   const parsed = parseAsk(question.description);
@@ -386,13 +513,37 @@ function ansiItem(
     ? `${paint(formTag(parsed.ask), ['cyan'], color)} `
     : '';
   const marker = `${number}. `;
-  const first = wrap(
-    `${paint(marker, ['bold'], color)}${markPrefix(shown)}${id == null ? '' : `${paint(`[${id}]`, ['bold'], color)} `}${paint(priorityBadge(question.priority), badgeStyles(question.priority), color)} · ${form}${header}${paint(question.title, ['bold'], color)} ${paint(`(${question.id})`, ['dim'], color)}`,
-    BODY_COLUMN,
-    BODY_COLUMN + marker.length,
-  );
-  if (shown?.compact === true) return first;
-  const blocks: string[] = [first];
+  const firstLine = (end: string): string =>
+    wrap(
+      `${paint(marker, ['bold'], color)}${markPrefix(shown)}${id == null ? '' : `${paint(`[${id}]`, ['bold'], color)} `}${paint(priorityBadge(question.priority), badgeStyles(question.priority), color)} · ${form}${header}${paint(question.title, ['bold'], color)} ${paint(`(${question.id})`, ['dim'], color)}${end}`,
+      BODY_COLUMN,
+      BODY_COLUMN + marker.length,
+    );
+  // home-base-5igc3.124 TL6: with its link at the end, when it has one.
+  if (shown?.compact === true) {
+    return link?.url == null
+      ? firstLine('')
+      : ansiLinkLine(
+          (end) => firstLine(` · ${end}`),
+          TRIAGE_SHORT_TEXT,
+          link.url,
+        );
+  }
+  const blocks: string[] = [firstLine('')];
+  // home-base-5igc3.124 TL6: the same line as markdown's, its label bold.
+  if (link != null) {
+    const triageLine = (value: string): string =>
+      wrap(
+        `${paint(`${TRIAGE_LABEL}:`, ['bold'], color)} ${value}`,
+        DETAIL_COLUMN,
+        DETAIL_COLUMN + 2,
+      );
+    blocks.push(
+      link.url == null
+        ? triageLine(noTriageLink(link.reason))
+        : ansiLinkLine(triageLine, `Open ${link.id} in Triage`, link.url),
+    );
+  }
   // home-base-zoaly D7: right under the title, label bold, command cyan.
   for (const line of ansiAboutLines(question.labels, about, color)) {
     blocks.push(wrap(line, DETAIL_COLUMN, DETAIL_COLUMN + 2));
@@ -485,10 +636,12 @@ export function renderAsk(
   withDefault = true,
   /** home-base-zoaly D7: the root and titles for its About lines. */
   about: AboutSessionRender = {},
+  /** home-base-5igc3.124 TL4: its link, or null when none was looked up. */
+  link: null | TriageLink = null,
 ): string {
   return style.color
-    ? ansiItem(question, number, style, shown, id, withDefault, about)
-    : markdownItem(question, number, gap, shown, id, withDefault, about);
+    ? ansiItem(question, number, style, shown, id, withDefault, about, link)
+    : markdownItem(question, number, gap, shown, id, withDefault, about, link);
 }
 
 /**
@@ -519,6 +672,10 @@ export function renderAsk(
  * rendering, for every caller. `about` gives the focus root and the session
  * titles at hand; without it the command is the bare one with where to run
  * it, and the session is its bead id.
+ *
+ * `links` (home-base-5igc3.124 TL4, TL6): per question id, its link into the
+ * Triage app or why it has none, printed under its title. A question it does
+ * not name gets no line: nothing was looked up for it.
  */
 export function renderAsks(
   questions: readonly AskBeadView[],
@@ -526,6 +683,7 @@ export function renderAsks(
     about?: AboutSessionRender;
     ids?: ReadonlyMap<string, string>;
     itemGap?: ItemGap;
+    links?: null | ReadonlyMap<string, TriageLink>;
     numbers?: ReadonlyMap<string, number>;
     shown?: ReadonlyMap<string, QuestionShown>;
     style: OutputStyle;
@@ -543,6 +701,7 @@ export function renderAsks(
       options.ids?.get(question.id) ?? null,
       options.withoutDefault?.has(question.id) !== true,
       options.about ?? {},
+      options.links?.get(question.id) ?? null,
     ),
   );
   return !options.style.color && gap === 2

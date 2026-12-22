@@ -32,6 +32,7 @@
 import type {OutputStyle} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
+import type {TriageLinksLookup} from './ask-render';
 import type {FocusRoot} from './focus-command';
 import type {PickupState} from './handoff-auto-pickup';
 import type {ChainReaders} from './handoff-chain';
@@ -63,6 +64,7 @@ import type {
   SessionStatus,
   StatusCounts,
 } from './session-status';
+import type {TriageLinksReader} from './triage-links';
 
 import {readFileSync, renameSync, rmSync, writeFileSync} from 'fs';
 import {join, resolve} from 'path';
@@ -267,6 +269,32 @@ interface CommonOptions {
   style?: OutputStyle;
   /** IANA zone for printed times; undefined = this machine's. */
   timeZone?: string;
+  /**
+   * home-base-5igc3.124 TL4: how the questions' links into the Triage app are
+   * looked up; absent = the real lookUpTriageLinks. Tests pass one.
+   */
+  triageLinks?: TriageLinksReader;
+}
+
+/** TL4: the one lookup of a run, over what its report prints, in that order. */
+async function triageLinksOf(
+  options: CommonOptions,
+  input: {
+    cwd: string;
+    env: EnvLike;
+    messageQuestions: MessageQuestions | null;
+    model: SessionModel;
+  },
+): Promise<null | TriageLinksLookup> {
+  const {lookUpTriageLinks, questionsToLink} = await import('./triage-links');
+  return await (options.triageLinks ?? lookUpTriageLinks)({
+    cwd: input.cwd,
+    env: input.env,
+    questions: questionsToLink(
+      openQuestions(input.model),
+      input.messageQuestions,
+    ),
+  });
 }
 
 export type ReportLoad =
@@ -1416,6 +1444,8 @@ function statusPartOneView(
     now: Date;
     questionIdProblems?: readonly string[];
     timeZone?: string;
+    /** home-base-5igc3.124 TL4, looked up once per run. */
+    triageLinks?: null | TriageLinksLookup;
   },
 ): PartOneView {
   return partOneView({
@@ -1440,6 +1470,7 @@ function statusPartOneView(
     requestStates: load.requestStates,
     status: load.status,
     timeZone: options.timeZone,
+    triageLinks: options.triageLinks ?? null,
     vitals: load.vitals,
   });
 }
@@ -1508,6 +1539,8 @@ export function renderThreadStatus(
     reportByMod?: boolean;
     style: OutputStyle;
     timeZone?: string;
+    /** home-base-5igc3.124 TL4, looked up once per run. */
+    triageLinks?: null | TriageLinksLookup;
   },
 ): string {
   const {style} = options;
@@ -1965,6 +1998,18 @@ export async function threadStatusCore(
           open: openQuestions(load.model),
           text: message,
         });
+  // home-base-5igc3.124 TL4, TL5: looked up ONCE, for a report that goes to
+  // him. Plain `thread status` opens every turn, and in mod mode it prints
+  // steps, so neither pays for a load of the inbox.
+  const triageLinks =
+    changesOnly || fullAsked || message != null || reportTo != null
+      ? await triageLinksOf(options, {
+          cwd,
+          env,
+          messageQuestions,
+          model: load.model,
+        })
+      : null;
   // home-base-5igc3.4 D3: against a report from the handoff chain, what a
   // read shows of each question that left the open list, read ONCE here.
   const leftQuestions =
@@ -2004,6 +2049,7 @@ export async function threadStatusCore(
       now,
       questionIdProblems,
       timeZone: options.timeZone,
+      triageLinks,
     });
     reportFileError = writeReportFile(
       reportTo,
@@ -2023,6 +2069,7 @@ export async function threadStatusCore(
     now,
     questionIdProblems,
     timeZone: options.timeZone,
+    triageLinks,
   });
   // The markdown block a session sees and pastes: the trim guard's saved text,
   // and (home-base-sg9q9.11 F1) what the Stop hook looks for in the final
@@ -2113,7 +2160,7 @@ export async function threadStatusCore(
       messagePath == null &&
       reportPath == null);
   await writeStdout(
-    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, modFallbackLine: fallbackLine, now, questionIdProblems, questionMoves, reportByMod, style, timeZone: options.timeZone})}\n`,
+    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, modFallbackLine: fallbackLine, now, questionIdProblems, questionMoves, reportByMod, style, timeZone: options.timeZone, triageLinks})}\n`,
   );
   if (reportTo != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportTo, reportFileError));
@@ -2293,6 +2340,8 @@ export function renderSessionShow(
     related: RelatedEpics;
     style: OutputStyle;
     timeZone?: string;
+    /** home-base-5igc3.124 TL4, looked up once per run. */
+    triageLinks?: null | TriageLinksLookup;
   },
 ): string {
   const {now, style, timeZone} = options;
@@ -2319,6 +2368,7 @@ export function renderSessionShow(
       requestStates: load.requestStates,
       status: load.status,
       timeZone,
+      triageLinks: options.triageLinks ?? null,
       vitals: load.vitals,
     }),
     style,
@@ -2498,6 +2548,12 @@ export async function runSessionShow(
       related: relatedEpicsOf(load),
       style,
       timeZone: options.timeZone,
+      triageLinks: await triageLinksOf(options, {
+        cwd,
+        env,
+        messageQuestions,
+        model: load.model,
+      }),
     })}\n`,
   );
   return 0;

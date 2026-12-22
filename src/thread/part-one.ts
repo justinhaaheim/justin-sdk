@@ -73,7 +73,7 @@
 import type {OutputStyle, StyleName} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
-import type {AboutSessionRender} from './ask-render';
+import type {AboutSessionRender, TriageLinksLookup} from './ask-render';
 import type {
   ChainCostRead,
   ChainStartRead,
@@ -120,7 +120,13 @@ import {JOB_HEALTH_DETAILS_COMMAND, jobHealthReportText} from '../job-health';
 import {VITALS_DETAILS_COMMAND, vitalsReportText} from '../vitals';
 import {parseInstant} from './answer-store';
 import {ARCHIVED_PREFIX, DONE_PREFIX} from './ask-format';
-import {renderAsks, sortAsks} from './ask-render';
+import {
+  ansiAllOfThem,
+  linksRead,
+  markdownAllOfThem,
+  renderAsks,
+  sortAsks,
+} from './ask-render';
 import {chainCostUsdText} from './chain-cost';
 import {exportBehindWords} from './export-behind';
 import {
@@ -387,6 +393,8 @@ export interface PartOneView {
   state: PartField[];
   /** Started / Last activity. */
   times: PartField[];
+  /** home-base-5igc3.124 TL4: their links into the Triage app; absent: none. */
+  triageLinks?: null | TriageLinksLookup;
 }
 
 // ---------------------------------------------------------------------------
@@ -722,6 +730,12 @@ export interface PartOneInput {
   status: SessionStatus;
   /** IANA zone for times; undefined = this machine's. Tests pin it. */
   timeZone?: string;
+  /**
+   * home-base-5igc3.124 TL4: the open questions' links into the Triage app,
+   * looked up once by the caller (triage-links.ts). Null or absent: not looked
+   * up, so nothing is said of them.
+   */
+  triageLinks?: null | TriageLinksLookup;
   /**
    * home-base-sg9q9.7 D4: what home-base `vitals` last recorded about this
    * Mac and its Claude Code setup (vitals.ts). Null or absent: nothing to
@@ -1744,6 +1758,7 @@ export function partOneView(input: PartOneInput): PartOneView {
     snapshot,
     state: tilded(state),
     times: tilded(times),
+    triageLinks: input.triageLinks ?? null,
   };
 }
 
@@ -1977,6 +1992,8 @@ function markdownOtherQuestions(view: PartOneView): string {
   const note = itsTabNote(other);
   return spacedList([
     `## ${OTHER_QUESTIONS_HEADING}`,
+    // home-base-5igc3.124 TL7: here only when Questions for you is not shown.
+    questionsSectionShows(view) ? '' : markdownAllOfThem(view.triageLinks),
     note == null ? '' : `*${note}*`,
     ...numberedOtherItems(other).map(({item, number}) => {
       const tab =
@@ -1994,6 +2011,7 @@ function markdownOtherQuestions(view: PartOneView): string {
               about: view.aboutSessions ?? {},
               ids: new Map([[item.issue.id, item.shortId]]),
               itemGap: 2,
+              links: linksRead(view.triageLinks),
               numbers: new Map([[item.issue.id, number]]),
               style: {color: false, width: null},
               withoutDefault: settledIds(item),
@@ -2032,6 +2050,7 @@ function renderMarkdown(view: PartOneView): string {
     ? ''
     : spacedList([
         `## ${QUESTIONS_HEADING}`,
+        markdownAllOfThem(view.triageLinks),
         view.questionsIncomplete == null
           ? ''
           : `**${view.questionsIncomplete}**`,
@@ -2039,6 +2058,7 @@ function renderMarkdown(view: PartOneView): string {
           about: view.aboutSessions ?? {},
           ids: view.questionIds,
           itemGap: 2,
+          links: linksRead(view.triageLinks),
           ...(changes == null ? {} : {numbers: changes.questionNumbers}),
           shown: view.questionShown,
           style: {color: false, width: null},
@@ -2236,6 +2256,7 @@ function ansiOtherQuestions(view: PartOneView, style: OutputStyle): string {
         );
   return spacedList([
     sectionHeader(OTHER_QUESTIONS_HEADING, {color, emoji: '🔎'}),
+    questionsSectionShows(view) ? '' : ansiAllOfThem(view.triageLinks, style),
     note == null ? '' : body(note, ['italic']),
     ...numberedOtherItems(other).map(({item, number}) =>
       item.kind === 'note'
@@ -2246,6 +2267,7 @@ function ansiOtherQuestions(view: PartOneView, style: OutputStyle): string {
             renderAsks([item.issue], {
               about: view.aboutSessions ?? {},
               ids: new Map([[item.issue.id, item.shortId]]),
+              links: linksRead(view.triageLinks),
               numbers: new Map([[item.issue.id, number]]),
               style,
               withoutDefault: settledIds(item),
@@ -2317,6 +2339,7 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
     ? ''
     : spacedList([
         sectionHeader(QUESTIONS_HEADING, {color: style.color, emoji: '🙋'}),
+        ansiAllOfThem(view.triageLinks, style),
         view.questionsIncomplete == null
           ? ''
           : wrapHanging(
@@ -2326,6 +2349,7 @@ function renderAnsi(view: PartOneView, style: OutputStyle): string {
         renderAsks(view.questions, {
           about: view.aboutSessions ?? {},
           ids: view.questionIds,
+          links: linksRead(view.triageLinks),
           ...(changes == null ? {} : {numbers: changes.questionNumbers}),
           shown: view.questionShown,
           style,

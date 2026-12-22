@@ -66,6 +66,7 @@
 import type {StepBead, StepRead} from './chain-step';
 import type {ExportBehind} from './export-behind';
 import type {PickupState} from './handoff-auto-pickup';
+import type {PopUpAsk, PopUpFact} from './pop-up';
 import type {SessionCommits} from './session-commits';
 import type {CreatedBeads} from './session-created';
 import type {Measured, MergeState, SessionModel} from './session-model';
@@ -84,6 +85,7 @@ import {newestSuccessor, successorsOf} from './chain-step';
 import {defaultUsedCheck} from './default-used-rule';
 import {handedOffAtOf} from './handoff-view';
 import {isOverarching, overarchingSetAt, pickOverarching} from './overarching';
+import {popUpFact} from './pop-up';
 import {
   AUTO_TITLE_LABEL,
   CONTINUED_BY_LABEL_PREFIX,
@@ -235,6 +237,12 @@ export interface StatusFacts {
    * happened, and no successor has recorded one yet; absent otherwise.
    */
   pickupAwaitedSince?: string;
+  /**
+   * home-base-5igc3.123.1 A5: the session is stopped at a pop-up in its own
+   * tab (`popUpFact`, pop-up.ts), or the sources disagree about it. Absent or
+   * null: not at a pop-up, or not read (a model built without the detector).
+   */
+  popUp?: PopUpFact | null;
   requests: {closed: number; total: number};
   /** The session bead's close reason when it is closed, else null. */
   sessionCloseReason: string | null;
@@ -279,7 +287,8 @@ export type SessionStatus =
       kind: 'unknown';
       reasons: string[];
     }
-  | {kind: 'waiting'; openP0: number}
+  /** `popUp` (home-base-5igc3.123.1 A5): the pop-up in its tab, on top of its listed questions. */
+  | {kind: 'waiting'; openP0: number; popUp?: PopUpAsk}
   /** `helpers`: helper agents in flight (F10); 0 = Claude's own records are recent. */
   | {helpers: number; kind: 'working'; lastRecordAt: string};
 
@@ -318,7 +327,17 @@ export function deriveStatus(
   facts: StatusFacts,
   options: DeriveOptions,
 ): SessionStatus {
-  if (facts.openP0 > 0) return {kind: 'waiting', openP0: facts.openP0};
+  // home-base-5igc3.123.1 A5: a pop-up in its tab waits on him as a P0 does.
+  const popUp = facts.popUp?.kind === 'asking' ? facts.popUp.ask : null;
+  if (facts.openP0 > 0 || popUp != null) {
+    return popUp == null
+      ? {kind: 'waiting', openP0: facts.openP0}
+      : {kind: 'waiting', openP0: facts.openP0, popUp};
+  }
+  // A2: the sources disagree about a pop-up: never working.
+  if (facts.popUp?.kind === 'unknown') {
+    return {kind: 'unknown', reasons: [facts.popUp.reason]};
+  }
 
   // F10: helpers in flight count even "if you stop now" (asIfYielded): a
   // session waiting on its own helpers is not a reflexive yield, and Part 1
@@ -550,6 +569,9 @@ export function statusFactsOf(model: SessionModel): StatusFacts {
       : null,
     merged: git.merged,
     openP0: openQuestions(model).filter((issue) => issue.priority === 0).length,
+    // A5 from the transcript alone; the inbox adds the registry (session-inbox.ts).
+    popUp:
+      transcript.openTool == null ? null : popUpFact(null, transcript.openTool),
     requests: {
       closed: requests.filter((issue) => !isOpen(issue)).length,
       total: requests.length,

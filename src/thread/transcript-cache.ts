@@ -52,7 +52,11 @@
 
 import type {CommitEvidence} from './session-commits';
 import type {WriteEvidence} from './session-writes';
-import type {EndingFold, TranscriptEnding} from './transcript-ending';
+import type {
+  EndingFold,
+  OpenToolRead,
+  TranscriptEnding,
+} from './transcript-ending';
 import type {TranscriptFold} from './transcript-fold';
 import type {
   HelperTailFacts,
@@ -80,7 +84,7 @@ import {homedir} from 'os';
 import {basename, dirname, join} from 'path';
 
 import {readStableBytes, stampOf} from './file-memo';
-import {endingOfFold} from './transcript-ending';
+import {endingOfFold, openToolOfFold} from './transcript-ending';
 import {
   foldGrownTranscript,
   incrementalReadsEnabled,
@@ -101,8 +105,10 @@ import {helperTailFromFacts} from './transcript-messages';
  * conversation records (`activityTimestamp` in transcript-messages.ts).
  * Version 4 (home-base-5igc3.113.10 F4): `messages.lastRecordAnyAt`, the last
  * non-sidechain record of any type.
+ * Version 5 (home-base-5igc3.123.1 A1): the ending walk keeps the main-chain
+ * tool calls with no result yet (`openTools`, `openToolsOverflow`).
  */
-export const TRANSCRIPT_CACHE_VERSION = 4;
+export const TRANSCRIPT_CACHE_VERSION = 5;
 
 /** The knob: this environment variable set to `off` turns the cache off. */
 export const TRANSCRIPT_CACHE_KNOB = 'JUSTIN_THREADS_TRANSCRIPT_CACHE';
@@ -308,13 +314,40 @@ const IN_FLIGHT_KINDS = new Set([
   'toolResult',
 ]);
 
+function validPopUpQuestion(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    typeof value.question === 'string' &&
+    isStringOrNull(value.header) &&
+    (value.multiSelect === null || typeof value.multiSelect === 'boolean') &&
+    Array.isArray(value.options) &&
+    value.options.every((option) => typeof option === 'string')
+  );
+}
+
+function validOpenTool(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isStringOrNull(value.at) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    (value.questions === null ||
+      (Array.isArray(value.questions) &&
+        value.questions.every(validPopUpQuestion)))
+  );
+}
+
 function validEnding(value: unknown): boolean {
   if (!isObject(value)) return false;
-  const {conversation, finishedAt, marks, open} = value;
+  const {conversation, finishedAt, marks, open, openTools, openToolsOverflow} =
+    value;
   if (
     typeof conversation !== 'boolean' ||
     typeof marks !== 'boolean' ||
-    !isStringOrNull(finishedAt)
+    !isStringOrNull(finishedAt) ||
+    typeof openToolsOverflow !== 'boolean' ||
+    !Array.isArray(openTools) ||
+    !openTools.every(validOpenTool)
   ) {
     return false;
   }
@@ -653,6 +686,16 @@ export function cachedLastRecordTimestamp(path: string): LastRecordRead | null {
 export function cachedTranscriptEnding(path: string): TranscriptEnding | null {
   const ending = factsOf(path, false)?.main?.ending;
   return ending == null ? null : endingOfFold(ending);
+}
+
+/**
+ * home-base-5igc3.123.1 A1: the newest main-chain tool call with no result
+ * (transcript-ending.ts `openToolOfFold`), from the walk's state the cache
+ * keeps; null when the cache cannot give it.
+ */
+export function cachedOpenToolUse(path: string): OpenToolRead | null {
+  const ending = factsOf(path, false)?.main?.ending;
+  return ending == null ? null : openToolOfFold(structuredClone(ending));
 }
 
 /** A main transcript's context size, as measureTranscriptAt's `readTranscriptFacts` call gives it. */

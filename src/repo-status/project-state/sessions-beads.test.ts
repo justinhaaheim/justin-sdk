@@ -705,9 +705,42 @@ describe('readers on fixtures', () => {
     ) as Record<string, unknown>;
     expect(sent).toEqual({
       chains: [{key: A, sessionId: A}],
-      states: ['waking', 'paused'],
+      states: ['waking', 'paused', 'asking'],
       version: 1,
     });
+  });
+
+  test('[NC-live-asking] a session at a pop-up reads as waiting on you with its question, never waiting on background work (home-base-5igc3.123.1 A6)', () => {
+    const entry = {
+      ask: {
+        questions: [
+          {
+            header: 'Kettle',
+            multiSelect: false,
+            options: ['Copper', 'Steel'],
+            question: 'Which kettle goes on the stove?',
+          },
+        ],
+        since: '2026-01-02T10:00:00.000Z',
+        tool: 'AskUserQuestion',
+        waitingFor: 'input needed',
+      },
+      key: A,
+      sessionId: A,
+      state: 'asking',
+    };
+    const parsed = parseTriageLive(
+      JSON.stringify({chains: [entry], version: 1}),
+    );
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const read = parsed.bySessionId.get(A);
+    const words = liveWords(read == null ? null : {kind: 'read', ...read});
+    expect(words).toStartWith('waiting on you: a question in its tab since ');
+    expect(words).toContain(
+      'Kettle: Which kettle goes on the stove? (Copper / Steel)',
+    );
+    expect(words).not.toContain('background work');
+    expect(isActive('asking')).toBe(true);
   });
 
   test('[NC-live-unknown] a state this code does not know is read, and shown as itself', () => {

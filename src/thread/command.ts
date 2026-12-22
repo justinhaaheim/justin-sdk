@@ -1009,6 +1009,13 @@ its session, its repo and its state (open, answered with the answer, or
 closed). An id that matches nothing, matches two questions, or could not be
 looked up gets one line saying which.
 
+--changes, --full, --message and --report-file (home-base-5igc3.124) also print
+under each open question the link that opens it in the Triage app, or why it
+has none, and first one link that opens all of them. It is one load of the
+inbox, a few seconds; plain thread status does not do it. Without home-base or
+the Triage app nothing is printed; a failed lookup is one line.
+componentConfig.thread.triageLinks false (user file) turns it off everywhere.
+
 The status is derived (epic D2), most urgent first: 🛑 waiting on you (an open
 P0) · 🏃 working (shown by thread show, never here) · 🤝 handed off · 🧯 out
 of context · ✅ done · 💬 answered (no request, no commit, clean tree) · ❔
@@ -1032,7 +1039,9 @@ it — then "From Claude:" — the last message Claude
 yielded, with any pasted Part 1 removed (it was stale the moment it was
 pasted) — then "Your messages:", every prompt, newest last, each cut at 400
 characters (--full: uncut). A request or question id is resolved to its
-session through its sid: label. --messages still prints the legacy log view.`;
+session through its sid: label. --messages still prints the legacy log view.
+Each open question has its link into the Triage app, as in thread status
+--full (home-base-5igc3.124).`;
 
 const STAGE_NARRATIVE = `
 Marks how far a REQUEST got, as \`stage:<name>\` labels on the request bead:

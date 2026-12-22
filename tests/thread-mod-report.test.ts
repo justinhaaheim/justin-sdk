@@ -804,6 +804,13 @@ interface StatusFlags {
   sessionId?: string;
 }
 
+/** home-base-5igc3.124 TL5: how often a run looked its links up. */
+let lookups = 0;
+const countLookup = (): Promise<null> => {
+  lookups += 1;
+  return Promise.resolve(null);
+};
+
 async function status(
   w: World,
   now: Date,
@@ -822,6 +829,7 @@ async function status(
         sessionId: flags.sessionId ?? null,
         style: PLAIN_STYLE,
         timeZone: 'UTC',
+        triageLinks: countLookup,
       }),
   );
 }
@@ -845,6 +853,7 @@ async function modReport(
         // earlier file in a serial run sets and deletes process.env.TZ
         // (quiet-hook.test.ts), after which it is the machine's.
         timeZone: 'UTC',
+        triageLinks: countLookup,
         turnEnded: args.ended ?? at(6).toISOString(),
         turnStarted: args.started ?? at(1).toISOString(),
       }),
@@ -896,7 +905,10 @@ describe('pending.json (conductor addition)', () => {
         kind: 'found',
       });
       writeFileSync(join(w.root, 'answer.md'), 'Done.\n');
+      lookups = 0;
       const run = await modReport(w, at(7), {});
+      // home-base-5igc3.124 TL4: once, for the file and the block together.
+      expect(lookups).toBe(1);
       expect(JSON.parse(run.stdout)).toMatchObject({kind: 'report'});
       expect(readModPending(SESSION, w.env)).toEqual({kind: 'none'});
       expect(
@@ -987,6 +999,7 @@ describe('thread status in mod mode (item 5)', () => {
       writeMarker(w);
       const answer = join(w.root, 'answer.md');
       writeFileSync(answer, '## Answers\n\n- **Answer:** done.\n');
+      lookups = 0;
       const plain = await status(w, at(5));
       expect(plain.code).toBe(0);
       expect(plain.stdout.split('\n').slice(0, 2)).toEqual([
@@ -1059,6 +1072,9 @@ describe('thread status in mod mode (item 5)', () => {
           saved: plainSaved,
         });
       }
+
+      // home-base-5igc3.124 TL5: none of these prints a question.
+      expect(lookups).toBe(0);
 
       // --full alone prints the full block in mod mode, as outside it.
       const fullOn = await status(w, at(5), {full: true});

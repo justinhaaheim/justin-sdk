@@ -9,6 +9,7 @@
  */
 
 import type {BlockingVerdict} from '../../thread/blocking-units';
+import type {PopUpAsk} from '../../thread/pop-up';
 import type {FetchAge} from '../fetch-age';
 import type {PrDetail} from '../report';
 
@@ -208,6 +209,8 @@ export type LiveState = string;
 
 export type SessionLive =
   | {
+      /** home-base-5igc3.123.1: the pop-up of an asking session; absent or null otherwise. */
+      ask?: PopUpAsk | null;
       cutOffAt: string | null;
       helpersRunning: number;
       kind: 'read';

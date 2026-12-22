@@ -38,6 +38,7 @@ import type {EnvLike} from './paths';
 import type {CommitEvidence, GitRun, SessionCommits} from './session-commits';
 import type {SessionSighting} from './session-index';
 import type {ExportIndexRead, SessionTree} from './session-tree';
+import type {OpenToolRead} from './transcript-ending';
 
 import {spawn} from 'child_process';
 import {existsSync} from 'fs';
@@ -89,8 +90,10 @@ import {
   cachedContextTokens,
   cachedHelperTail,
   cachedLastRecordTimestamp,
+  cachedOpenToolUse,
   cachedRawWrites,
 } from './transcript-cache';
+import {readOpenToolUse} from './transcript-ending';
 import {readHelperTail, readLastRecordTimestamp} from './transcript-messages';
 
 /** A measurement: its value, or why it could not be taken. Never a stand-in. */
@@ -193,6 +196,11 @@ export interface TranscriptMeasurements {
    */
   helpers: Measured<HelperInFlight[]>;
   lastRecordAt: Measured<string>;
+  /**
+   * home-base-5igc3.123.1 A1: the newest main-chain tool call with no result
+   * (the one detector). Absent: not read (a model built before it).
+   */
+  openTool?: OpenToolRead;
   path: string | null;
 }
 
@@ -1285,7 +1293,12 @@ export function measureTranscriptAt(path: string): TranscriptMeasurements {
       `could not read the context size from ${path}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return {contextTokens, ...readActivity(path), path};
+  return {
+    contextTokens,
+    ...readActivity(path),
+    openTool: cachedOpenToolUse(path) ?? readOpenToolUse(path),
+    path,
+  };
 }
 
 export function measureTranscript(

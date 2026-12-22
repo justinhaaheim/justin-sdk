@@ -52,6 +52,7 @@
  * and never in Part 1 (v4 design item 6c).
  */
 
+import type {SessionProcess} from '../claude-process';
 import type {Field, OutputStyle} from '../cli-style';
 import type {
   BeforeRestartFact,
@@ -90,6 +91,7 @@ import type {
 
 import {existsSync} from 'node:fs';
 
+import {realSessionProcesses} from '../claude-process';
 import {
   BODY_COLUMN,
   fieldLabelWidth,
@@ -153,6 +155,7 @@ import {
 import {lookupPanes as lookupLivePanes, realPaneSources} from './pane-join';
 import {ageWords, requestStateText, tildeText} from './part-one';
 import {pinnedFirst} from './pinned-projects';
+import {popUpFact} from './pop-up';
 import {
   type HiddenPrivate,
   hiddenPrivateLine,
@@ -1021,6 +1024,13 @@ async function readInboxOnce(input: {
    * untracked, as it keeps an untracked row. Absent or null: every session.
    */
   sessionIds?: ReadonlySet<string> | null;
+  /**
+   * home-base-5igc3.123.1 A5: each session's process from Claude Code's
+   * session registry (`realSessionProcesses`), so a session whose registry
+   * entry says waiting reads as waiting on him. Omitted or null: not read,
+   * and only the transcript's open AskUserQuestion says so.
+   */
+  sessionProcesses?: ((sessionId: string) => SessionProcess) | null;
   /** home-base-9uzxw.2 (D-PERF): times each phase and counts its spawns. */
   timings?: TimingRecorder | null;
 }): Promise<
@@ -1261,8 +1271,17 @@ async function readInboxOnce(input: {
   const factsOfModel = (model: SessionModel): StatusFacts => {
     const known = factsBySession.get(model.sessionId);
     if (known != null) return known;
+    const own = statusFactsOf(model);
     const facts = withNewestSuccessor(
-      statusFactsOf(model),
+      input.sessionProcesses == null || model.transcript.openTool == null
+        ? own
+        : {
+            ...own,
+            popUp: popUpFact(
+              input.sessionProcesses(model.sessionId),
+              model.transcript.openTool,
+            ),
+          },
       model.beads.session?.labels ?? [],
       (id) => {
         const bead = loadedBeads.get(id);
@@ -3023,6 +3042,8 @@ export interface ThreadInboxOptions {
   now?: Date;
   order: InboxOrder;
   repo: string | null;
+  /** home-base-5igc3.123.1: default the real registry, only with the real pane lookup. */
+  sessionProcesses?: ((sessionId: string) => SessionProcess) | null;
   /** home-base-kwand.9: `--sort` for `--unfinished`; absent: importance. */
   sort?: UnfinishedSort;
   style?: OutputStyle;
@@ -3085,6 +3106,14 @@ export async function runSessionInbox(
         (async () => await lookupLivePanes(realPaneSources(env))),
       now,
       repo: options.repo,
+      // home-base-5igc3.123.1 A5: this Mac's session registry, only with the
+      // real pane lookup, so a test that fakes the panes never reads it.
+      sessionProcesses:
+        options.sessionProcesses !== undefined
+          ? options.sessionProcesses
+          : options.lookupPanes == null
+            ? realSessionProcesses(env)
+            : null,
       timings,
     });
     if (result.kind === 'failed') {

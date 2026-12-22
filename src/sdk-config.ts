@@ -78,6 +78,7 @@ import {
   THREAD_DEFAULT_STAGES,
   THREAD_DEFAULT_TAB_RECORD,
   THREAD_DEFAULT_TITLE_SUMMARY,
+  THREAD_DEFAULT_TRIAGE_LINKS,
   THREAD_DEFAULT_TRIM_GUARD,
   THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
   THREAD_SESSION_LINE_FORMS,
@@ -893,6 +894,12 @@ const componentConfigSchema = z
           .describe(
             'TRACKER (home-base-5igc3.97 D3, built 2026-12-18). DEFAULT "br". Which tracker holds this repo’s beads: "br" (beads_rust) or "bd" (bd 1.1.0, embedded Dolt). Read only where `.beads/` holds no *.db file: with "bd" and a bd workspace there (metadata.json backend or database "dolt", and a `.beads/embeddeddolt` directory), every session-bead read and write goes to that bd store, through the repo’s own `node_modules/@beads/bd`. "bd" anywhere else is a failure naming both facts; a bd workspace without "bd" has no session beads, as before; a bd workspace that also holds a *.db file is a failure whatever this says. A br repo never reads it. Any other value is named as a config problem. Set it in the repo’s justin-sdk.config.json; removing it is the off switch.',
           ),
+        triageLinks: z
+          .boolean()
+          .optional()
+          .describe(
+            'LINKS INTO THE TRIAGE APP (home-base-5igc3.124, built 2026-12-21). DEFAULT TRUE. `thread status` with --message, --report-file, --changes or --full, the status-report mod’s report, `thread show` and the handoff block print under each open question a link that opens it in the Triage app ("**Triage:** [Open Q107 in Triage](…)"), or why it has none, and one link that opens all of them. home-base’s `triage links` makes the links from one load of the inbox, which adds a few seconds to such a report; a report with no open question, and plain `thread status`, load nothing. On a machine without home-base or the Triage app nothing is printed. A lookup that fails is one line, never a failed report. JUSTIN_SDK_TRIAGE_LINKS=off switches it off for one command. False: no link and no lookup. Set it false in the user file to turn it off everywhere.',
+          ),
         trimGuard: z
           .boolean()
           .optional()
@@ -1324,6 +1331,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     stages: THREAD_DEFAULT_STAGES,
     tabRecord: THREAD_DEFAULT_TAB_RECORD,
     titleSummary: THREAD_DEFAULT_TITLE_SUMMARY,
+    triageLinks: THREAD_DEFAULT_TRIAGE_LINKS,
     trimGuard: THREAD_DEFAULT_TRIM_GUARD,
     workspaceDescription: THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
     // No `startOnSessionStart`: deprecated, no effect, so no default to print

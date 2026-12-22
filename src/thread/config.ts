@@ -70,6 +70,7 @@ import {
   THREAD_DEFAULT_TAB_RECORD,
   THREAD_DEFAULT_TITLE_SUMMARY,
   THREAD_DEFAULT_TRACKER,
+  THREAD_DEFAULT_TRIAGE_LINKS,
   THREAD_DEFAULT_TRIM_GUARD,
   THREAD_DEFAULT_WORKSPACE_DESCRIPTION,
   THREAD_ENFORCE_MODES,
@@ -397,6 +398,13 @@ export interface ResolvedThreadConfig {
    */
   trackerUnknown: string | null;
   /**
+   * home-base-5igc3.124 TL8: reports print each question's link into the
+   * Triage app. On by default; the user file turns it off everywhere.
+   */
+  triageLinks: boolean;
+  /** Which layer decided `triageLinks`. */
+  triageLinksSource: ThreadConfigSource;
+  /**
    * home-base-7761p.23: `thread status` saves its block and the Stop hook sends
    * a session back once when its reply's block differs. Independent of
    * `enforce`. Off by default.
@@ -513,6 +521,7 @@ export function resolveThreadConfig(
     'requestMessage',
     THREAD_DEFAULT_REQUEST_MESSAGE,
   );
+  const triageLinks = resolveFlag('triageLinks', THREAD_DEFAULT_TRIAGE_LINKS);
   const trimGuard = resolveFlag('trimGuard', THREAD_DEFAULT_TRIM_GUARD);
   const defaultUsedPrompt = resolveFlag(
     'defaultUsedPrompt',
@@ -916,6 +925,8 @@ export function resolveThreadConfig(
       trackerSource === 'default' && trackerDoubts.length > 0
         ? trackerDoubts.join(' ')
         : null,
+    triageLinks: triageLinks.value,
+    triageLinksSource: triageLinks.source,
     trimGuard: trimGuard.value,
     trimGuardSource: trimGuard.source,
     workspaceDescription: workspaceDescription.value,

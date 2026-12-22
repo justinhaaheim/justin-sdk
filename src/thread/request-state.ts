@@ -30,6 +30,7 @@ import {parseInstant} from './answer-store';
 import {ARCHIVED_PREFIX, oneLine, parseAsk} from './ask-format';
 import {newestSuccessor, successorsOf} from './chain-step';
 import {exportBehindWords} from './export-behind';
+import {popUpWords} from './pop-up';
 import {questionIdOf, shortIdText} from './question-ids';
 import {CONTINUED_BY_LABEL_PREFIX, cutOnWord} from './session-bead';
 import {sessionDisplayName, sessionMarksOf} from './session-name';
@@ -204,6 +205,13 @@ function stoppedWords(
     case 'working':
       return {kind: 'working', state: 'Working'};
     case 'waiting': {
+      // home-base-5igc3.123.1 A5: the pop-up in its tab comes first.
+      if (status.popUp != null) {
+        return {
+          kind: 'stopped',
+          state: `Stopped: the session waits on your answer to ${popUpWords(status.popUp, new Date())}`,
+        };
+      }
       const [first, ...rest] = blockingQuestions(holder.openQuestions);
       const more = rest.length > 0 ? ` (and ${rest.length} more)` : '';
       return {

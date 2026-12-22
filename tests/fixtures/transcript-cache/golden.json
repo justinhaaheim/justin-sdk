@@ -26,7 +26,9 @@
           "conversation": true,
           "finishedAt": "2030-01-01T09:20:01.000Z",
           "marks": true,
-          "open": null
+          "open": null,
+          "openTools": [],
+          "openToolsOverflow": false
         },
         "lastRecord": {
           "at": "2030-01-01T09:20:00.000Z",
@@ -188,7 +190,9 @@
             "at": "2030-01-01T09:31:00.000Z",
             "endTurn": false,
             "kind": "reply"
-          }
+          },
+          "openTools": [],
+          "openToolsOverflow": false
         },
         "lastRecord": {
           "at": "2030-01-01T09:31:00.000Z",
@@ -270,5 +274,5 @@
       }
     }
   },
-  "version": 4
+  "version": 5
 }

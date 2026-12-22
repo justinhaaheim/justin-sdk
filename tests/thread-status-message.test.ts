@@ -7,7 +7,12 @@
  * Each rule sits beside a control that fails when the rule is taken away.
  */
 
+import type {TriageLinksLookup} from '../src/thread/ask-render';
 import type {FocusRoot} from '../src/thread/focus-command';
+import type {
+  TriageLinksInput,
+  TriageLinksReader,
+} from '../src/thread/triage-links';
 
 import {afterEach, describe, expect, spyOn, test} from 'bun:test';
 import {
@@ -51,6 +56,7 @@ import {
 } from '../src/thread/report-snapshots';
 import {fileRequest} from '../src/thread/request';
 import {ensureSessionBead, sidLabel} from '../src/thread/session-bead';
+import {handoffBlock} from '../src/thread/session-handoff';
 import {appendSessionSighting} from '../src/thread/session-index';
 import {
   messageNotShownLine,
@@ -323,6 +329,8 @@ async function status(
     full?: boolean;
     message?: string;
     reportFile?: string;
+    /** home-base-5igc3.124; absent: off, as in every test run. */
+    triageLinks?: TriageLinksReader;
   } = {},
 ): Promise<Run> {
   return await captured(
@@ -339,11 +347,18 @@ async function status(
         sessionId: null,
         style: options.color === true ? {color: true, width: 100} : PLAIN_STYLE,
         timeZone: 'UTC',
+        ...(options.triageLinks == null
+          ? {}
+          : {triageLinks: options.triageLinks}),
       }),
   );
 }
 
-async function show(s: Side, now: Date): Promise<string> {
+async function show(
+  s: Side,
+  now: Date,
+  triageLinks?: TriageLinksReader,
+): Promise<string> {
   const out = await captured(
     async () =>
       await runSessionShow({
@@ -355,6 +370,7 @@ async function show(s: Side, now: Date): Promise<string> {
         sessionId: s.session,
         style: PLAIN_STYLE,
         timeZone: 'UTC',
+        ...(triageLinks == null ? {} : {triageLinks}),
       }),
   );
   expect(out.code).toBe(0);
@@ -1348,6 +1364,202 @@ describe('home-base-zoaly: the Its tab lines and the Pane line', () => {
       expect(ttyOwn).toBeGreaterThan(-1);
       expect(ttyQuestion).toBeGreaterThan(ttyOwn);
       expect(after(plain, title, 2)).toEqual(expectedAfter(false));
+    },
+    SLOW,
+  );
+});
+
+describe('home-base-5igc3.124: the links into the Triage app', () => {
+  /** A lookup that records what it was asked and places all but `unplaced`. */
+  function links(unplaced: readonly string[] = []): {
+    asked: string[][];
+    read: TriageLinksReader;
+  } {
+    const asked: string[][] = [];
+    const read = (input: TriageLinksInput): Promise<TriageLinksLookup> => {
+      asked.push(input.questions.map((question) => question.id));
+      const placed = input.questions
+        .map((question) => question.id)
+        .filter((id) => !unplaced.includes(id));
+      return Promise.resolve({
+        focus:
+          placed.length < 2
+            ? null
+            : {
+                count: placed.length,
+                notInIt: input.questions.length - placed.length,
+                url: `triage://focus-view?items=${placed.join(',')}`,
+              },
+        kind: 'read',
+        links: new Map(
+          input.questions.map(({beadId, id}) => [
+            beadId,
+            unplaced.includes(id)
+              ? {id, reason: `${id} is not in the inbox`, url: null}
+              : {id, reason: null, url: `triage://question/${id}`},
+          ]),
+        ),
+      });
+    };
+    return {asked, read};
+  }
+
+  const lineOf = (id: string): string =>
+    `**Triage:** [Open ${id} in Triage](triage://question/${id})`;
+
+  async function handoff(
+    s: Side,
+    triageLinks?: TriageLinksReader,
+  ): Promise<string> {
+    const built = await handoffBlock({
+      cwd: s.repo,
+      env: s.env,
+      note: null,
+      now: at(2),
+      sessionBeadId: s.bead,
+      sessionId: s.session,
+      timeZone: 'UTC',
+      ...(triageLinks == null ? {} : {triageLinks}),
+    });
+    if (!built.ok) throw new Error(built.reason);
+    return built.text;
+  }
+
+  test(
+    'one lookup for the report file and the block together, own questions first',
+    async () => {
+      const t = await two();
+      const {asked, read} = links(['Q103']);
+      const file = join(t.root, 'report.md');
+      const run = await status(t.a, at(2), {
+        changes: true,
+        message: writeMessage(t, 'reply.md', 'See Q100.'),
+        reportFile: file,
+        triageLinks: read,
+      });
+      expect(run.code).toBe(0);
+      expect(asked).toEqual([['Q102', 'Q103', 'Q100']]);
+      for (const text of [block(run.stdout), readFileSync(file, 'utf8')]) {
+        expect(text).toContain(
+          `## ${QUESTIONS_HEADING}\n\n**In one link:** [Open 2 open questions in Triage](triage://focus-view?items=Q102,Q100) (1 more is not in it)\n\n1. `,
+        );
+        expect(text.split('**In one link:**')).toHaveLength(2);
+        expect(text).toContain(`\n\n   ${lineOf('Q102')}\n\n`);
+        expect(text).toContain(
+          '\n\n   **Triage:** no link: Q103 is not in the inbox\n\n',
+        );
+        expect(text.indexOf(lineOf('Q100'))).toBeGreaterThan(
+          text.indexOf(`## ${OTHER_QUESTIONS_HEADING}`),
+        );
+      }
+    },
+    SLOW,
+  );
+
+  test(
+    'which commands look up: every report that goes to him, never plain thread status',
+    async () => {
+      const t = await two();
+      const {asked, read} = links();
+      const runs = async (body: () => Promise<unknown>): Promise<number> => {
+        const before = asked.length;
+        await body();
+        return asked.length - before;
+      };
+      const flags = {triageLinks: read};
+      expect({
+        changes: await runs(() =>
+          status(t.a, at(2), {...flags, changes: true}),
+        ),
+        full: await runs(() => status(t.a, at(2), {...flags, full: true})),
+        handoff: await runs(() => handoff(t.a, read)),
+        message: await runs(() =>
+          status(t.a, at(2), {
+            ...flags,
+            message: writeMessage(t, 'reply.md', 'Done.'),
+          }),
+        ),
+        plain: await runs(() => status(t.a, at(2), flags)),
+        reportFile: await runs(() =>
+          status(t.a, at(2), {...flags, reportFile: join(t.root, 'r.md')}),
+        ),
+        show: await runs(() => show(t.a, at(2), read)),
+      }).toEqual({
+        changes: 1,
+        full: 1,
+        handoff: 1,
+        message: 1,
+        plain: 0,
+        reportFile: 1,
+        show: 1,
+      });
+    },
+    SLOW,
+  );
+
+  test(
+    'thread show and the handoff block print them too',
+    async () => {
+      const t = await two();
+      const shown = await show(t.a, at(2), links().read);
+      const handed = await handoff(t.a, links().read);
+      expect(handed).toContain(
+        '**Open questions:**\n\n**In one link:** [Open 2 open questions in Triage](triage://focus-view?items=Q102,Q103)\n\n1. ',
+      );
+      for (const text of [shown, handed]) {
+        expect(text).toContain(lineOf('Q102'));
+        expect(text).toContain(lineOf('Q103'));
+      }
+    },
+    SLOW,
+  );
+
+  test(
+    'an answered question is not looked up, and with no open question of its own the line for all is under Other questions',
+    async () => {
+      const t = await two();
+      for (const id of t.a.questions) {
+        expect(
+          runBr(t.a.repo, ['close', id, '--reason', `${ANSWER_PREFIX}Yes.`]).ok,
+        ).toBe(true);
+      }
+      const {asked, read} = links();
+      const run = await status(t.a, at(2), {
+        message: writeMessage(t, 'reply.md', 'See Q100, Q101 and Q102.'),
+        triageLinks: read,
+      });
+      expect(asked).toEqual([['Q100', 'Q101']]);
+      const text = block(run.stdout);
+      expect(text).not.toContain(`## ${QUESTIONS_HEADING}`);
+      expect(text).toContain(
+        `## ${OTHER_QUESTIONS_HEADING}\n\n**In one link:** [Open 2 open questions in Triage](triage://focus-view?items=Q100,Q101)\n\n`,
+      );
+      expect(text).toContain('Q102');
+      expect(text.split('**Triage:**')).toHaveLength(3);
+    },
+    SLOW,
+  );
+
+  test(
+    'a failed lookup is one line in the report, and one that is not set up changes no byte',
+    async () => {
+      const t = await two();
+      const outcome =
+        (lookup: TriageLinksLookup): TriageLinksReader =>
+        () =>
+          Promise.resolve(lookup);
+      const failed = outcome({kind: 'failed', reason: 'it broke'});
+      const run = await status(t.a, at(2), {full: true, triageLinks: failed});
+      expect(run.code).toBe(0);
+      const line = '*Triage links could not be made: it broke.*';
+      expect(run.stdout).toContain(`## ${QUESTIONS_HEADING}\n\n${line}\n\n1. `);
+      expect(await handoff(t.a, failed)).toContain(
+        `**Open questions:**\n\n${line}\n\n1. `,
+      );
+      const absent = outcome({kind: 'notSetUp', reason: 'no app here'});
+      expect(await show(t.a, at(2), absent)).toBe(await show(t.a, at(2)));
+      expect(await handoff(t.a, absent)).toBe(await handoff(t.a));
+      expect(await show(t.a, at(2), absent)).not.toContain('Triage');
     },
     SLOW,
   );

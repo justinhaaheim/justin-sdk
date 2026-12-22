@@ -28,6 +28,8 @@ import type {
   SourcePart,
 } from './types';
 
+import {popUpWords} from '../../thread/pop-up';
+
 export function matchesAbout(text: string, about: string): boolean {
   return text.toLowerCase().includes(about.toLowerCase());
 }
@@ -143,6 +145,13 @@ export function liveWords(live: SessionLive | null): string {
   if (live.kind === 'couldNotCheck') {
     return `state could not be checked: ${live.reason}`;
   }
+  // home-base-5igc3.123.1 A6: stopped at a pop-up in its tab, never "waiting
+  // on its own background work".
+  if (live.state === 'asking') {
+    return live.ask == null
+      ? 'waiting on you: a pop-up in its tab (its question was not given)'
+      : `waiting on you: ${popUpWords(live.ask, new Date())}`;
+  }
   if (live.state === 'working') {
     return live.helpersRunning > 0
       ? `working now (${plural(live.helpersRunning, 'helper')} running)`
@@ -239,7 +248,8 @@ export function runningClaims(s: SessionItem): string[] {
     s.liveProcess === true &&
     triage !== 'idle' &&
     triage !== 'waking' &&
-    triage !== 'paused'
+    triage !== 'paused' &&
+    triage !== 'asking'
   ) {
     claims.push('a claude process is running it');
   }
@@ -291,7 +301,12 @@ function sessionDisplay(
  * screen, and none is "stopped, waiting on you".
  */
 export function isActive(state: string): boolean {
-  return state === 'working' || state === 'waking' || state === 'paused';
+  return (
+    state === 'working' ||
+    state === 'waking' ||
+    state === 'paused' ||
+    state === 'asking'
+  );
 }
 
 function sessionItems(sessions: SessionsValue): ReadFirstItem[] {

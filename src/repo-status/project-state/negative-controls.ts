@@ -444,6 +444,14 @@ const CONTROLS: readonly Control[] = [
   },
   {
     file: 'pkg/justin-sdk/src/repo-status/project-state/read-first.ts',
+    from: "  if (live.state === 'asking') {\n",
+    tag: 'NC-live-asking',
+    test: SB_TEST,
+    to: "  if (live.state === 'never') {\n",
+    what: 'a session at a pop-up shown without its question (home-base-5igc3.123.1)',
+  },
+  {
+    file: 'pkg/justin-sdk/src/repo-status/project-state/read-first.ts',
     from: "  return live.state === 'unknown'\n",
     tag: 'NC-live-unknown',
     test: SB_TEST,

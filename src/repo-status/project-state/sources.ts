@@ -21,6 +21,8 @@
 
 import type {HoldersOutcome} from '../../thread/holders';
 import type {EnvLike} from '../../thread/paths';
+import type {PopUpAsk} from '../../thread/pop-up';
+import type {PopUpQuestion} from '../../thread/transcript-ending';
 
 import {execFile} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
@@ -60,6 +62,11 @@ export type LiveProcessesRead =
   | {kind: 'read'; sessionIds: Set<string>; tookMs: number};
 
 export interface TriageChain {
+  /**
+   * home-base-5igc3.123.1 A4: the pop-up of an asking session (its question,
+   * choices and since when); null for any other state, or when not given.
+   */
+  ask?: PopUpAsk | null;
   cutOffAt: string | null;
   helpersRunning: number;
   newestRecordAt: string | null;
@@ -412,7 +419,39 @@ export async function readThreads(
  * answers `waking` and `paused` only to a caller that names them; to any other
  * a paused session reads as idle or closed, which is wrong here.
  */
-const STATES_UNDERSTOOD = ['waking', 'paused'] as const;
+const STATES_UNDERSTOOD = ['waking', 'paused', 'asking'] as const;
+
+/** triage live's `ask` key, read leniently: anything not of its shape is null. */
+function askOf(value: unknown): PopUpAsk | null {
+  if (value == null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const questions = Array.isArray(v.questions)
+    ? v.questions.flatMap((raw): PopUpQuestion[] => {
+        const q = (raw ?? {}) as Record<string, unknown>;
+        const question = stringOrNull(q.question);
+        if (question == null) return [];
+        return [
+          {
+            header: stringOrNull(q.header),
+            multiSelect:
+              typeof q.multiSelect === 'boolean' ? q.multiSelect : null,
+            options: Array.isArray(q.options)
+              ? q.options.filter(
+                  (option): option is string => typeof option === 'string',
+                )
+              : [],
+            question,
+          },
+        ];
+      })
+    : null;
+  return {
+    questions,
+    since: stringOrNull(v.since),
+    tool: stringOrNull(v.tool),
+    waitingFor: stringOrNull(v.waitingFor),
+  };
+}
 
 /**
  * Parse `triage live --json`'s stdout (version 1). A state this code does not
@@ -446,6 +485,7 @@ export function parseTriageLive(
       };
     }
     bySessionId.set(sessionId.toLowerCase(), {
+      ask: askOf(c.ask),
       cutOffAt: stringOrNull(c.cutOffAt),
       helpersRunning: numberOrNull(c.helpersRunning) ?? 0,
       newestRecordAt: stringOrNull(c.newestRecordAt),

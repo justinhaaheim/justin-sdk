@@ -31,6 +31,13 @@ process.env.CHORES_STATE_DIR = mkdtempSync(
 );
 
 /**
+ * No report of a test looks its questions up in this Mac's Triage inbox
+ * (src/thread/triage-links.ts, home-base-5igc3.124), in this process or in a
+ * child. A test of the links passes its own lookup or its own env.
+ */
+process.env.JUSTIN_SDK_TRIAGE_LINKS = 'off';
+
+/**
  * The same for the Vitals line (src/vitals.ts, home-base-sg9q9.7): an EMPTY
  * vitals state dir, so no Part 1 shows what home-base `vitals` found on this
  * Mac today.

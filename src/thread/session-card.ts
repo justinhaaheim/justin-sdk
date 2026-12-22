@@ -47,6 +47,7 @@ import {
   SHARED_TTY_REASON,
 } from './pane-join';
 import {FIRST_MESSAGE_CUT, firstLineOf, tildeText} from './part-one';
+import {popUpWords} from './pop-up';
 import {landingActionText, landingStages} from './request-state';
 import {
   CONTINUED_BY_LABEL_PREFIX,
@@ -317,6 +318,14 @@ export function deriveAction(input: ActionInput): ActionLine {
     // Rule 1: an open P0. The first (P0s keep their filing order), and how
     // many more; "Do:" for a --do ask, which is his to carry out.
     case 'waiting': {
+      // home-base-5igc3.123.1 A5: a pop-up in its tab is answered there.
+      if (status.popUp != null) {
+        return {
+          command: showCommand,
+          rule: 1,
+          text: `Answer ${popUpWords(status.popUp, new Date())}`,
+        };
+      }
       const blocking = sortAsks(
         openQuestions(model).filter((question) => question.priority === 0),
       );
@@ -650,10 +659,13 @@ export function cardGit(git: CardGitInput): CardGit {
 }
 
 /** "Where it is": the derived status in words, short — the facts say the rest. */
-export function whereWords(status: SessionStatus): string {
+export function whereWords(status: SessionStatus, now?: Date): string {
   switch (status.kind) {
     case 'waiting':
-      return `🛑 Waiting on you (${plural(status.openP0, 'blocking question', 'blocking questions')})`;
+      // home-base-5igc3.123.1 A5: the pop-up in its tab first, then the list.
+      return status.popUp == null
+        ? `🛑 Waiting on you (${plural(status.openP0, 'blocking question', 'blocking questions')})`
+        : `🛑 Waiting on you: ${popUpWords(status.popUp, now ?? new Date())}${status.openP0 > 0 ? ` (and ${plural(status.openP0, 'blocking question', 'blocking questions')})` : ''}`;
     case 'working':
       return '🏃 Working';
     case 'handedOff':

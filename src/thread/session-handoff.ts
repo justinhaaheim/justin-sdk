@@ -29,6 +29,7 @@ import type {ChainReaders} from './handoff-chain';
 import type {EnvLike} from './paths';
 import type {FoundSession} from './session-select';
 import type {RequestNode} from './session-tree';
+import type {TriageLinksReader} from './triage-links';
 
 import {
   brShow,
@@ -42,7 +43,7 @@ import {
 import {markdownItems} from '../cli-style';
 import {sdkRun} from '../sdk-invocation';
 import {aboutSessionOf, oneLine} from './ask-format';
-import {renderAsks} from './ask-render';
+import {linksRead, markdownAllOfThem, renderAsks} from './ask-render';
 import {
   chainNameLabel,
   chainNameOfLabels,
@@ -1289,6 +1290,12 @@ export async function handoffBlock(input: {
   sessionBeadId: string;
   sessionId: string;
   timeZone?: string;
+  /**
+   * home-base-5igc3.124 TL5: how the questions' links into the Triage app are
+   * looked up; absent = the real lookUpTriageLinks, which never throws. Tests
+   * pass one.
+   */
+  triageLinks?: TriageLinksReader;
 }): Promise<
   | {ok: false; reason: string}
   | {ok: true; requests: HandoffRequestCount; text: string}
@@ -1379,6 +1386,12 @@ export async function handoffBlock(input: {
   )
     ? resolveFocusRoot(input.cwd)
     : FOCUS_ROOT_NOT_RESOLVED;
+  const {lookUpTriageLinks, questionsToLink} = await import('./triage-links');
+  const triageLinks = await (input.triageLinks ?? lookUpTriageLinks)({
+    cwd: input.cwd,
+    env: input.env,
+    questions: questionsToLink(questions, null),
+  });
   // home-base-6n7my.2 D8: for a session started by hand from this block.
   const mayorLine = mayorSuccessorSentence(model.beads.session?.labels ?? []);
   // home-base-n1qy7.16 E2: the knob alone decides, for every session; no role
@@ -1412,6 +1425,7 @@ export async function handoffBlock(input: {
       ? '**Open questions:** none'
       : [
           '**Open questions:**',
+          ...[markdownAllOfThem(triageLinks)].filter((line) => line !== ''),
           renderAsks(questions, {
             about: {
               focusRoot: aboutRoot,
@@ -1424,6 +1438,7 @@ export async function handoffBlock(input: {
               ),
             },
             itemGap: 2,
+            links: linksRead(triageLinks),
             style: {color: false, width: null},
           }),
         ].join('\n\n'),

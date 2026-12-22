@@ -66,6 +66,44 @@ export type InFlightKind =
   | 'toolCall'
   | 'toolResult';
 
+/**
+ * One question of an AskUserQuestion call, as its pop-up shows it
+ * (home-base-5igc3.123 A1: `input.questions[]` with `header`, `question`,
+ * `options[].label`, `multiSelect`, measured 2026-12-21).
+ */
+export interface PopUpQuestion {
+  header: string | null;
+  multiSelect: boolean | null;
+  /** The option labels, in order; an option with no text label is left out. */
+  options: string[];
+  question: string;
+}
+
+/** A main-chain tool call with no tool_result after it (A1). */
+export interface OpenToolUse {
+  /** The assistant record's time; null when it has none. */
+  at: string | null;
+  id: string;
+  name: string;
+  /** AskUserQuestion's questions; null for any other tool, or when its input cannot be read. */
+  questions: PopUpQuestion[] | null;
+}
+
+/** What `openToolOfFold` answers: the newest open call, none, or why it is not known. */
+export type OpenToolRead =
+  | {kind: 'none'}
+  | {kind: 'open'; tool: OpenToolUse}
+  | {kind: 'unknown'; reason: string};
+
+/** The pop-up tool the A2 rule reads from a transcript. */
+export const ASK_USER_QUESTION_TOOL = 'AskUserQuestion';
+
+/**
+ * At most this many open calls are kept; past it the oldest is dropped and the
+ * fold says so (`openToolsOverflow`), so a walk never grows without bound.
+ */
+export const MAX_OPEN_TOOLS = 64;
+
 /** The walk's state between lines; the transcript cache keeps it (transcript-cache.ts). */
 export interface EndingFold {
   /** At least one activity record was seen. */
@@ -81,6 +119,14 @@ export interface EndingFold {
     endTurn: boolean;
     kind: InFlightKind;
   } | null;
+  /**
+   * home-base-5igc3.123 A1: the main-chain tool calls with no tool_result yet,
+   * oldest first. A stop mark, a prompt of his and an interrupt end every one
+   * (a turn that ends, or that he took back, waits on no call).
+   */
+  openTools: OpenToolUse[];
+  /** More than `MAX_OPEN_TOOLS` were open at once since the last clear: the oldest were dropped. */
+  openToolsOverflow: boolean;
 }
 
 /** How the transcript ends (the module doc). */
@@ -90,7 +136,14 @@ export type TranscriptEnding =
   | {kind: 'unknown'; reason: string};
 
 export function newEndingFold(): EndingFold {
-  return {conversation: false, finishedAt: null, marks: false, open: null};
+  return {
+    conversation: false,
+    finishedAt: null,
+    marks: false,
+    open: null,
+    openTools: [],
+    openToolsOverflow: false,
+  };
 }
 
 interface EndingRecord {
@@ -172,6 +225,111 @@ function assistantActivity(record: EndingRecord): InFlightKind {
   return 'thinking';
 }
 
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** AskUserQuestion's `input.questions`, or null when it is not of the measured shape. */
+export function popUpQuestionsOf(input: unknown): PopUpQuestion[] | null {
+  if (input == null || typeof input !== 'object') return null;
+  const raw = (input as {questions?: unknown}).questions;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const questions: PopUpQuestion[] = [];
+  for (const entry of raw) {
+    if (entry == null || typeof entry !== 'object') return null;
+    const e = entry as Record<string, unknown>;
+    const question = nonEmptyString(e.question);
+    if (question == null) return null;
+    const options = Array.isArray(e.options)
+      ? e.options.flatMap((option) => {
+          const label =
+            option != null && typeof option === 'object'
+              ? nonEmptyString((option as {label?: unknown}).label)
+              : null;
+          return label == null ? [] : [label];
+        })
+      : [];
+    questions.push({
+      header: nonEmptyString(e.header),
+      multiSelect: typeof e.multiSelect === 'boolean' ? e.multiSelect : null,
+      options,
+      question,
+    });
+  }
+  return questions;
+}
+
+/** A1: the open-call half of one main-chain line (the caller skipped sidechains). */
+function foldOpenTools(
+  fold: EndingFold,
+  record: EndingRecord,
+  kind: InFlightKind | null,
+): void {
+  if (
+    record.type === 'system' &&
+    (record.subtype === 'turn_duration' ||
+      record.subtype === 'stop_hook_summary')
+  ) {
+    fold.openTools = [];
+    fold.openToolsOverflow = false;
+    return;
+  }
+  const blocks = blocksOf(record.message?.content);
+  if (record.type === 'assistant') {
+    for (const block of blocks) {
+      if (block.type !== 'tool_use') continue;
+      const id = nonEmptyString(block.id);
+      const name = nonEmptyString(block.name);
+      if (id == null || name == null) continue;
+      fold.openTools.push({
+        at: timestampOf(record),
+        id,
+        name,
+        questions:
+          name === ASK_USER_QUESTION_TOOL
+            ? popUpQuestionsOf(block.input)
+            : null,
+      });
+      if (fold.openTools.length > MAX_OPEN_TOOLS) {
+        fold.openTools.shift();
+        fold.openToolsOverflow = true;
+      }
+    }
+    return;
+  }
+  if (record.type !== 'user') return;
+  const answered = new Set(
+    blocks
+      .filter((block) => block.type === 'tool_result')
+      .map((block) => block.tool_use_id)
+      .filter((id): id is string => typeof id === 'string'),
+  );
+  if (answered.size > 0) {
+    fold.openTools = fold.openTools.filter((tool) => !answered.has(tool.id));
+  }
+  if (kind === 'prompt' || kind === 'interrupt') {
+    fold.openTools = [];
+    fold.openToolsOverflow = false;
+  }
+}
+
+/**
+ * A1, the one detector: the newest main-chain tool call with no tool_result
+ * after it, or none. Unknown only when more calls were open at once than the
+ * walk keeps and every kept one has its result.
+ */
+export function openToolOfFold(fold: EndingFold): OpenToolRead {
+  const newest = fold.openTools.at(-1);
+  if (newest != null) return {kind: 'open', tool: newest};
+  if (fold.openToolsOverflow) {
+    return {
+      kind: 'unknown',
+      reason: `more than ${MAX_OPEN_TOOLS} tool calls were open at once, and the oldest were not kept`,
+    };
+  }
+  return {kind: 'none'};
+}
+
 /** One line of the transcript into `fold`. */
 export function endingFoldLine(fold: EndingFold, line: string): void {
   if (line.trim() === '') return;
@@ -193,11 +351,13 @@ export function endingFoldLine(fold: EndingFold, line: string): void {
       fold.open = null;
       fold.finishedAt = timestampOf(record) ?? fold.finishedAt;
     }
+    foldOpenTools(fold, record, null);
     return;
   }
   let kind: InFlightKind | null = null;
   if (record.type === 'user') kind = userActivity(record);
   else if (record.type === 'assistant') kind = assistantActivity(record);
+  foldOpenTools(fold, record, kind);
   if (kind == null) return;
   fold.conversation = true;
   fold.open = {
@@ -238,18 +398,13 @@ export function endingFoldOfBytes(bytes: Buffer): EndingFold {
   return fold;
 }
 
-/**
- * The ending of the transcript at `path`, read here in full: the path when
- * the transcript cache cannot give it (`cachedTranscriptEnding`). A file that
- * cannot be read is `unknown` naming why, never a verdict.
- */
-export function readTranscriptEnding(path: string): TranscriptEnding {
+/** The walk over the whole file at `path`, or why it could not be read. */
+function readEndingFold(path: string): {fold: EndingFold} | {reason: string} {
   let fd: number;
   try {
     fd = openSync(path, 'r');
   } catch (error) {
     return {
-      kind: 'unknown',
       reason: `could not open ${path}: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -262,15 +417,39 @@ export function readTranscriptEnding(path: string): TranscriptEnding {
       if (got === 0) break;
       read += got;
     }
-    return endingOfFold(endingFoldOfBytes(bytes.subarray(0, read)));
+    return {fold: endingFoldOfBytes(bytes.subarray(0, read))};
   } catch (error) {
     return {
-      kind: 'unknown',
       reason: `could not read ${path}: ${error instanceof Error ? error.message : String(error)}`,
     };
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The ending of the transcript at `path`, read here in full: the path when
+ * the transcript cache cannot give it (`cachedTranscriptEnding`). A file that
+ * cannot be read is `unknown` naming why, never a verdict.
+ */
+export function readTranscriptEnding(path: string): TranscriptEnding {
+  const fold = readEndingFold(path);
+  return 'reason' in fold
+    ? {kind: 'unknown', reason: fold.reason}
+    : endingOfFold(fold.fold);
+}
+
+/**
+ * A1: the newest open main-chain tool call of the transcript at `path`, read
+ * here in full: the path when the transcript cache cannot give it
+ * (`cachedOpenToolUse`). A file that cannot be read is `unknown` naming why,
+ * never "none" (critical rule 7).
+ */
+export function readOpenToolUse(path: string): OpenToolRead {
+  const fold = readEndingFold(path);
+  return 'reason' in fold
+    ? {kind: 'unknown', reason: fold.reason}
+    : openToolOfFold(fold.fold);
 }
 
 // ---------------------------------------------------------------------------

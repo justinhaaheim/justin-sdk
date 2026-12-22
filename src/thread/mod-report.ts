@@ -45,6 +45,7 @@
 
 import type {EnvLike} from './paths';
 import type {SnapshotsRead} from './report-delta';
+import type {TriageLinksReader} from './triage-links';
 
 import {
   mkdirSync,
@@ -306,6 +307,8 @@ export interface ModReportOptions {
    * process is in.
    */
   timeZone?: string;
+  /** home-base-5igc3.124 TL4, as in ThreadStatusOptions; for tests. */
+  triageLinks?: TriageLinksReader;
   turnEnded: null | string;
   turnStarted: null | string;
 }
@@ -564,6 +567,7 @@ export async function runThreadModReport(
     sessionId,
     style: PLAIN_STYLE,
     timeZone: options.timeZone,
+    ...(options.triageLinks == null ? {} : {triageLinks: options.triageLinks}),
   });
   if (result.code !== 0) {
     return await emit({
