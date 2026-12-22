@@ -20,7 +20,8 @@
  *      sentence as a bare imperative with an object ("Publish the …?").
  *   3. The rest of the sentence must name what makes it code work: a branch or
  *      main for a merge, a git ref for a push, an update or a build for a
- *      publish, the worktree and what comes after it for leaving one.
+ *      publish, the worktree and what comes after it for leaving one. Moving
+ *      the session back to the main checkout is leaving the worktree.
  *   4. A second choice ("or …") passes only when it is to wait or to test
  *      first, which is still the same permission.
  *   5. Anything that must stay a stop makes it null: destroying or rewriting,
@@ -131,6 +132,17 @@ const LEAVE_TO_FINISH =
   /^,? (?:now )?(?:to|and|so(?: that)? i can) (?:then )?(?:merge|push|publish|land|finish)\b/iu;
 
 const LEAVE_BARE = /^(?: now| please)?\s*[?.]*$/iu;
+
+/**
+ * "move the session back to the main checkout": leaving the worktree, without
+ * naming it (home-base-8etk4.4 H8). Only the session itself may be what moves,
+ * so files or changes taken there never match, and the words after the
+ * checkout are held to the same two lists as after the worktree.
+ */
+const BACK_TO_MAIN_CHECKOUT = new RegExp(
+  String.raw`^(?:(?<lead>${LEAD_IN}) ${ADVERBS})?(?:mov(?:e|ing)|switch(?:ing)?|return(?:ing)?|go(?:ing)?)(?: (?:this|the|my|our) session)?(?: back)? to (?:the|your) (?:main|primary) checkout(?<after>.*)$`,
+  'iu',
+);
 
 function isCodeWork(input: {
   action: PermissionAction;
@@ -260,6 +272,14 @@ function actionOfSentence(sentence: string): PermissionAction | null {
   }
   for (const start of starts) {
     const clause = sentence.slice(start.at);
+    const back = BACK_TO_MAIN_CHECKOUT.exec(clause)?.groups;
+    if (back?.after != null && (back.lead != null || start.imperative)) {
+      const {after} = back;
+      if (offersAnotherChoice(after) || JOINED_ACTION.test(after)) return null;
+      return LEAVE_TO_FINISH.test(after) || LEAVE_BARE.test(after)
+        ? 'leaveWorktree'
+        : null;
+    }
     const asked = ASKED.exec(clause)?.groups;
     const bare = start.imperative ? IMPERATIVE.exec(clause)?.groups : undefined;
     const found = asked ?? bare;

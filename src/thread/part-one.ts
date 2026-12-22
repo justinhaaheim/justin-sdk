@@ -73,6 +73,7 @@
 import type {OutputStyle, StyleName} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
+import type {ChangeCommits} from './ask-changes';
 import type {AboutSessionRender, TriageLinksLookup} from './ask-render';
 import type {
   ChainCostRead,
@@ -642,6 +643,11 @@ export interface PartOneInput {
    * Null or absent: the lines are left out.
    */
   chainFooter?: ChainFooterInput | null;
+  /**
+   * home-base-5igc3.127.1 S5: the start and end commit of each change its
+   * questions carry, read once per run (`changeCommitsOf`). Absent: none read.
+   */
+  changeCommits?: ChangeCommits | null;
   /**
    * home-base-88y8m D1, `thread status --changes`: Progress and Questions for
    * you keep only what is new or changed since the last report (`delta`), and
@@ -1712,6 +1718,9 @@ export function partOneView(input: PartOneInput): PartOneView {
   const otherItems = input.messageQuestions?.items ?? [];
   return {
     aboutSessions: {
+      ...(input.changeCommits == null
+        ? {}
+        : {changeCommits: input.changeCommits}),
       focusRoot,
       sessionTitles: sessionTitlesAtHand(
         {id: model.sessionBeadId, title: beads.session?.title ?? null},

@@ -88,6 +88,10 @@ import {
   type ResolvedPermissionCheckConfig,
   resolvePermissionCheckConfig,
 } from './permission-check-knob';
+import {
+  type ResolvedPopupCheckConfig,
+  resolvePopupCheckConfig,
+} from './popup-check-knob';
 import {type ResolvedQuotaConfig, resolveQuotaConfig} from './quota-knob';
 import {
   type ResolvedRunApprovedConfig,
@@ -283,6 +287,12 @@ export interface ResolvedThreadConfig {
   pinnedProjects: readonly string[];
   /** Which layer decided `pinnedProjects`. */
   pinnedProjectsSource: ThreadConfigSource;
+  /**
+   * `componentConfig.thread.popupCheck` (home-base-8etk4.4): what `thread
+   * popup-check` does with a question asked as a pop-up in the session's tab.
+   * Default off; see popup-check-knob.ts.
+   */
+  popupCheck: ResolvedPopupCheckConfig;
   /** Human-readable config read problems. Empty means both files were fine. */
   problems: string[];
   projectRoot: string;
@@ -796,7 +806,8 @@ export function resolveThreadConfig(
   // home-base-8etk4.1: whether `thread ask` checks a P0 for a permission that
   // needs no asking. A file that could not be read is handed on as such, not
   // left out, because the check must say when it could not read its switch.
-  const permissionCheck = resolvePermissionCheckConfig(
+  // home-base-8etk4.4: the switch of the pop-up check is read the same way.
+  const checkLayers = (key: 'permissionCheck' | 'popupCheck') =>
     [
       {name: 'user' as const, outcome: user},
       {name: 'project' as const, outcome: project},
@@ -807,10 +818,16 @@ export function resolveThreadConfig(
             name,
             section:
               outcome.status === 'ok'
-                ? threadSectionIn(outcome.config)?.permissionCheck
+                ? threadSectionIn(outcome.config)?.[key]
                 : undefined,
           },
-    ),
+    );
+  const permissionCheck = resolvePermissionCheckConfig(
+    checkLayers('permissionCheck'),
+    problems,
+  );
+  const popupCheck = resolvePopupCheckConfig(
+    checkLayers('popupCheck'),
     problems,
   );
 
@@ -894,6 +911,7 @@ export function resolveThreadConfig(
     permissionCheck,
     pinnedProjects,
     pinnedProjectsSource,
+    popupCheck,
     problems,
     projectRoot,
     projectTag,

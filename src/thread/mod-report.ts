@@ -12,9 +12,10 @@
  * says why on stderr and exits 2.
  *
  * THE DECISION (decideModReport, pure, in this order):
- *   1. not mod mode (the knob off, the mod's marker absent, or the mod not
- *      shown running at the end of the previous turn: mod-report-state.ts
- *      decideReportByModMode) → none; could not tell → failed;
+ *   1. not mod mode (the knob off, the runner's or the view mod's marker
+ *      absent, or either mod not shown running at the end of the previous
+ *      turn: mod-report-state.ts decideReportByModMode) → none; could not
+ *      tell → failed;
  *   2. no session bead → none;
  *   3. a handoff was recorded for this session since the turn began → none:
  *      the handoff summary replaces the report (D3);

@@ -76,9 +76,8 @@ function attemptWrite(
   }
 }
 
-/** Print `text`. Resolves once a reader or file has all of it, or has gone. */
-export async function writeStdout(text: string): Promise<void> {
-  const bytes = Buffer.from(text, 'utf8');
+/** `writeStdout` for bytes that may not be UTF-8, such as a diff. */
+export async function writeStdoutBytes(bytes: Buffer): Promise<void> {
   let written = 0;
   while (written < bytes.length) {
     const attempt = attemptWrite(bytes, written);
@@ -86,6 +85,11 @@ export async function writeStdout(text: string): Promise<void> {
     if (attempt === 'full') await Bun.sleep(FULL_PIPE_WAIT_MS);
     else written += attempt;
   }
+}
+
+/** Print `text`. Resolves once a reader or file has all of it, or has gone. */
+export async function writeStdout(text: string): Promise<void> {
+  await writeStdoutBytes(Buffer.from(text, 'utf8'));
 }
 
 function writeAllSync(fd: number, text: string): void {

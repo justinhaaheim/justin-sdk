@@ -8,6 +8,9 @@
  * whole and never wrapped, because it is meant to be pasted. Its reason is a
  * placeholder that `--anyway` refuses: pasted unedited, the command would file
  * a question that gives Justin no reason (home-base-8etk4.2, job B).
+ *
+ * `thread popup-check` (popup-check.ts, home-base-8etk4.4) sends a pop-up back
+ * with the same words: only the opening line and the number of commands differ.
  */
 
 import type {OutputStyle} from '../cli-style';
@@ -44,9 +47,13 @@ export function anywayContextLine(reason: string): string {
 export interface AskAsTyped {
   about?: null | string;
   approve: boolean;
+  /** home-base-5igc3.127.1: each `--change`, `--document` and `--pr`. */
+  changes?: readonly string[];
   context: readonly string[];
+  documents?: readonly string[];
   header: null | string;
   options: readonly string[];
+  pr?: null | string;
   question: string;
   recommend: null | string;
   run?: null | string;
@@ -64,8 +71,12 @@ function flag(name: string, value: string): string {
   return `--${name}${value.startsWith('-') ? '=' : ' '}${shellWord(value)}`;
 }
 
-/** The same ask with `--anyway`, ready to paste once its reason is replaced. */
-export function askAnywayCommand(ask: AskAsTyped): string {
+/** An ask as one `thread ask` command: every value quoted, none lost. */
+export function askCommand(
+  ask: AskAsTyped,
+  /** `priority` is one shell word. `anyway` null: no `--anyway`. */
+  how: {anyway: null | string; priority: string},
+): string {
   const one = (name: string, value: null | string | undefined): string[] => {
     const text = value == null ? '' : oneLine(value);
     return text === '' ? [] : [flag(name, text)];
@@ -76,9 +87,13 @@ export function askAnywayCommand(ask: AskAsTyped): string {
     [
       'thread ask',
       shellWord(oneLine(ask.question)),
-      '--priority 0',
+      `--priority ${how.priority}`,
       ...(ask.approve ? ['--approve'] : []),
       ...one('header', ask.header),
+      // Paths, so as typed: never made one line.
+      ...(ask.changes ?? []).map((value) => flag('change', value)),
+      ...one('pr', ask.pr),
+      ...(ask.documents ?? []).map((value) => flag('document', value)),
       ...each('context', ask.context),
       ...each('option', ask.options),
       ...one('recommend', ask.recommend),
@@ -86,9 +101,14 @@ export function askAnywayCommand(ask: AskAsTyped): string {
       ...one('to', ask.to),
       ...one('about', ask.about),
       ...one('session', ask.sessionId),
-      flag('anyway', ANYWAY_PLACEHOLDER),
+      ...(how.anyway == null ? [] : [flag('anyway', how.anyway)]),
     ].join(' '),
   );
+}
+
+/** The same ask with `--anyway`, ready to paste once its reason is replaced. */
+export function askAnywayCommand(ask: AskAsTyped): string {
+  return askCommand(ask, {anyway: ANYWAY_PLACEHOLDER, priority: '0'});
 }
 
 const ASKED_TO: Record<PermissionAction, string> = {
@@ -132,28 +152,105 @@ const INSTEAD: Record<PermissionAction, readonly string[]> = {
   push: ['Commit your work.', 'Push. Never force.'],
 };
 
-/** The refusal, for stderr. Every line is whole when it is not a terminal. */
-export function renderPermissionRefusal(
-  refusal: {action: PermissionAction; command: string},
+/** The order several actions are named and done in. */
+const ACTION_ORDER: readonly PermissionAction[] = [
+  'leaveWorktree',
+  'merge',
+  'push',
+  'publish',
+];
+
+/** What to do instead, for one action or several. The merge steps end in a push. */
+function insteadOf(actions: readonly PermissionAction[]): readonly string[] {
+  const merges = actions.some((a) => a === 'merge' || a === 'leaveWorktree');
+  return actions
+    .filter((action) => !(merges && action === 'push'))
+    .flatMap((action) => INSTEAD[action])
+    .filter((step, index, steps) => steps.indexOf(step) === index);
+}
+
+/** The refusal's shape, shared by both. */
+function renderRefusal(
+  refusal: {
+    actions: readonly PermissionAction[];
+    commands: readonly string[];
+    opening: (nothingFiled: string, what: string) => string;
+    /** What becomes of the reason given with `--anyway`. */
+    reason: string;
+  },
   style: OutputStyle,
 ): string {
   const {color, width} = style;
+  const actions = ACTION_ORDER.filter((a) => refusal.actions.includes(a));
+  const why = [...new Set(actions.map((action) => WHY[action]))];
+  const thisCommand =
+    refusal.commands.length === 1 ? 'this command' : 'each command below';
   const body = stepColumn(0);
   const line = (text: string, hang = 0) =>
     wrapHanging(text, {hang: body + hang, indent: body, width});
   const header = (title: string) => sectionHeader(title, {color});
   return spacedList([
-    `thread ask: refused, ${paint('nothing was filed', ['bold'], color)}. This question only asks Justin for permission to ${ASKED_TO[refusal.action]}, and that needs no permission.`,
+    refusal.opening(
+      paint('nothing was filed', ['bold'], color),
+      actions.map((action) => ASKED_TO[action]).join(' and to '),
+    ),
     header('WHY'),
-    line(WHY[refusal.action]),
+    ...why.map((words) => line(words)),
     header('DO THIS INSTEAD'),
-    ...INSTEAD[refusal.action].map((step, index) =>
+    ...insteadOf(actions).map((step, index) =>
       line(`${index + 1}. ${step}`, 3),
     ),
     header('TO FILE IT ANYWAY'),
     line(
-      `If this case is different, replace '${ANYWAY_PLACEHOLDER}' in this command with your reason, then run it. Unreplaced, it is refused. A case is different when the step would destroy or overwrite something, reach other people or their repos, or spend money, when a tool or a permission check refused it, or when he said not to do it. Justin sees your reason.`,
+      `If this case is different, replace '${ANYWAY_PLACEHOLDER}' in ${thisCommand} with your reason, then run it. Unreplaced, it is refused. A case is different when the step would destroy or overwrite something, reach other people or their repos, or spend money, when a tool or a permission check refused it, or when he said not to do it. ${refusal.reason}`,
     ),
-    `${pad(body)}${paint(refusal.command, ['bold'], color)}`,
+    ...refusal.commands.map(
+      (command) => `${pad(body)}${paint(command, ['bold'], color)}`,
+    ),
   ]);
+}
+
+/** The refusal, for stderr. Every line is whole when it is not a terminal. */
+export function renderPermissionRefusal(
+  refusal: {action: PermissionAction; command: string},
+  style: OutputStyle,
+): string {
+  const {action, command} = refusal;
+  return renderRefusal(
+    {
+      actions: [action],
+      commands: [command],
+      opening: (nothingFiled, what) =>
+        `thread ask: refused, ${nothingFiled}. This question only asks Justin for permission to ${what}, and that needs no permission.`,
+      reason: 'Justin sees your reason.',
+    },
+    style,
+  );
+}
+
+/**
+ * The same refusal for a pop-up (AskUserQuestion) that only asks for
+ * permission: one command per question in it.
+ */
+export function renderPopupPermissionRefusal(
+  refusal: {
+    actions: readonly PermissionAction[];
+    /** Whether `thread ask`'s own check is on: off, it drops `--anyway`. */
+    askCheckOn: boolean;
+    commands: readonly string[];
+  },
+  style: OutputStyle,
+): string {
+  return renderRefusal(
+    {
+      actions: refusal.actions,
+      commands: refusal.commands,
+      opening: (nothingFiled, what) =>
+        `The pop-up was sent back: it did not open, and ${nothingFiled}. It only asks Justin for permission to ${what}, and that needs no permission.`,
+      reason: refusal.askCheckOn
+        ? 'Justin sees your reason.'
+        : 'Give your reason in a --context too: thread ask drops --anyway while its own check is off.',
+    },
+    style,
+  );
 }

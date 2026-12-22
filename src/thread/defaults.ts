@@ -537,6 +537,18 @@ export const PERMISSION_CHECK_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.popupCheck (home-base-8etk4.4)
+// ---------------------------------------------------------------------------
+
+/** What `thread popup-check` may do with a pop-up question; popup-check-knob.ts says what each means. */
+export const POPUP_CHECK_MODES = ['off', 'permission', 'inbox'] as const;
+
+/** Off until Justin turns it on: every pop-up opens, as before. */
+export const POPUP_CHECK_DEFAULTS = {
+  mode: 'off',
+} as const;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.continueOnAnswers (home-base-qzftf.42.1)
 // ---------------------------------------------------------------------------
 

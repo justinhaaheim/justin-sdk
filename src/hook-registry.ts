@@ -91,7 +91,8 @@ export interface HookHandler {
  * (home-base-fmf1n D7). `thread.handoff.compact` is
  * componentConfig.thread.handoff.compact (home-base-13h2s.7 D1, D4).
  * `thread.budget.mode` is componentConfig.thread.budget.mode
- * (home-base-5pvrz.4): ON means any mode but `off`.
+ * (home-base-5pvrz.4): ON means any mode but `off`. `thread.popupCheck.mode`
+ * is componentConfig.thread.popupCheck.mode (home-base-8etk4.4), the same way.
  */
 export type HookHandlerKnob =
   | 'thread.budget.mode'
@@ -99,6 +100,7 @@ export type HookHandlerKnob =
   | 'thread.fullReportCommand'
   | 'thread.handoff.compact'
   | 'thread.handoff.successor'
+  | 'thread.popupCheck.mode'
   | 'thread.quota.mode';
 
 /**
@@ -232,6 +234,17 @@ export const HOOK_HANDLERS: readonly HookHandler[] = [
     ['thread', 'compact-guidance', '--hook'],
     [{event: 'PreCompact', matcher: NO_MATCHER}],
     'thread.handoff.compact',
+  ),
+  // The pop-up check (home-base-8etk4.4): PreToolUse, AskUserQuestion only, so
+  // no other tool call starts it. The dispatcher entry matches every tool
+  // already (file-audit below), so no settings.json changes. The dispatcher
+  // runs it wherever the component is; the handler reads
+  // componentConfig.thread.popupCheck.mode itself and does nothing off.
+  handler(
+    'thread-hooks-setup',
+    ['thread', 'popup-check'],
+    [{event: 'PreToolUse', matcher: 'AskUserQuestion'}],
+    'thread.popupCheck.mode',
   ),
   // The file-access audit log (home-base-n1qy7.15.1): EVERY tool, so its null
   // matcher widens the PreToolUse dispatcher entry to every tool in every

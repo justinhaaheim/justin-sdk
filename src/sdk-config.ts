@@ -693,6 +693,19 @@ const componentConfigSchema = z
           .describe(
             'PINNED PROJECTS (home-base-yukaf.9 D-PINS, built 2026-10-18). DEFAULT []. Repo folder names (as `thread inbox` shows them, e.g. "home-base") that `thread inbox --by-repo` and the threads TUI’s "by repo" grouping (g) list first, in this order; the other repos follow, newest session first. Matched ignoring case; a pinned repo with no session in view adds nothing. A later config layer replaces the list. Only reorders: nothing is hidden or added.',
           ),
+        popupCheck: z
+          .looseObject({
+            mode: z
+              .enum(['off', 'permission', 'inbox'])
+              .optional()
+              .describe(
+                'QUESTIONS ASKED AS A POP-UP (home-base-8etk4.4, built 2026-12-21). DEFAULT "off": every pop-up opens, as before. "permission": a pop-up (Claude Code’s AskUserQuestion tool) in which every question only asks Justin for permission to merge, push, publish or leave a worktree is sent back with the words `thread ask` uses. "inbox": as "permission", and every other pop-up is sent back with the `thread ask` command that files the same question, so that it reaches his inbox. Always opens: in plan mode, for a subagent, and in a repo without session beads; in "inbox", one that asks more than such a permission also opens when he typed in the session in the last 10 minutes. When the check cannot run, the pop-up opens and one line says so.',
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.popupCheck: what the PreToolUse hook `thread popup-check` does with a question a session asks as a pop-up in its own tab (home-base-8etk4.4). default ← user file ← project file; either file can set it.',
+          ),
         privateInInbox: z
           .boolean()
           .optional()

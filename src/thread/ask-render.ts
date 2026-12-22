@@ -27,6 +27,7 @@
  */
 
 import type {OutputStyle, StyleName} from '../cli-style';
+import type {ChangeCommits} from './ask-changes';
 import type {AskFields} from './ask-format';
 import type {FocusRoot, ItsTab} from './focus-command';
 import type {QuestionShown} from './report-delta';
@@ -40,6 +41,7 @@ import {
   spacedList,
   wrapHanging,
 } from '../cli-style';
+import {askChangesOf, changeFields} from './ask-changes';
 import {
   ABOUT_SESSION_LABEL_PREFIX,
   aboutSessionOf,
@@ -76,6 +78,12 @@ export interface AskBeadView {
  * resolves the root once per run and passes the titles it already loaded.
  */
 export interface AboutSessionRender {
+  /**
+   * home-base-5igc3.127.1 S5: the start and end commit of each change the
+   * questions carry (`readChangeCommits`). A change it does not hold prints
+   * its commit ids and says that their dates were not read.
+   */
+  changeCommits?: ChangeCommits;
   /**
    * Where the `Its tab:` command runs the SDK from. Absent:
    * FOCUS_ROOT_NOT_RESOLVED, the bare command and where to run it, never a
@@ -163,6 +171,35 @@ function ansiAboutLines(
     `${paint(`${ITS_TAB_LABEL}:`, ['bold'], color)} ${ansiValue(itsTabPieces(lines.tab), color)}`,
   ];
 }
+
+/**
+ * home-base-5igc3.127.1 S5: a question's context without the lines that hold
+ * its change, and the lines printed in their place. `id` is the text of its
+ * brackets, or its bead id.
+ */
+function changeParts(
+  context: readonly string[],
+  id: string,
+  about: AboutSessionRender,
+): {lines: (value: LineStyle) => string[]; rest: readonly string[]} {
+  const {entries, rest} = askChangesOf(context);
+  const fields = changeFields(entries, {
+    ...(about.changeCommits == null ? {} : {commits: about.changeCommits}),
+    id,
+    ...(about.focusRoot == null ? {} : {root: about.focusRoot}),
+  });
+  return {
+    lines: (style) =>
+      fields.map(({label, value}) =>
+        style.kind === 'markdown'
+          ? `**${label}:** ${markdownValue(value)}`
+          : `${paint(`${label}:`, ['bold'], style.color)} ${ansiValue(value, style.color)}`,
+      ),
+    rest,
+  };
+}
+
+type LineStyle = {color: boolean; kind: 'ansi'} | {kind: 'markdown'};
 
 /**
  * home-base-5igc3.124 TL4: what the caller's one lookup (triage-links.ts) says
@@ -454,7 +491,12 @@ function markdownItem(
     }
   } else {
     const {ask} = parsed;
-    const context = ask.context.map(
+    // home-base-5igc3.127.1 S5: under the title too, and out of the bullets.
+    const change = changeParts(ask.context, id ?? question.id, about);
+    const changeLines = change.lines({kind: 'markdown'});
+    titleLines.push(...changeLines);
+    blocks.push(...changeLines.map((line) => ({lines: [line]})));
+    const context = change.rest.map(
       (line) => `- ${escapeLeadingListMarker(line)}`,
     );
     const options = ask.options.map((option, index) => {
@@ -570,9 +612,14 @@ function ansiItem(
     return blocks.join('\n\n');
   }
   const {ask} = parsed;
-  if (ask.context.length > 0) {
+  // home-base-5igc3.127.1 S5: the same lines as markdown's.
+  const change = changeParts(ask.context, id ?? question.id, about);
+  for (const line of change.lines({color, kind: 'ansi'})) {
+    blocks.push(wrap(line, DETAIL_COLUMN, DETAIL_COLUMN + 2));
+  }
+  if (change.rest.length > 0) {
     blocks.push(
-      ask.context
+      change.rest
         .map((line) =>
           wrap(
             `${paint('-', ['dim'], color)} ${line}`,

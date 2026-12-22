@@ -32,6 +32,7 @@
 import type {OutputStyle} from '../cli-style';
 import type {JobHealthNotice} from '../job-health';
 import type {VitalsNotice} from '../vitals';
+import type {ChangeCommits} from './ask-changes';
 import type {TriageLinksLookup} from './ask-render';
 import type {FocusRoot} from './focus-command';
 import type {PickupState} from './handoff-auto-pickup';
@@ -85,6 +86,7 @@ import {SDK_HANDOFF_CALL, sdkRun} from '../sdk-invocation';
 import {readVitals, vitalsNotice} from '../vitals';
 import {writeStdout} from '../write-stdout';
 import {parseInstant} from './answer-store';
+import {changeCommitsOf} from './ask-changes-git';
 import {
   type ChainCostRead,
   readChainCost,
@@ -1429,6 +1431,8 @@ function statusPartOneView(
   options: {
     /** home-base-6xvia D6 (partOneView's chainFooter), computed once per run. */
     chainFooter?: ChainFooterInput | null;
+    /** home-base-5igc3.127.1 S5 (partOneView's changeCommits). */
+    changeCommits?: ChangeCommits | null;
     changesOnly?: boolean;
     delta?: ReportDelta | null;
     /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
@@ -1451,6 +1455,7 @@ function statusPartOneView(
   return partOneView({
     action: load.action,
     chainFooter: options.chainFooter ?? null,
+    changeCommits: options.changeCommits ?? null,
     changesOnly: options.changesOnly === true,
     codeReviews: load.codeReviews,
     counts: load.counts,
@@ -1500,6 +1505,8 @@ export function renderThreadStatus(
   options: {
     /** home-base-6xvia D6 (partOneView's chainFooter), computed once per run. */
     chainFooter?: ChainFooterInput | null;
+    /** home-base-5igc3.127.1 S5 (partOneView's changeCommits). */
+    changeCommits?: ChangeCommits | null;
     /** home-base-88y8m D1: `--changes`, only what changed (needs `delta`). */
     changesOnly?: boolean;
     /**
@@ -2039,9 +2046,23 @@ export async function threadStatusCore(
   // before the chat block is built, because that block folds questions only
   // when this file holds them in full.
   let reportFileError: string | null = null;
+  // home-base-5igc3.127.1 S5: read once, for the file and the block.
+  const changeCommits = changeCommitsOf(
+    [
+      ...openQuestions(load.model),
+      ...(messageQuestions?.items ?? []).flatMap((item) =>
+        'issue' in item ? [item.issue] : [],
+      ),
+    ],
+    {
+      env,
+      ...(options.timeZone == null ? {} : {timeZone: options.timeZone}),
+    },
+  );
   if (reportTo != null) {
     const fileView = statusPartOneView(load, {
       chainFooter,
+      changeCommits,
       delta: {...delta, compact: false},
       focusRoot,
       message,
@@ -2059,6 +2080,7 @@ export async function threadStatusCore(
   const foldUnknown = reportTo != null && reportFileError == null;
   const view = statusPartOneView(load, {
     chainFooter,
+    changeCommits,
     changesOnly,
     delta,
     focusRoot,
@@ -2160,7 +2182,7 @@ export async function threadStatusCore(
       messagePath == null &&
       reportPath == null);
   await writeStdout(
-    `${renderThreadStatus(load, {chainFooter, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, modFallbackLine: fallbackLine, now, questionIdProblems, questionMoves, reportByMod, style, timeZone: options.timeZone, triageLinks})}\n`,
+    `${renderThreadStatus(load, {chainFooter, changeCommits, changesOnly, delta, focusRoot, foldUnknown, leftQuestions, message, messageQuestions, modFallbackLine: fallbackLine, now, questionIdProblems, questionMoves, reportByMod, style, timeZone: options.timeZone, triageLinks})}\n`,
   );
   if (reportTo != null && reportFileError != null) {
     console.error(reportFileFailedLine(reportTo, reportFileError));
@@ -2310,6 +2332,8 @@ export function sessionModelOfLoad(
 export function renderSessionShow(
   load: Extract<ReportLoad, {kind: 'loaded'}>,
   options: {
+    /** home-base-5igc3.127.1 S5 (partOneView's changeCommits). */
+    changeCommits?: ChangeCommits | null;
     /** home-base-zoaly D1 (partOneView's focusRoot), resolved once per run. */
     focusRoot?: FocusRoot | null;
     full: boolean;
@@ -2354,6 +2378,7 @@ export function renderSessionShow(
   const partOne = renderPartOne(
     partOneView({
       action: load.action,
+      changeCommits: options.changeCommits ?? null,
       codeReviews: load.codeReviews,
       counts: load.counts,
       focusRoot: options.focusRoot ?? null,
@@ -2536,6 +2561,18 @@ export async function runSessionShow(
       : null;
   await writeStdout(
     `${renderSessionShow(load, {
+      changeCommits: changeCommitsOf(
+        [
+          ...openQuestions(load.model),
+          ...(messageQuestions?.items ?? []).flatMap((item) =>
+            'issue' in item ? [item.issue] : [],
+          ),
+        ],
+        {
+          env,
+          ...(options.timeZone == null ? {} : {timeZone: options.timeZone}),
+        },
+      ),
       // home-base-zoaly D1: resolved once, for the Pane line and Its tab lines.
       focusRoot: options.focusRoot ?? resolveFocusRoot(cwd),
       full: options.full,

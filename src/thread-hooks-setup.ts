@@ -283,6 +283,26 @@ export const THREAD_COMPACT_GUIDANCE_HOOK_FINGERPRINT = sdkScript(
 export const THREAD_COMPACT_GUIDANCE_HOOK_EVENT = 'PreCompact';
 
 /**
+ * The pop-up check (home-base-8etk4.4): `thread popup-check` on PreToolUse,
+ * matcher AskUserQuestion. Written as its own entry ONLY where
+ * componentConfig.thread.popupCheck.mode is not off (hook-knobs.ts); with it
+ * off, install takes back the exact entry it wrote.
+ */
+const THREAD_POPUP_CHECK_SUBCOMMAND = 'thread popup-check';
+
+export const THREAD_POPUP_CHECK_HOOK_COMMAND = sdkRun(
+  THREAD_POPUP_CHECK_SUBCOMMAND,
+);
+
+export const THREAD_POPUP_CHECK_HOOK_FINGERPRINT = sdkScript(
+  THREAD_POPUP_CHECK_SUBCOMMAND,
+);
+
+export const THREAD_POPUP_CHECK_HOOK_EVENT = 'PreToolUse';
+
+export const THREAD_POPUP_CHECK_HOOK_MATCHER = 'AskUserQuestion';
+
+/**
  * Register one hook command under one event in a settings object.
  *
  * Hooks are ADDITIVE in Claude Code — several may be registered for one event
@@ -351,6 +371,18 @@ export function addThreadGuardHook(settings: Record<string, unknown>): boolean {
     event: THREAD_GUARD_HOOK_EVENT,
     matcher: THREAD_GUARD_HOOK_MATCHER,
     subcommand: THREAD_GUARD_SUBCOMMAND,
+  });
+}
+
+/** Register `thread popup-check` on PreToolUse, AskUserQuestion only (home-base-8etk4.4). */
+export function addThreadPopupCheckHook(
+  settings: Record<string, unknown>,
+): boolean {
+  return addHook(settings, {
+    command: THREAD_POPUP_CHECK_HOOK_COMMAND,
+    event: THREAD_POPUP_CHECK_HOOK_EVENT,
+    matcher: THREAD_POPUP_CHECK_HOOK_MATCHER,
+    subcommand: THREAD_POPUP_CHECK_SUBCOMMAND,
   });
 }
 
@@ -575,6 +607,11 @@ export function stepThreadHooks(
     (h) => h.command === THREAD_COMPACT_GUIDANCE_HOOK_COMMAND,
   );
 
+  // The pop-up check waits on componentConfig.thread.popupCheck.mode (not off).
+  const popupOn = byKnob.enabled.some(
+    (h) => h.command === THREAD_POPUP_CHECK_HOOK_COMMAND,
+  );
+
   // hooks.dispatch on (home-base-rtsx1.2): the UserPromptSubmit, Stop and
   // PostToolUse [Bash] dispatcher entries run the thread handlers, and their
   // own entries are taken back. The retired SessionStart entry is cleaned up
@@ -615,6 +652,7 @@ export function stepThreadHooks(
   const addedFullReport = fullReportOn && addThreadFullReportHook(settings);
   const addedDrafts = draftsOn ? addThreadDraftsHooks(settings) : [];
   const addedCompact = compactOn && addThreadCompactGuidanceHook(settings);
+  const addedPopup = popupOn && addThreadPopupCheckHook(settings);
   const knobOff = removeKnobOffEntries(settings, 'thread-hooks-setup', byKnob);
   const cleared = removeDispatchEntriesForComponent(
     settings,
@@ -632,6 +670,7 @@ export function stepThreadHooks(
     addedFullReport ||
     addedDrafts.length > 0 ||
     addedCompact ||
+    addedPopup ||
     knobOff.length > 0 ||
     cleared.length > 0
   ) {
@@ -662,11 +701,17 @@ export function stepThreadHooks(
     !addedFullReport &&
     addedDrafts.length === 0 &&
     !addedCompact &&
+    !addedPopup &&
     knobOff.length === 0 &&
     cleared.length === 0
   ) {
     success('.claude/settings.json already has every thread hook');
     return true;
+  }
+  if (addedPopup) {
+    success(
+      `Updated .claude/settings.json (${THREAD_POPUP_CHECK_HOOK_EVENT} [${THREAD_POPUP_CHECK_HOOK_MATCHER}] → thread popup-check; componentConfig.thread.popupCheck.mode is not off)`,
+    );
   }
   if (addedCompact) {
     success(

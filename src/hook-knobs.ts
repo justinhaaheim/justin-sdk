@@ -49,6 +49,10 @@ export function hookKnobOn(
       return resolveThreadConfig({cwd: projectRoot, env}).handoff.compact;
     case 'thread.handoff.successor':
       return resolveThreadConfig({cwd: projectRoot, env}).handoff.successor;
+    case 'thread.popupCheck.mode':
+      return (
+        resolveThreadConfig({cwd: projectRoot, env}).popupCheck.mode !== 'off'
+      );
     case 'thread.quota.mode':
       return (
         resolveThreadConfig({cwd: projectRoot, env}).quota.mode.value !== 'off'

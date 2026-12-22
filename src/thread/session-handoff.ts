@@ -42,6 +42,7 @@ import {
 } from '../beads/br';
 import {markdownItems} from '../cli-style';
 import {sdkRun} from '../sdk-invocation';
+import {changeRenderOf} from './ask-changes-git';
 import {aboutSessionOf, oneLine} from './ask-format';
 import {linksRead, markdownAllOfThem, renderAsks} from './ask-render';
 import {
@@ -1429,6 +1430,7 @@ export async function handoffBlock(input: {
           renderAsks(questions, {
             about: {
               focusRoot: aboutRoot,
+              ...changeRenderOf(questions, input),
               sessionTitles: sessionTitlesAtHand(
                 {
                   id: input.sessionBeadId,

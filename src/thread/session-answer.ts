@@ -57,6 +57,7 @@ import {
   closedByDefaultUsed,
   writeAnswerAfterDefault,
 } from './answer-after-default';
+import {changeRenderOf} from './ask-changes-git';
 import {
   ANSWER_PREFIX,
   ASK_LABEL,
@@ -386,6 +387,11 @@ export async function walkQuestions(
 ): Promise<WalkResult> {
   const result: WalkResult = {answered: [], failures: [], skipped: []};
   const ordered = sortAsks(items.map((item) => ({...item.issue, item})));
+  // home-base-5igc3.127.1 S5: the command and commits of their changes.
+  const about = changeRenderOf(ordered, {
+    cwd: process.cwd(),
+    env: env ?? process.env,
+  });
   let stopped = false;
   for (const [index, entry] of ordered.entries()) {
     if (stopped) {
@@ -401,7 +407,9 @@ export async function walkQuestions(
       continue;
     }
     terminal.print('');
-    terminal.print(renderAsk(issue, index + 1, style));
+    terminal.print(
+      renderAsk(issue, index + 1, style, 1, null, null, true, about),
+    );
     terminal.print('');
     const hint =
       issue.priority === 0

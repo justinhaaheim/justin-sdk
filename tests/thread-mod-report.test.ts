@@ -4,6 +4,15 @@
  * counts a mod's snapshot by its turn, `thread status` in mod mode, and the
  * Stop-time checks. Synthetic fixtures only: one repo and one session under a
  * sandbox, with XDG_CONFIG_HOME and the threads state dir pointed into it.
+ *
+ * NEGATIVE CONTROLS: `bun run test:mod-report:controls` breaks each rule and
+ * checks the named test fails. home-base-5igc3.83 (the view mod's marker; run
+ * 2026-12-22): decideReportByModMode without the view-marker check ("5igc3.83
+ * view missing" fails), accepting a view marker older than the previous turn
+ * end ("5igc3.83 view stale" fails), without the unreadable-view check
+ * ("5igc3.83 view unreadable" fails), and modModeFallbackLine silent on
+ * viewNotLoaded ("5igc3.83 thread status: the runner without the view"
+ * fails).
  */
 
 import {afterEach, describe, expect, spyOn, test} from 'bun:test';
@@ -38,8 +47,10 @@ import {
   modReportLatestPath,
   modReportPendingDonePath,
   modReportPendingPath,
+  modViewLoadedMarkerPath,
   readModMarker,
   readModPending,
+  readModViewMarker,
   writeModPending,
 } from '../src/thread/mod-report-state';
 import {
@@ -126,6 +137,8 @@ function modeInput(
       ends: [at(29).toISOString(), at(20).toISOString()],
       kind: 'found',
     }),
+    viewMarker: () => ({kind: 'found', seenAt: at(30).toISOString()}),
+    viewMarkerPath: '/x/view-loaded.json',
   };
   const merged = {...base, ...overrides};
   return {
@@ -133,6 +146,7 @@ function modeInput(
     marker: () => (calls.push('marker'), merged.marker()),
     pending: () => (calls.push('pending'), merged.pending()),
     turnEnds: () => (calls.push('turnEnds'), merged.turnEnds()),
+    viewMarker: () => (calls.push('viewMarker'), merged.viewMarker()),
   };
 }
 
@@ -285,7 +299,7 @@ describe('F8: mod mode needs the mod shown running at the end of the previous tu
         modeInput({turnEnds: () => ({kind: 'none'})}, calls),
       ),
     ).toEqual({on: true});
-    expect(calls).toEqual(['marker', 'turnEnds']);
+    expect(calls).toEqual(['marker', 'viewMarker', 'turnEnds']);
   });
 
   test('F8 untaken pending: one written during the previous turn is not mod mode, said loudly', () => {
@@ -415,6 +429,136 @@ describe('F8: mod mode needs the mod shown running at the end of the previous tu
       ends: [at(9).toISOString(), at(5).toISOString()],
       kind: 'found',
     });
+  });
+});
+
+describe('5igc3.83: mod mode needs the view mod too', () => {
+  test('5igc3.83 view missing: the runner without the view is not mod mode, said loudly', () => {
+    const calls: string[] = [];
+    const mode = decideReportByModMode(
+      modeInput({viewMarker: () => ({kind: 'none'})}, calls),
+    );
+    expect(mode).toEqual({
+      kind: 'viewNotLoaded',
+      on: false,
+      why: 'the status-report-view mod did not record that it loaded in this session (no /x/view-loaded.json)',
+    });
+    expect(modModeFallbackLine(mode)).toBe(
+      '⚠️ The status-report-view mod did not record that it loaded in this session (no /x/view-loaded.json), so this report is pasted as usual.',
+    );
+    // Decided before the transcript is read.
+    expect(calls).toEqual(['marker', 'viewMarker']);
+    // Even with no turn ended yet (a session's first turn).
+    expect(
+      decideReportByModMode(
+        modeInput({
+          turnEnds: () => ({kind: 'none'}),
+          viewMarker: () => ({kind: 'none'}),
+        }),
+      ).on,
+    ).toBe(false);
+  });
+
+  test('5igc3.83 view order: the runner is judged first, so a session with neither mod still says nothing', () => {
+    const calls: string[] = [];
+    const neither = decideReportByModMode(
+      modeInput(
+        {
+          marker: () => ({kind: 'none'}),
+          viewMarker: () => ({kind: 'none'}),
+        },
+        calls,
+      ),
+    );
+    expect(!neither.on && neither.kind).toBe('notLoaded');
+    expect(modModeFallbackLine(neither)).toBeNull();
+    expect(calls).toEqual(['marker']);
+    const runnerUnreadable = decideReportByModMode(
+      modeInput({
+        marker: () => ({kind: 'failed', reason: 'bad json'}),
+        viewMarker: () => ({kind: 'none'}),
+      }),
+    );
+    expect(!runnerUnreadable.on && runnerUnreadable.kind).toBe('unknown');
+    // Both stale: the runner's why, the runner's line.
+    const bothStale = decideReportByModMode(
+      modeInput({
+        marker: () => ({kind: 'found', seenAt: at(28).toISOString()}),
+        viewMarker: () => ({kind: 'found', seenAt: at(28).toISOString()}),
+      }),
+    );
+    expect(bothStale).toMatchObject({kind: 'notAlive', on: false});
+    expect(modModeFallbackLine(bothStale)).toStartWith(
+      '⚠️ The status-report mod did not report at the end of the last turn',
+    );
+  });
+
+  test('5igc3.83 view unreadable: not mod mode, said loudly as could not tell', () => {
+    const mode = decideReportByModMode(
+      modeInput({viewMarker: () => ({kind: 'failed', reason: 'bad json'})}),
+    );
+    expect(mode).toEqual({
+      kind: 'unknown',
+      on: false,
+      why: "the status-report-view mod's marker could not be read: bad json",
+    });
+    expect(modModeFallbackLine(mode)).toStartWith(
+      '⚠️ Could not tell whether the status-report mod is running, so this report is pasted as usual: ',
+    );
+  });
+
+  test('5igc3.83 view stale: a view marker written before the previous turn ended is not mod mode, said loudly', () => {
+    const seenAt = new Date(at(29).getTime() - 1).toISOString();
+    const mode = decideReportByModMode(
+      modeInput({viewMarker: () => ({kind: 'found', seenAt})}),
+    );
+    expect(mode).toEqual({
+      kind: 'notAlive',
+      mod: 'view',
+      on: false,
+      why: `it did not run then (its marker /x/view-loaded.json was last written at ${seenAt}; that turn ended at ${at(29).toISOString()})`,
+    });
+    expect(modModeFallbackLine(mode)).toBe(
+      `⚠️ The status-report-view mod did not run at the end of the last turn, so this report is pasted as usual: it did not run then (its marker /x/view-loaded.json was last written at ${seenAt}; that turn ended at ${at(29).toISOString()}).`,
+    );
+    // The boundary: written in the same millisecond as the turn end counts
+    // (measured: 5 to 468 ms after it, never before).
+    expect(
+      decideReportByModMode(
+        modeInput({
+          viewMarker: () => ({kind: 'found', seenAt: at(29).toISOString()}),
+        }),
+      ),
+    ).toEqual({on: true});
+  });
+
+  test("5igc3.83 readModViewMarker: the view mod writes the runner's shape; absent is none", () => {
+    const sb = createSandbox();
+    sandboxes.push(sb);
+    const env = {JUSTIN_THREADS_STATE_DIR: join(sb.path, 'state')};
+    expect(readModViewMarker(SESSION, env)).toEqual({kind: 'none'});
+    const path = modViewLoadedMarkerPath(SESSION, env);
+    expect(path).toBe(
+      join(modLoadedMarkerPath(SESSION, env), '..', 'view-loaded.json'),
+    );
+    mkdirSync(join(path, '..'), {recursive: true});
+    writeFileSync(
+      path,
+      JSON.stringify({
+        loadedAt: at(1).toISOString(),
+        plugin: 'status-report-view',
+        seenAt: at(9).toISOString(),
+        sessionId: SESSION,
+      }),
+    );
+    expect(readModViewMarker(SESSION, env)).toEqual({
+      kind: 'found',
+      seenAt: at(9).toISOString(),
+    });
+    // The runner's marker is a different file.
+    expect(readModMarker(SESSION, env)).toEqual({kind: 'none'});
+    writeFileSync(path, '{}\n');
+    expect(readModViewMarker(SESSION, env).kind).toBe('failed');
   });
 });
 
@@ -750,15 +894,27 @@ async function world(): Promise<World> {
 
 /**
  * The runner's marker, as it writes it (home-base-eoesm.6 F8: `seenAt` is its
- * newest sign of life). The world's transcript has no turn end until a test
- * adds one, so any `seenAt` is alive.
+ * newest sign of life), and the view mod's beside it with the same `seenAt`,
+ * as both mods write theirs at the same moments (home-base-5igc3.83); `view:
+ * null` leaves the view's out. The world's transcript has no turn end until a
+ * test adds one, so any `seenAt` is alive.
  */
-function writeMarker(w: World, seenAt: Date = at(0)): void {
+function writeMarker(
+  w: World,
+  seenAt: Date = at(0),
+  options: {view?: Date | null} = {},
+): void {
   const path = modLoadedMarkerPath(SESSION, w.env);
   mkdirSync(join(path, '..'), {recursive: true});
   writeFileSync(
     path,
     `${JSON.stringify({loadedAt: at(0).toISOString(), plugin: 'status-report', seenAt: seenAt.toISOString(), sessionId: SESSION})}\n`,
+  );
+  const view = options.view === undefined ? seenAt : options.view;
+  if (view == null) return;
+  writeFileSync(
+    modViewLoadedMarkerPath(SESSION, w.env),
+    `${JSON.stringify({loadedAt: at(0).toISOString(), plugin: 'status-report-view', seenAt: view.toISOString(), sessionId: SESSION})}\n`,
   );
 }
 
@@ -1588,6 +1744,101 @@ describe('F8 through thread status, the Stop hook and mod-report', () => {
         'workTurnCommitted',
       ]);
       writeMarker(w, at(-2));
+      expect(stop().decision.why).toBe('reportByMod');
+    },
+    SLOW,
+  );
+});
+
+describe('5igc3.83 through thread status, the Stop hook and mod-report', () => {
+  test(
+    '5igc3.83 thread status: the runner without the view prints the block with the loud line and writes no pending.json; with it, mod mode',
+    async () => {
+      const w = await world();
+      w.writeConfig({reportByMod: true});
+      writeMarker(w, at(0), {view: null});
+      const missing = await status(w, at(5));
+      const lines = missing.stdout.split('\n');
+      expect(lines[0]).toBe('SESSION BEADS: ENABLED');
+      expect(lines[1]).toBe(
+        `⚠️ The status-report-view mod did not record that it loaded in this session (no ${modViewLoadedMarkerPath(SESSION, w.env)}), so this report is pasted as usual.`,
+      );
+      expect(missing.stdout).not.toContain(REPORT_BY_MOD_LINE);
+      expect(missing.stdout).toContain(`\n\n${PART_ONE_RULE}`);
+      expect(readModPending(SESSION, w.env)).toEqual({kind: 'none'});
+      // The view's marker written: mod mode.
+      writeMarker(w, at(0));
+      const both = await status(w, at(5));
+      expect(both.stdout.split('\n')[1]).toBe(REPORT_BY_MOD_LINE);
+    },
+    SLOW,
+  );
+
+  test(
+    '5igc3.83 thread status: a view marker older than the previous turn end prints the loud line, naming the view mod',
+    async () => {
+      const w = await world();
+      w.writeConfig({reportByMod: true});
+      endTurn(w, at(3));
+      writeMarker(w, new Date(at(3).getTime() + 18), {view: at(2)});
+      const stale = await status(w, at(5));
+      expect(stale.stdout.split('\n')[1]).toBe(
+        `⚠️ The status-report-view mod did not run at the end of the last turn, so this report is pasted as usual: it did not run then (its marker ${modViewLoadedMarkerPath(SESSION, w.env)} was last written at ${at(2).toISOString()}; that turn ended at ${at(3).toISOString()}).`,
+      );
+      expect(stale.stdout).toContain(PART_ONE_RULE);
+      expect(readModPending(SESSION, w.env)).toEqual({kind: 'none'});
+      // Written 8 ms after the turn end, as measured: mod mode.
+      writeMarker(w, new Date(at(3).getTime() + 18), {
+        view: new Date(at(3).getTime() + 8),
+      });
+      const alive = await status(w, at(5));
+      expect(alive.stdout.split('\n')[1]).toBe(REPORT_BY_MOD_LINE);
+    },
+    SLOW,
+  );
+
+  test(
+    '5igc3.83 mod-report and the Stop hook: the runner without the view is none, and a committing work turn blocks as today',
+    async () => {
+      const w = await world();
+      w.writeConfig({
+        enforce: true,
+        enforceMode: 'workTurns',
+        reportByMod: true,
+      });
+      writeMarker(w, at(0), {view: null});
+      writeFileSync(join(w.root, 'answer.md'), 'Done.\n');
+      const run = await modReport(w, at(7), {});
+      expect(run.code).toBe(0);
+      expect(JSON.parse(run.stdout)).toEqual({
+        kind: 'none',
+        why: `not in mod mode: the status-report-view mod did not record that it loaded in this session (no ${modViewLoadedMarkerPath(SESSION, w.env)})`,
+      });
+
+      appendFileSync(
+        w.transcript,
+        `${JSON.stringify({message: {content: [{input: {command: "git commit -m 'x'"}, name: 'Bash', type: 'tool_use'}]}, timestamp: at(2).toISOString(), type: 'assistant'})}\n`,
+      );
+      writeModPending({at: at(1), cwd: w.repo, env: w.env, sessionId: SESSION});
+      const stop = () =>
+        runThreadStopCheck({
+          env: w.env,
+          now: at(30),
+          stdin: JSON.stringify({
+            cwd: w.repo,
+            last_assistant_message: '## Answers\n\nDone.',
+            prompt_id: `p-${Math.random()}`,
+            session_id: SESSION,
+            stop_hook_active: false,
+            transcript_path: w.transcript,
+          }),
+        });
+      const blocked = stop();
+      expect([blocked.exitCode, blocked.decision.why]).toEqual([
+        2,
+        'workTurnCommitted',
+      ]);
+      writeMarker(w, at(0));
       expect(stop().decision.why).toBe('reportByMod');
     },
     SLOW,

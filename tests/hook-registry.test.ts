@@ -48,6 +48,9 @@ import {
   THREAD_NUDGE_HOOK_COMMAND,
   THREAD_NUDGE_HOOK_EVENT,
   THREAD_NUDGE_HOOK_MATCHER,
+  THREAD_POPUP_CHECK_HOOK_COMMAND,
+  THREAD_POPUP_CHECK_HOOK_EVENT,
+  THREAD_POPUP_CHECK_HOOK_MATCHER,
   THREAD_STOP_HOOK_COMMAND,
   THREAD_STOP_HOOK_EVENT,
 } from '../src/thread-hooks-setup';
@@ -178,7 +181,28 @@ describe('the registry says what the installers write', () => {
       'thread full-report',
       'thread drafts hook',
       'thread compact-guidance --hook',
+      'thread popup-check',
     ]);
+    // The pop-up check (home-base-8etk4.4 H7): AskUserQuestion only, so no
+    // other tool starts it, and the PreToolUse entry on disk stays as it is.
+    expect(byId('thread popup-check').events).toEqual([
+      {
+        event: THREAD_POPUP_CHECK_HOOK_EVENT,
+        matcher: THREAD_POPUP_CHECK_HOOK_MATCHER,
+      },
+    ]);
+    expect(byId('thread popup-check').knob).toBe('thread.popupCheck.mode');
+    expect(byId('thread popup-check').command).toBe(
+      THREAD_POPUP_CHECK_HOOK_COMMAND,
+    );
+    const starts = (toolName: string) =>
+      selectHandlers({
+        components: ['base-setup', 'thread-hooks-setup'],
+        event: 'PreToolUse',
+        toolName,
+      }).some((h) => h.id === 'thread popup-check');
+    expect([starts('AskUserQuestion'), starts('Bash')]).toEqual([true, false]);
+    expect(dispatchMatcher('PreToolUse')).toBeNull();
     // The compaction guidance (home-base-13h2s.7 D4): PreCompact, no matcher
     // (manual and auto), gated on its own knob, pinned to the installer.
     expect(byId('thread compact-guidance --hook').events).toEqual([

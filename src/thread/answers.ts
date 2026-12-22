@@ -18,6 +18,7 @@
 
 import type {OutputStyle} from '../cli-style';
 import type {DeliveredAnswers} from './answer-store';
+import type {AboutSessionRender} from './ask-render';
 import type {EnvLike} from './paths';
 import type {LocatedIssue} from './session-select';
 
@@ -30,6 +31,7 @@ import {
   markAnswersDelivered,
   readDeliveredAnswers,
 } from './answer-store';
+import {changeRenderOf} from './ask-changes-git';
 import {
   ASK_LABEL,
   parseAnswerAfterDefault,
@@ -177,6 +179,8 @@ export function runApprovedLine(
 export function describeAnswersOutcome(
   outcome: ThreadAnswersOutcome,
   style: OutputStyle,
+  /** home-base-5igc3.127.1 S5: the command and commits of their changes. */
+  about: AboutSessionRender = {},
 ): {exitCode: 0 | 1; lines: string[]} {
   switch (outcome.kind) {
     case 'read': {
@@ -220,7 +224,7 @@ export function describeAnswersOutcome(
             : null;
         const after = afterDefaultLines(issue.closeReason, style, indent);
         lines.push(
-          renderAsk(issue, number, style, 2),
+          renderAsk(issue, number, style, 2, null, null, true, about),
           '',
           answerLine(answerFrom(issue.closeReason) ?? '', style, indent),
           '',
@@ -253,7 +257,17 @@ export async function runThreadAnswers(
 ): Promise<number> {
   const style = options.style ?? outputStyle(process.stdout);
   const outcome = await readAnswers(options);
-  const {exitCode, lines} = describeAnswersOutcome(outcome, style);
+  const about =
+    outcome.kind === 'read'
+      ? changeRenderOf(
+          outcome.answered.map((entry) => entry.issue),
+          {
+            cwd: options.cwd ?? process.cwd(),
+            env: options.env ?? process.env,
+          },
+        )
+      : {};
+  const {exitCode, lines} = describeAnswersOutcome(outcome, style, about);
   // What was READ goes to stdout even beside a failure, so answers from the
   // DBs that could be read are never hidden in stderr; refusals go to stderr.
   const write =

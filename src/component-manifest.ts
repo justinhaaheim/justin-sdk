@@ -75,6 +75,9 @@ import {
   THREAD_DRAFTS_HOOK_COMMAND,
   THREAD_DRAFTS_HOOK_EVENTS,
   THREAD_DRAFTS_HOOK_FINGERPRINT,
+  THREAD_POPUP_CHECK_HOOK_COMMAND,
+  THREAD_POPUP_CHECK_HOOK_EVENT,
+  THREAD_POPUP_CHECK_HOOK_FINGERPRINT,
   THREAD_FULL_REPORT_HOOK_COMMAND,
   THREAD_FULL_REPORT_HOOK_EVENT,
   THREAD_FULL_REPORT_HOOK_FINGERPRINT,
@@ -501,6 +504,13 @@ export const COMPONENT_MANIFESTS: Record<ComponentName, ComponentManifest> = {
         command: THREAD_BRAKE_HOOK_COMMAND,
         event: THREAD_BRAKE_HOOK_EVENT,
         fingerprint: THREAD_BRAKE_HOOK_FINGERPRINT,
+      },
+      // The pop-up check (home-base-8etk4.4): PreToolUse, AskUserQuestion
+      // only, only where componentConfig.thread.popupCheck.mode is not off.
+      {
+        command: THREAD_POPUP_CHECK_HOOK_COMMAND,
+        event: THREAD_POPUP_CHECK_HOOK_EVENT,
+        fingerprint: THREAD_POPUP_CHECK_HOOK_FINGERPRINT,
       },
       // The /full-report answer (home-base-1rxt0.14): UserPromptSubmit, only
       // where componentConfig.thread.fullReportCommand is on.

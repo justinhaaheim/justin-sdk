@@ -7,6 +7,7 @@
  *       [--context "<text>"]… [--option "<Label>: <why>"]… [--recommend <a|b|…>]
  *       [--default "<what I do if he never answers>"] [--to <bead id>]
  *       [--do | --approve] [--timeout <N>h|<N>d] [--anyway "<why>"]
+ *       [--change <repo>:<branch|commit|range>]… [--pr <url>] [--document <file>]…
  *
  * Creates ONE `question` bead (priority = the ask's, labels `ask` +
  * `sid:<session id>`) in the beads DB that holds the session bead, as a CHILD
@@ -30,6 +31,8 @@
 
 import type {OutputStyle} from '../cli-style';
 import type {AboutVia} from './ask-about';
+import type {ChangeResolution, PullRequestReader} from './ask-changes-git';
+import type {DocumentsWritten, DocumentToFile} from './ask-documents';
 import type {AskDefault, AskFields, AskForm, AskOption} from './ask-format';
 import type {PermissionAction} from './ask-permission-check';
 import type {AboutSessionRender} from './ask-render';
@@ -41,12 +44,22 @@ import type {FoundSession} from './session-select';
 
 import {
   brCreate,
+  brFailureMayHaveWritten,
   brList,
   brShow,
+  brUpdate,
   describeBrFailed,
   findBeadsWorkspace,
 } from '../beads/br';
 import {outputStyle} from '../cli-style';
+import {
+  askChangesOf,
+  changeContextLine,
+  documentContextLine,
+  handWrittenChangeProblem,
+  isPullRequestUrl,
+  pullRequestContextLine,
+} from './ask-changes';
 import {
   aboutSessionLabel,
   ASK_LABEL,
@@ -110,6 +123,11 @@ export interface AskInput {
    */
   anyway?: null | string;
   approve: boolean;
+  /**
+   * home-base-5igc3.127.1 (D-CHANGES C1): each `--change <spec>` as typed, a
+   * change the question asks about. Absent: none.
+   */
+  changes?: readonly string[];
   context: readonly string[];
   default: string | null;
   /**
@@ -119,8 +137,12 @@ export interface AskInput {
    */
   defaultWaits?: boolean;
   do: boolean;
+  /** C1, C4: each `--document <file>` as typed, copied when it is filed. */
+  documents?: readonly string[];
   header: string | null;
   options: readonly string[];
+  /** C5: `--pr <url>`, the pull request that holds the change. */
+  pr?: null | string;
   /** As typed: `0`–`4`, or `P0`–`P4`. */
   priority: string | null;
   question: string | null;
@@ -422,6 +444,26 @@ export function validateAsk(input: AskInput): AskValidation {
   });
   if (!timer.ok) return refuse(timer.reason);
 
+  // home-base-5igc3.127.1 C3: a line that only looks like a stored change
+  // would show Justin a change that nothing can open.
+  const handWritten = handWrittenChangeProblem(input.context);
+  if (handWritten != null) return refuse(handWritten);
+  // C5. A pull request goes with a change: `thread changes` shows the commits
+  // of a --change, never what a link holds.
+  const pr = input.pr ?? null;
+  if (pr != null) {
+    if (!isPullRequestUrl(pr)) {
+      return refuse(
+        `--pr ${JSON.stringify(pr)} is not the address of a GitHub pull request; give https://github.com/<owner>/<repo>/pull/<number>`,
+      );
+    }
+    if ((input.changes ?? []).length === 0) {
+      return refuse(
+        '--pr goes with --change: give the branch or the commits it holds too, so the question keeps the change he was asked about',
+      );
+    }
+  }
+
   const anyway = input.anyway == null ? null : oneLine(input.anyway);
   if (anyway === '') {
     return refuse(
@@ -460,6 +502,11 @@ export interface ThreadAskOptions extends AskInput {
   agentId?: string | null;
   cwd?: string;
   env?: EnvLike;
+  /**
+   * home-base-5igc3.127.1 C5: finds the open pull request of a branch; tests
+   * inject one, so none asks GitHub.
+   */
+  lookUpPullRequest?: PullRequestReader;
   /** When the race window is measured from (home-base-4ay2j); tests pin it. */
   now?: Date;
   /** The permission check (home-base-8etk4.1); tests inject one that throws. */
@@ -501,6 +548,12 @@ export type ThreadAskOutcome =
        * only so an outcome built by hand (a test fixture) reads as none.
        */
       aboutSession?: null | {beadId: string; via: AboutVia};
+      /**
+       * home-base-5igc3.127.1: what the asking session must know of the change
+       * it gave: a pull request that was not looked up, a document whose copy
+       * is not in its own folder. Absent or empty: nothing.
+       */
+      changeNotes?: string[];
       description: string;
       fields: AskFields;
       id: string;
@@ -591,6 +644,39 @@ async function checkPermission(input: {
       why: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/** C5: the pull request lines of the changes, and what to say of a lookup. */
+async function pullRequestsOf(input: {
+  env: EnvLike;
+  lookUp: PullRequestReader | undefined;
+  pr: null | string;
+  resolved: readonly Extract<ChangeResolution, {kind: 'resolved'}>[];
+}): Promise<{lines: string[]; notes: string[]}> {
+  const {env, pr, resolved} = input;
+  const lines: string[] = [];
+  const notes: string[] = [];
+  for (const {branch, change} of resolved) {
+    lines.push(changeContextLine(change));
+    if (pr != null || branch == null) continue;
+    const lookUp =
+      input.lookUp ?? (await import('./ask-changes-git')).lookUpPullRequest;
+    const found = lookUp({branch, env, repo: change.repo});
+    if (found.kind === 'open') {
+      lines.push(pullRequestContextLine(found.url));
+      if (!found.head.startsWith(change.head)) {
+        notes.push(
+          `⚠️ ${found.url} ends at ${found.head.slice(0, change.head.length)}, and this change at ${change.head}: the pull request does not show the same commits.`,
+        );
+      }
+    } else if (found.kind === 'notLookedUp') {
+      notes.push(
+        `⚠️ Pull request of ${branch}: not looked up, so there may be one (${found.reason}). The question was filed without it; --pr <address> gives it.`,
+      );
+    }
+  }
+  if (pr != null) lines.push(pullRequestContextLine(pr));
+  return {lines: [...new Set(lines)], notes};
 }
 
 /**
@@ -689,6 +775,29 @@ export async function fileAsk(
       return {kind: 'invalid', reason: about.reason};
     }
     aboutSession = {beadId: about.beadId, via: about.via};
+  }
+
+  // home-base-5igc3.127.1 C1, C2, C4: the changes and documents, checked
+  // before anything is read or written for this session.
+  const resolvedChanges: Extract<ChangeResolution, {kind: 'resolved'}>[] = [];
+  const changeSpecs = options.changes ?? [];
+  if (changeSpecs.length > 0) {
+    const {resolveChange} = await import('./ask-changes-git');
+    for (const spec of changeSpecs) {
+      const change = resolveChange(spec, {cwd, env});
+      if (change.kind === 'refused') {
+        return {kind: 'invalid', reason: change.reason};
+      }
+      resolvedChanges.push(change);
+    }
+  }
+  let documents: DocumentToFile[] = [];
+  const documentPaths = options.documents ?? [];
+  if (documentPaths.length > 0) {
+    const {expandTilde, readDocuments} = await import('./ask-documents');
+    const read = readDocuments(documentPaths, {cwd, expand: expandTilde});
+    if (read.kind === 'refused') return {kind: 'invalid', reason: read.reason};
+    documents = read.documents;
   }
 
   const session = sessionIdFrom(options.sessionId, env);
@@ -820,6 +929,39 @@ export async function fileAsk(
     }
   }
 
+  // home-base-5igc3.127.1 C3 to C5: the change lines go first in the context.
+  // Last before the write: the lookup may take 5 seconds and the copies are
+  // files, so a question refused above costs neither.
+  const pullRequests = await pullRequestsOf({
+    env,
+    lookUp: options.lookUpPullRequest,
+    pr: options.pr ?? null,
+    resolved: resolvedChanges,
+  });
+  const changeNotes = pullRequests.notes;
+  const authored = fields.context;
+  const withDocuments = (paths: readonly string[]): AskFields => ({
+    ...fields,
+    context: [
+      ...pullRequests.lines,
+      ...paths.map(documentContextLine),
+      ...authored,
+    ],
+  });
+  let filing: Extract<DocumentsWritten, {kind: 'written'}> | null = null;
+  if (documents.length > 0) {
+    const {filingFolderName, writeDocuments} = await import('./ask-documents');
+    const written = writeDocuments(documents, filingFolderName(), env);
+    if (written.kind === 'failed') {
+      return {
+        kind: 'failed',
+        reason: `${written.reason}. Nothing was filed. In a sandboxed session, run the same command with the sandbox off`,
+      };
+    }
+    filing = written;
+  }
+  let filed = withDocuments(filing?.paths ?? []);
+
   // home-base-4wfoz D2: the next number of the machine-wide counter, written
   // in the same br write that files the question. No id is never fatal: the
   // question is filed without one, the reason is printed, and the next `thread
@@ -831,7 +973,7 @@ export async function fileAsk(
   });
   if (nextId.kind === 'label') labels.push(nextId.label);
 
-  const description = renderAskDescription(fields);
+  let description = renderAskDescription(filed);
   const created = brCreate(target, {
     description,
     labels,
@@ -841,15 +983,40 @@ export async function fileAsk(
     type: QUESTION_BEAD_TYPE,
   });
   if (created.kind === 'failed') {
+    // The copy stays only where br may have written a question that names it.
+    if (filing != null && !brFailureMayHaveWritten(created)) {
+      (await import('./ask-documents')).removeFilingCopy(filing);
+    }
     return {
       kind: 'failed',
       reason: `br create failed, nothing was filed: ${describeBrFailed(created)}`,
     };
   }
+  // C4: the question has its id now, so its documents move to their own
+  // folder. Until the update lands it names the first copies, which stay when
+  // a step here fails.
+  if (filing != null) {
+    const {removeFilingCopy, writeDocuments} = await import('./ask-documents');
+    const own = writeDocuments(documents, created.id, env);
+    const moved = own.kind === 'written' ? withDocuments(own.paths) : null;
+    const text = moved == null ? null : renderAskDescription(moved);
+    const updated =
+      text == null ? null : brUpdate(target, created.id, {description: text});
+    if (moved != null && text != null && updated?.kind === 'ok') {
+      filed = moved;
+      description = text;
+      removeFilingCopy(filing);
+    } else {
+      changeNotes.push(
+        `⚠️ The document stays in ${filing.folder}, which the question names: ${own.kind === 'failed' ? own.reason : updated?.kind === 'failed' ? describeBrFailed(updated) : 'the question could not be updated'}`,
+      );
+    }
+  }
   return {
     aboutSession,
+    changeNotes,
     description,
-    fields,
+    fields: filed,
     id: created.id,
     kind: 'filed',
     parent,
@@ -983,6 +1150,13 @@ function askAboutLines(
   return ['', `🔗 About: ${aboutViaWords(about)}`];
 }
 
+/** home-base-5igc3.127.1: the change notes, each with a blank line before it. */
+function askChangeLines(
+  outcome: Extract<ThreadAskOutcome, {kind: 'filed'}>,
+): string[] {
+  return (outcome.changeNotes ?? []).flatMap((note) => ['', note]);
+}
+
 /**
  * The lines an ask outcome prints, and its exit code. `about` (D7) is the
  * focus root for a question filed with `--about`; absent, its Its tab line
@@ -1004,6 +1178,7 @@ export function describeAskOutcome(
           ...askIdWarning(outcome),
           ...askTimerLines(outcome),
           ...askAboutLines(outcome),
+          ...askChangeLines(outcome),
           '',
           'Justin will see:',
           '',
@@ -1074,11 +1249,24 @@ export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
     console.error(outcome.repair.line);
   }
   // home-base-zoaly D7: one git call for the Its tab line, and only for a
-  // question filed with --about.
+  // question filed with --about. home-base-5igc3.127.1 S5: and for one that
+  // carries a change, whose command and commits it prints.
   let about: AboutSessionRender = {};
-  if (outcome.kind === 'filed' && outcome.aboutSession != null) {
-    const {resolveFocusRoot} = await import('./focus-command');
-    about = {focusRoot: resolveFocusRoot(options.cwd ?? process.cwd())};
+  if (outcome.kind === 'filed') {
+    const {entries} = askChangesOf(outcome.fields.context);
+    if (outcome.aboutSession != null || entries.length > 0) {
+      const {resolveFocusRoot} = await import('./focus-command');
+      about = {focusRoot: resolveFocusRoot(options.cwd ?? process.cwd())};
+    }
+    if (entries.length > 0) {
+      const {readChangeCommits} = await import('./ask-changes-git');
+      about = {
+        ...about,
+        changeCommits: readChangeCommits(entries, {
+          env: options.env ?? process.env,
+        }),
+      };
+    }
   }
   const {exitCode, lines} = describeAskOutcome(outcome, style, about);
   const write = exitCode === 0 ? console.log : console.error;

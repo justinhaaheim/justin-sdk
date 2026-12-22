@@ -805,6 +805,13 @@ TIMER (home-base-nt6em.5.3): a P2 or P3 question with a --default, not --do and 
 
 ABOUT ANOTHER SESSION (home-base-zoaly D7): --about <session> names the session a question is about, such as "restart session X?": a claude session id, a session bead id or a chain name. For a chain name its first session bead is recorded; thread focus walks forward from it to the newest session. It is checked when the question is filed, from the sessions index and the chain-name registry, with no br read, so it works inside the sandbox; a reference that names no known session, or that those files cannot settle, is refused with exit 2 and nothing is filed. It is recorded as the label about-session:<session bead id>. Wherever the question is printed, two lines follow its title: "About the session:", with the session's title when the report has it at hand, else its bead id; and "Its tab:", the thread focus command that brings that session's tab forward when Justin runs it.
 
+THE CHANGE IT ASKS ABOUT (home-base-5igc3.127): when a question asks Justin to approve a change, give it with --change, and a file he must read with --document. The report then prints under the question how much work it is (commits, files, lines, the start and end commit) and the command thread changes <id>, which shows him the diff.
+
+  thread ask "Merge the new stop rule?" --approve --priority 2 \\
+      --change ~/Dev/prompts:when-to-stop --default "I leave it on its branch."
+
+It is stored as context lines, first in the list: "Change: <repo> <what> <base>..<head> (3 commits, 2 files, +49 -14)", "Pull request: <address>", "Document: <path>". Refused with exit 2, and nothing is filed: a repo, branch or commit that is not there, no merge base, a change with no differences or no commits, a document that is not a readable file, a --pr of another form or without --change, and a --context line that starts like one of the three and is not in its form. git only reads in that repo; nothing is fetched, pushed or opened.
+
 --run (EXPERIMENTAL AND OFF, home-base-vy95a.17.1): refused with exit 2 unless componentConfig.thread.runApproved.enabled is true in the user config. It is not an approval path and no allow rule exists for it (gaps: home-base-vy95a.17.3); do not use it to act on Justin's answers. With the switch on, the question records the command as a "Run: <command>" line and is labelled run-approval; see thread run-approved --help.
 
 PERMISSION CHECK (OFF BY DEFAULT, home-base-8etk4.1): with componentConfig.thread.permissionCheck.enabled true in the user or the repo config, a P0 whose question only asks permission to merge, push, publish or leave a worktree is refused with exit 2 and nothing is filed. The refusal says what to do instead and prints the same command with --anyway '<why this case is different>', which files the question once you replace that text with your reason: the reason becomes its first context line, and it gets the label asked-anyway. P1 to P4 and --do questions are never checked. If the switch cannot be read or the check fails, the question is filed and one line on stderr says the check did not run.
@@ -1372,6 +1379,22 @@ export const threadCommand: CommandModule = {
           const {runThreadGuardHook} = await import('./session-guard');
           process.exit(
             await runThreadGuardHook({explain: argv.explain === true}),
+          );
+        },
+      )
+      .command(
+        'popup-check',
+        'Hook (PreToolUse, matcher AskUserQuestion): a question asked as a pop-up in the session’s own tab, which no inbox shows (home-base-8etk4.4). Reads the payload on stdin. componentConfig.thread.popupCheck.mode in the user or the repo config decides: off (the default) does nothing; permission sends back, with exit 2 and the reason on stderr, a pop-up in which every question only asks permission to merge, push, publish or leave a worktree; inbox also sends back every other pop-up, with the thread ask command that files the same question. The pop-up always opens in plan mode, for a subagent and in a repo without session beads, and in inbox mode, unless it only asks such a permission, when Justin typed in the session in the last 10 minutes. When the check cannot run, the pop-up opens and it exits 1 with one line that says why.',
+        (yy) =>
+          yy.option('explain', {
+            default: false,
+            describe: 'Also say on stderr why a pop-up opens',
+            type: 'boolean' as const,
+          }),
+        async (argv) => {
+          const {runThreadPopupCheckHook} = await import('./popup-check');
+          process.exit(
+            await runThreadPopupCheckHook({explain: argv.explain === true}),
           );
         },
       )
@@ -2385,6 +2408,21 @@ export const threadCommand: CommandModule = {
                 'One bullet of context Justin needs to answer without remembering the session. Repeat for more.',
               type: 'string' as const,
             })
+            .option('change', {
+              describe:
+                'A change the question asks about: <repo path>:<what>, or <what> alone for the repo of the current directory. <what> is a branch (compared with the default branch, from where they split), a commit, A..B or A...B. Checked now and stored as two commit ids, so he sees what he was asked about even when the branch moves. Repeat for more.',
+              type: 'string' as const,
+            })
+            .option('pr', {
+              describe:
+                'The pull request that holds the --change: https://github.com/<owner>/<repo>/pull/<n>. Without it, the open pull request of a --change branch is looked up with gh (5 seconds). Nothing is pushed and no pull request is opened. Give it once.',
+              type: 'string' as const,
+            })
+            .option('document', {
+              describe:
+                'A file he must read, copied to ~/.local/share/justin-threads/documents/<question bead id>/, so he can still open it after the original is gone. Repeat for more. That folder is outside the Claude Code sandbox.',
+              type: 'string' as const,
+            })
             .option('option', {
               describe:
                 'A choice, "<Label>: <why>" (split on the first ": "). None, or two or more. Repeat for each.',
@@ -2463,12 +2501,15 @@ export const threadCommand: CommandModule = {
               about: flagText(flags.about),
               anyway: flagText(flags.anyway),
               approve: argv.approve === true,
+              changes: repeated(flags.change),
               context: repeated(argv.context),
               default: flagText(flags.default),
               defaultWaits: argv['default-waits'] === true,
               do: argv.do === true,
+              documents: repeated(flags.document),
               header: flagText(flags.header),
               options: repeated(argv.option),
+              pr: flagText(flags.pr),
               priority: flagText(flags.priority),
               question: positionalWords(argv.question).join(' '),
               recommend: flagText(flags.recommend),
@@ -2485,6 +2526,8 @@ export const threadCommand: CommandModule = {
                 'session',
                 // home-base-8etk4.1: one question has one reason.
                 'anyway',
+                // home-base-5igc3.127.1: the one pull request of the change.
+                'pr',
               ]),
               riskyDefault: argv['risky-default'] === true,
               run: typeof runFlag === 'string' ? runFlag : null,
@@ -4127,6 +4170,39 @@ Built for home-base-5pvrz.2 (epic home-base-5pvrz D6, 2026-12-03).`,
             runThreadPrivate({
               check: argv.check === true,
               sessionId: argv.session ?? null,
+            }),
+          );
+        },
+      )
+      .command(
+        'changes <question>',
+        'Show the change a question asks Justin about: how much work it is, its commits, its documents and the diff, through your git pager on a terminal and as plain text when piped. Exit 0 shown · 1 a part could not be shown · 2 the id names no one question · 3 the question names no change.',
+        (yy) =>
+          yy
+            .epilogue(
+              `The question carries the change since it was filed (thread ask --change, --document, --pr). This shows the two commits it was filed with, never the branch as it is now. When the branch has moved since, it says so first, with how many commits, and prints the command for the newest.
+
+A change whose repo or commits are gone is named with the reason, and no diff is printed for it (exit 1). Words in a question are never read as a change.
+
+It only reads: git diff, log, merge-base and rev-parse in the other repo. Nothing is fetched, checked out or written.`,
+            )
+            .positional('question', {
+              describe:
+                'The question: its id (Q131) in any repo, or its bead id',
+              type: 'string' as const,
+            })
+            .option('json', {
+              default: false,
+              describe:
+                'Print one JSON object: question, changes (with commits and diff), documents, pullRequests',
+              type: 'boolean' as const,
+            }),
+        async (argv) => {
+          const {runThreadChanges} = await import('./changes-command');
+          process.exit(
+            await runThreadChanges({
+              json: argv.json === true,
+              target: String(argv.question ?? ''),
             }),
           );
         },

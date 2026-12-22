@@ -7,6 +7,8 @@
  *  - `loaded.json`: written by the status-report mod at session start and at
  *    the end of every main-loop turn, `seenAt` its newest time
  *    (home-base-eoesm.4, .6 F8). This module owns the path and reads its time.
+ *  - `view-loaded.json`: the same, written by the status-report-view mod, the
+ *    one that answers /status-report (home-base-5igc3.83).
  *  - `report-<YYYY-MM-DD-HHMMSS>.md`: one full report per work turn, written by
  *    `thread mod-report`.
  *  - `changes-<YYYY-MM-DD-HHMMSS>.md`: the same turn's changes-only block, the
@@ -16,12 +18,14 @@
  *    block (`block`), written after both, by rename.
  *
  * MOD MODE for a session is `componentConfig.thread.reportByMod` on, that
- * session's `loaded.json` present, AND evidence that the mod was running at
- * the end of the previous turn (decideReportByModMode, F8). The knob without
- * the marker is NOT mod mode: a session that never loaded the mod keeps the
- * paste path, so it is never left without a report (D4). A marker that went
- * stale (the mod stopped loading while the session kept its id) is not mod
- * mode either, and `thread status` says so in one loud line.
+ * session's `loaded.json` AND `view-loaded.json` present, AND evidence that
+ * both mods were running at the end of the previous turn
+ * (decideReportByModMode, F8, home-base-5igc3.83). The knob without the
+ * runner's marker is NOT mod mode: a session that never loaded the mod keeps
+ * the paste path, so it is never left without a report (D4). A marker that
+ * went stale (the mod stopped loading while the session kept its id), or the
+ * runner's marker without the view's, is not mod mode either, and `thread
+ * status` says so in one loud line.
  *
  * Imports only node builtins and paths.ts: the Stop hook loads this.
  */
@@ -41,6 +45,18 @@ export function modReportsDir(sessionId: string, env: EnvLike): string {
 /** The mod's marker: it loaded in this session (written by the mod). */
 export function modLoadedMarkerPath(sessionId: string, env: EnvLike): string {
   return join(modReportsDir(sessionId, env), 'loaded.json');
+}
+
+/**
+ * The view mod's marker (home-base-5igc3.83): status-report-view loaded in
+ * this session and will answer /status-report. Written by that mod at session
+ * start and at the end of every main-loop turn, as the runner writes its own.
+ */
+export function modViewLoadedMarkerPath(
+  sessionId: string,
+  env: EnvLike,
+): string {
+  return join(modReportsDir(sessionId, env), 'view-loaded.json');
 }
 
 /** Names the newest report file; the view mod reads it. */
@@ -207,14 +223,31 @@ export function modReportChangesFileName(at: Date): string {
 
 /**
  * Why a session is not in mod mode. `knobOff` and `notLoaded` are ordinary
- * states with nothing to say. `notAlive` (the mod loaded here once, but did
- * not report at the end of the last turn) and `unknown` (that could not be
- * checked) are said in one loud line above Part 1 (modModeFallbackLine).
+ * states with nothing to say. `notAlive` (a mod loaded here once, but did not
+ * run at the end of the last turn), `viewNotLoaded` (the runner loaded here,
+ * the view mod that shows its report did not; home-base-5igc3.83) and
+ * `unknown` (that could not be checked) are said in one loud line above Part 1
+ * (modModeFallbackLine).
  */
-export type ModModeOffKind = 'knobOff' | 'notAlive' | 'notLoaded' | 'unknown';
+export type ModModeOffKind =
+  | 'knobOff'
+  | 'notAlive'
+  | 'notLoaded'
+  | 'unknown'
+  | 'viewNotLoaded';
 
 export type ReportByModMode =
-  | {kind: ModModeOffKind; on: false; why: string}
+  | {
+      kind: ModModeOffKind;
+      /**
+       * `view` on a `notAlive` that is the view mod's, not the runner's
+       * (home-base-5igc3.83), so the loud line names the right mod. Absent:
+       * the runner's.
+       */
+      mod?: 'view';
+      on: false;
+      why: string;
+    }
   | {on: true};
 
 /** The marker's newest sign of life: `seenAt`, else an older runner's `loadedAt`. */
@@ -223,13 +256,8 @@ export type ModMarkerRead =
   | {kind: 'found'; seenAt: string}
   | {kind: 'none'};
 
-/**
- * loaded.json's newest time. The runner writes `seenAt` at session start and
- * at the end of every main-loop turn (home-base-eoesm.6 F8); a marker from a
- * runner before F8 has only `loadedAt`, which is when it was last seen alive.
- */
-export function readModMarker(sessionId: string, env: EnvLike): ModMarkerRead {
-  const path = modLoadedMarkerPath(sessionId, env);
+/** A marker file's newest time: `seenAt`, else `loadedAt` (readModMarker). */
+function readMarkerAt(path: string): ModMarkerRead {
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
@@ -258,26 +286,54 @@ export function readModMarker(sessionId: string, env: EnvLike): ModMarkerRead {
 }
 
 /**
+ * loaded.json's newest time. The runner writes `seenAt` at session start and
+ * at the end of every main-loop turn (home-base-eoesm.6 F8); a marker from a
+ * runner before F8 has only `loadedAt`, which is when it was last seen alive.
+ */
+export function readModMarker(sessionId: string, env: EnvLike): ModMarkerRead {
+  return readMarkerAt(modLoadedMarkerPath(sessionId, env));
+}
+
+/**
+ * view-loaded.json's newest time (home-base-5igc3.83), read as loaded.json
+ * is: the view mod writes the same `{loadedAt, plugin, seenAt, sessionId}`.
+ */
+export function readModViewMarker(
+  sessionId: string,
+  env: EnvLike,
+): ModMarkerRead {
+  return readMarkerAt(modViewLoadedMarkerPath(sessionId, env));
+}
+
+/**
  * D4 as amended by home-base-eoesm.6 F8, pure. Mod mode needs the knob, the
  * mod's marker, AND evidence that the runner was alive at the end of the
  * previous main turn:
  *
  *   1. the knob off → knobOff;
  *   2. no marker → notLoaded (this session never loaded the mod);
- *   3. the marker unreadable, or the turn ends unreadable → unknown;
- *   4. no turn has ended yet → ON (there is no turn end it could have missed);
- *   5. the marker last written before the previous turn ended → notAlive: the
+ *   3. the marker unreadable → unknown;
+ *   4. no view marker → viewNotLoaded (home-base-5igc3.83): the runner would
+ *      run /status-report and nothing would answer it, so no report would be
+ *      shown; said loudly, unlike notLoaded;
+ *   5. the view marker unreadable, or the turn ends unreadable → unknown;
+ *   6. no turn has ended yet → ON (there is no turn end it could have missed);
+ *   7. the marker last written before the previous turn ended → notAlive: the
  *      runner refreshes it at every main-loop turn end, after the transcript's
  *      `turn_duration` record (16 to 19 ms after, measured in
  *      home-base-eoesm.7), so no tolerance is needed;
- *   6. pending.json unreadable → unknown;
- *   7. pending.json written during the previous turn (after the turn before it
+ *   8. the view marker last written before the previous turn ended → notAlive,
+ *      the view's (`mod: 'view'`). No tolerance either: measured on
+ *      2026-12-22 over 76 sessions' last turn ends, the view wrote 5 to 468 ms
+ *      after the `turn_duration` record, never before it (home-base-5igc3.83);
+ *   9. pending.json unreadable → unknown;
+ *  10. pending.json written during the previous turn (after the turn before it
  *      ended, before the previous turn ended) still unretired → notAlive: the
  *      runner did not make that turn's report. Only the previous turn's: an
  *      older one was judged a turn ago, and nothing retires it (a failed
  *      `thread mod-report` keeps it), so counting it would keep the session
  *      off mod mode for good;
- *   8. otherwise ON.
+ *  11. otherwise ON.
  *
  * `turnEnds` is the end of the previous turn, then of the one before it, as
  * seen by the caller: during a turn (thread status, the Stop check) the
@@ -293,6 +349,9 @@ export function decideReportByModMode(input: {
   pending: () => ModPendingRead;
   pendingPath: string;
   turnEnds: () => TurnEndsRead;
+  /** view-loaded.json's newest time (home-base-5igc3.83). */
+  viewMarker: () => ModMarkerRead;
+  viewMarkerPath: string;
 }): ReportByModMode {
   if (!input.knob) {
     return {
@@ -314,6 +373,24 @@ export function decideReportByModMode(input: {
       kind: 'unknown',
       on: false,
       why: `the mod's marker could not be read: ${marker.reason}`,
+    };
+  }
+  // home-base-5igc3.83: the runner shows its report by running /status-report,
+  // which only the view mod answers. Without the view, mod mode would show
+  // nothing and the session would not paste.
+  const view = input.viewMarker();
+  if (view.kind === 'none') {
+    return {
+      kind: 'viewNotLoaded',
+      on: false,
+      why: `the status-report-view mod did not record that it loaded in this session (no ${input.viewMarkerPath})`,
+    };
+  }
+  if (view.kind === 'failed') {
+    return {
+      kind: 'unknown',
+      on: false,
+      why: `the status-report-view mod's marker could not be read: ${view.reason}`,
     };
   }
   const ends = input.turnEnds();
@@ -340,6 +417,14 @@ export function decideReportByModMode(input: {
       kind: 'notAlive',
       on: false,
       why: `it did not run then (its marker ${input.markerPath} was last written at ${marker.seenAt}; that turn ended at ${last})`,
+    };
+  }
+  if (Date.parse(view.seenAt) < lastMs) {
+    return {
+      kind: 'notAlive',
+      mod: 'view',
+      on: false,
+      why: `it did not run then (its marker ${input.viewMarkerPath} was last written at ${view.seenAt}; that turn ended at ${last})`,
     };
   }
   const pending = input.pending();
@@ -381,19 +466,30 @@ export function reportByModMode(input: {
     pending: () => readModPending(input.sessionId, input.env),
     pendingPath: modReportPendingPath(input.sessionId, input.env),
     turnEnds: input.turnEnds,
+    viewMarker: () => readModViewMarker(input.sessionId, input.env),
+    viewMarkerPath: modViewLoadedMarkerPath(input.sessionId, input.env),
   });
 }
 
 /**
  * F8: the one loud line `thread status` prints above Part 1 when the mod
- * loaded in this session but is not shown to be running, so the session
- * pastes the report as usual. Null in mod mode, and when the knob is off or
- * the mod never loaded here (nothing to say).
+ * loaded in this session but is not shown to be running, or the view mod that
+ * shows its report is not (home-base-5igc3.83), so the session pastes the
+ * report as usual. Null in mod mode, and when the knob is off or the runner
+ * mod never loaded here (nothing to say).
  */
 export function modModeFallbackLine(mode: ReportByModMode): null | string {
   if (mode.on) return null;
+  if (mode.kind === 'notAlive' && mode.mod === 'view') {
+    return `⚠️ The status-report-view mod did not run at the end of the last turn, so this report is pasted as usual: ${mode.why}.`;
+  }
   if (mode.kind === 'notAlive') {
     return `⚠️ The status-report mod did not report at the end of the last turn, so this report is pasted as usual: ${mode.why}.`;
+  }
+  // home-base-5igc3.83: the why is the whole sentence ("the status-report-view
+  // mod did not record that it loaded …"), as thread mod-report prints it.
+  if (mode.kind === 'viewNotLoaded') {
+    return `⚠️ ${mode.why.charAt(0).toUpperCase()}${mode.why.slice(1)}, so this report is pasted as usual.`;
   }
   if (mode.kind === 'unknown') {
     return `⚠️ Could not tell whether the status-report mod is running, so this report is pasted as usual: ${mode.why}.`;
