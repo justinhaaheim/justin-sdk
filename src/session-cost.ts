@@ -24,6 +24,7 @@
  * rule 7): its tokens are counted, its dollars are null, and a total that
  * includes it is null with the known part kept as an explicit lower bound.
  */
+import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 
@@ -117,6 +118,20 @@ export const PRICE_TABLE: Readonly<Record<string, ModelPrice>> = {
   'claude-sonnet-5-5': flat(2, 10, 0.1),
   'claude-sonnet-5-6': flat(2, 10, 0.1),
 };
+
+/**
+ * A name for one state of the price table. A cache that stores DOLLARS must be
+ * keyed by it: dollars priced by an older table are wrong under this one, and
+ * a model that had no price would stay unpriced (home-base-7wt4o).
+ */
+export function priceTableHash(
+  table: Readonly<Record<string, ModelPrice>> = PRICE_TABLE,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify(table))
+    .digest('hex')
+    .slice(0, 16);
+}
 
 /**
  * `claude-opus-5[1m]` (cost-state's 1M-context marker) and

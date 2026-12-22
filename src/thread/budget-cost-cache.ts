@@ -41,11 +41,16 @@
  * counted apart (`finalizedUndated`), and the caller makes the week's figure
  * "at least" for them (critical rule 7).
  *
- * The cache is `<threads state dir>/budget/cost-cache/<session id>.v2.json`, one
- * file per session holding the state of its main and subagent transcripts,
- * written atomically (temp file and rename). A cache that cannot be read or
- * parsed is ignored and the files are read whole: the cache is never the
- * truth, only a place to resume from.
+ * The cache is `<threads state dir>/budget/cost-cache/<session
+ * id>.v3.<price table hash>.json`, one file per session holding the state of
+ * its main and subagent transcripts, written atomically (temp file and rename).
+ * A cache that cannot be read or parsed is ignored and the files are read
+ * whole: the cache is never the truth, only a place to resume from.
+ *
+ * THE PRICE TABLE IS IN THE NAME (home-base-7wt4o), because the state holds
+ * dollars. Until 2026-12-22 it was not, and a session that had used a model
+ * before the table had its price stayed "at least" for good. A new price now
+ * means one whole read per session.
  */
 
 import type {EnvLike} from './paths';
@@ -63,7 +68,7 @@ import {
 } from 'node:fs';
 import {join} from 'node:path';
 
-import {pricePart, requestFromRecord} from '../session-cost';
+import {pricePart, priceTableHash, requestFromRecord} from '../session-cost';
 import {threadsStateDir} from './paths';
 
 /** Bytes of a file's start that identify it (B9: "changed identity"). */
@@ -398,10 +403,13 @@ export function costCacheDir(env: EnvLike = process.env): string {
 
 /**
  * Session ids are uuids; anything else is made safe for a file name. Version 1
- * used `<id>.json`, so it is never named here (CACHE_VERSION says why).
+ * used `<id>.json`, so it is never named here (CACHE_VERSION says why). The
+ * price table's hash is in the name for the same reason as the version: repos
+ * pin SDKs with different tables, and in one shared file each would throw the
+ * other's dollars away.
  */
 function cacheFileName(sessionId: string): string {
-  return `${sessionId.replace(/[^A-Za-z0-9._-]/g, '_')}.v${CACHE_VERSION}.json`;
+  return `${sessionId.replace(/[^A-Za-z0-9._-]/g, '_')}.v${CACHE_VERSION}.${priceTableHash()}.json`;
 }
 
 function isUsdByModel(value: unknown): value is Record<string, number> {

@@ -18,7 +18,7 @@ THIS WEEK (home-base-5igc3.41): beside the lifetime figures, each chain's spend 
 
 ATTENDED: a line Justin typed in any member within componentConfig.thread.quota.attendedGraceMinutes (30).
 
-THE CACHE (B9): each transcript file's dollars, its dollars by model and its dollars by minute are kept in <threads state dir>/budget/cost-cache/<session id>.v3.json, so a second run prices only the bytes added since, and the week's figure is a sum over the minutes, never a re-read. The last line says how much was read.
+THE CACHE (B9): each transcript file's dollars, its dollars by model and its dollars by minute are kept in <threads state dir>/budget/cost-cache/<session id>.v3.<price table hash>.json, so a second run prices only the bytes added since, and the week's figure is a sum over the minutes, never a re-read. An SDK with a changed price table reads each session whole once. The last line says how much was read.
 
 --brief prints at most 6 lines, for the mayor. --json prints every row with its members.
 

@@ -25,6 +25,7 @@ import {PLAIN_STYLE} from '../src/cli-style';
 import {
   type CostRequest,
   estimateCost,
+  priceTableHash,
   readTranscriptRequests,
   subagentTranscriptPaths,
 } from '../src/session-cost';
@@ -963,8 +964,57 @@ describe('week share (home-base-5pvrz.6)', () => {
       read.members.find((member) => member.sessionId === 'sid-a')?.spend.modes,
     ).toEqual({cold: 1, unchanged: 0, warm: 0});
     expect(readFileSync(v1, 'utf8')).toBe(old);
-    expect(sessionCachePath('sid-a', dir)).toBe(join(dir, 'sid-a.v3.json'));
+    expect(sessionCachePath('sid-a', dir)).toBe(
+      join(dir, `sid-a.v3.${priceTableHash()}.json`),
+    );
     expect(existsSync(sessionCachePath('sid-a', dir))).toBe(true);
+  });
+
+  test('dollars cached under another price table are neither used nor overwritten (home-base-7wt4o)', () => {
+    const path = writeMain(
+      'sid-a',
+      assistant('r1', {model: 'claude-opus-5-6'}),
+    );
+    writeMain('sid-b', '');
+    const {state} = priceFileIncremental(path, null);
+    if (state.last == null) throw new Error('expected one request');
+    // What an SDK with no price for the model left: the file read to its end,
+    // and its one request with no dollars.
+    const stale = JSON.stringify({
+      files: {
+        [path]: {
+          ...state,
+          last: {...state.last, pricedUsd: 0, unpricedParts: 1, usdByModel: {}},
+          unpricedReasons: ['no list price for claude-opus-5-6'],
+        },
+      },
+      version: 3,
+    });
+    const dir = costCacheDir(env);
+    mkdirSync(dir, {recursive: true});
+    const olderFiles = [
+      // SDK v0.95.x and before: no price table in the name.
+      join(dir, 'sid-a.v3.json'),
+      join(dir, `sid-a.v3.${priceTableHash({})}.json`),
+    ];
+    for (const file of olderFiles) writeFileSync(file, stale);
+
+    const read = measureChainSpend('hb-a', readersOf(twoSessionChain()));
+    if (read.kind !== 'chain') throw new Error(read.reason);
+    expect(read.incomplete).toEqual([]);
+    // opus-5-6: 1000 in at $4 and 1000 out at $20 per million.
+    expect(read.usd).toBeCloseTo(0.024, 10);
+    for (const file of olderFiles) {
+      expect(readFileSync(file, 'utf8')).toBe(stale);
+    }
+
+    // The next run resumes from the cache this one wrote.
+    const again = measureChainSpend('hb-a', readersOf(twoSessionChain()));
+    if (again.kind !== 'chain') throw new Error(again.reason);
+    expect(again.usd).toBe(read.usd);
+    expect(
+      again.members.find((member) => member.sessionId === 'sid-a')?.spend.modes,
+    ).toEqual({cold: 0, unchanged: 1, warm: 0});
   });
 });
 

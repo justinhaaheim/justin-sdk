@@ -31,11 +31,10 @@
 
 import type {MemberWeekCost, ModelWeekCost} from './chain-cost';
 
-import {createHash} from 'crypto';
 import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'fs';
 import {join} from 'path';
 
-import {PRICE_TABLE} from '../session-cost';
+import {priceTableHash} from '../session-cost';
 
 /** Raise when the meaning of a cached value changes. */
 export const CHAIN_COST_CACHE_VERSION = 3;
@@ -73,16 +72,6 @@ export interface CachedWindow {
   startMs: null | number;
 }
 
-let priceTableHash: null | string = null;
-
-function pricesHash(): string {
-  priceTableHash ??= createHash('sha256')
-    .update(JSON.stringify(PRICE_TABLE))
-    .digest('hex')
-    .slice(0, 16);
-  return priceTableHash;
-}
-
 /** A member's files key: its files as they are now, the prices and the version. */
 export function chainCostFilesKey(
   files: readonly string[],
@@ -94,7 +83,7 @@ export function chainCostFilesKey(
       stats[index]?.size ?? null,
       stats[index]?.mtimeMs ?? null,
     ]),
-    prices: pricesHash(),
+    prices: priceTableHash(),
     v: CHAIN_COST_CACHE_VERSION,
   });
 }

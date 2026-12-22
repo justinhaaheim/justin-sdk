@@ -13,6 +13,7 @@ import {
   estimateTranscriptCost,
   type ModelPrice,
   pricePart,
+  priceTableHash,
   readTranscriptRequests,
   requestFromRecord,
 } from '../src/session-cost';
@@ -266,6 +267,24 @@ describe('pricing per token type', () => {
     expect(() => listPricePerMillion('claude-sonnet-5-6', 'fast')).toThrow(
       'fast mode',
     );
+  });
+
+  test('the price table hash changes with a new model and with a corrected price (home-base-7wt4o)', () => {
+    const price = TEST_TABLE['model-a'];
+    if (price == null) throw new Error('expected model-a');
+    const hash = priceTableHash(TEST_TABLE);
+    expect(priceTableHash({...TEST_TABLE})).toBe(hash);
+    expect(priceTableHash({...TEST_TABLE, 'model-new': price})).not.toBe(hash);
+    expect(
+      priceTableHash({
+        ...TEST_TABLE,
+        'model-a': {
+          ...price,
+          rates: {...price.rates, cacheRead: price.rates.cacheRead / 2},
+        },
+      }),
+    ).not.toBe(hash);
+    expect(priceTableHash()).toMatch(/^[0-9a-f]{16}$/);
   });
 
   test('the real table reproduces a measured Claude Code cost-state exactly', () => {
