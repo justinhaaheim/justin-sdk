@@ -476,6 +476,19 @@ const componentConfigSchema = z
           .describe(
             'CHAIN NAMES (home-base-l2ejg.11, built 2026-11-14). DEFAULT TRUE. Every chain of handed-off sessions gets a name no other chain has had, from a pool of names from Final Fantasy IV, VI and VII (home-base-13h2s.9; Simpsons characters before 2026-11-30, and chains named then keep their names), and its titles show the name and the handoff number in one mark: "[MAYOR][HOME][Kefka-7] <title>", "[HOME][Kefka] <title>" for a first session. The names are handed out by a machine-wide registry, `<threads state dir>/chain-names-final-fantasy.jsonl`, one line per chain, beside `chain-names.jsonl`, the file of the Simpsons pool, which older SDKs go on using; when the pool is used up the next generation is "Kefka II". The capture hook writes the name as a `chain:Kefka` label on the session bead (a link copies it to the successor), and the inbox, the dashboard and `thread status` name a chain without the label from the registry, writing no bead. A failure leaves the session unnamed and is recorded in capture.jsonl as `chainName`. Off: titles show "[#7]" as before, and no name is handed out or written.',
           ),
+        changeCheck: z
+          .looseObject({
+            enabled: z
+              .boolean()
+              .optional()
+              .describe(
+                'EVERY QUESTION THAT ASKS HIM TO APPROVE A CHANGE SHOWS IT (home-base-5igc3.127.3, built 2026-12-22). DEFAULT TRUE: a question of any priority whose question line asks Justin to let a change through that already exists and can be read (merge or land a branch, put a rule or other text live, ship something as drafted, add lines that are written already), and that names no `--change`, no `--document` and no `--run`, is refused with exit 2 and nothing is filed. The refusal prints the same command with `--change`, and with `--no-change`, which files the question with the reason as its last context line. `--do` questions are never checked. False: such a question is filed. When this switch cannot be read, or the check fails, the question is filed and one line on stderr says the check did not run.',
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.changeCheck: whether `thread ask` sends back a question that asks Justin to approve a change and names none (home-base-5igc3.127.3). default ← user file ← project file; either file can turn it on or off.',
+          ),
         compactQuestions: z
           .boolean()
           .optional()

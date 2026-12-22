@@ -43,23 +43,38 @@ export function anywayContextLine(reason: string): string {
   return `Merging, pushing, publishing and leaving a worktree normally need no question. Why this one is asked: ${oneLine(reason)}`;
 }
 
-/** What a refused ask was given: every flag a P0 can carry, as typed. */
+/**
+ * What a refused ask was given, as typed: every flag of `thread ask`, but those
+ * in `FLAGS_NEVER_PRINTED`. A test compares the two with `thread ask --help`.
+ */
 export interface AskAsTyped {
   about?: null | string;
   approve: boolean;
   /** home-base-5igc3.127.1: each `--change`, `--document` and `--pr`. */
   changes?: readonly string[];
   context: readonly string[];
+  /** Refused on a P0, like the three flags about it: `askCommand`'s callers with a P0 leave them out. */
+  default?: null | string;
+  defaultWaits?: boolean;
   documents?: readonly string[];
   header: null | string;
+  /** home-base-5igc3.127.3: `--no-change '<why>'`. */
+  noChange?: null | string;
   options: readonly string[];
   pr?: null | string;
   question: string;
   recommend: null | string;
+  riskyDefault?: boolean;
   run?: null | string;
   sessionId: null | string;
+  timeout?: null | string;
   to: null | string;
 }
+
+/** The flags of `thread ask` that a printed command leaves out, and why. */
+export const FLAGS_NEVER_PRINTED: Readonly<Record<string, string>> = {
+  do: 'a --do question is never sent back: it is a step for his own hands',
+};
 
 /** One shell word: single-quoted, so nothing inside it is expanded. */
 function shellWord(value: string): string {
@@ -90,6 +105,10 @@ export function askCommand(
       `--priority ${how.priority}`,
       ...(ask.approve ? ['--approve'] : []),
       ...one('header', ask.header),
+      ...one('default', ask.default),
+      ...(ask.defaultWaits === true ? ['--default-waits'] : []),
+      ...(ask.riskyDefault === true ? ['--risky-default'] : []),
+      ...one('timeout', ask.timeout),
       // Paths, so as typed: never made one line.
       ...(ask.changes ?? []).map((value) => flag('change', value)),
       ...one('pr', ask.pr),
@@ -102,6 +121,7 @@ export function askCommand(
       ...one('about', ask.about),
       ...one('session', ask.sessionId),
       ...(how.anyway == null ? [] : [flag('anyway', how.anyway)]),
+      ...one('no-change', ask.noChange),
     ].join(' '),
   );
 }

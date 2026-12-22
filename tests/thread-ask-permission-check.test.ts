@@ -222,7 +222,15 @@ function world(permissionCheck?: unknown): World {
   const cli = join(import.meta.dirname, '..', 'src', 'cli.ts');
   const repo = initRepo(sb, 'ask-repo', {
     'justin-sdk.config.json': JSON.stringify({
-      componentConfig: {thread: {enabled: true, sessionBeads: true}},
+      componentConfig: {
+        thread: {
+          // The next check would send these questions back for the change they
+          // name in no flag: thread-ask-change-check.test.ts has the two together.
+          changeCheck: {enabled: false},
+          enabled: true,
+          sessionBeads: true,
+        },
+      },
     }),
     'package.json': JSON.stringify({
       name: 'ask-repo',

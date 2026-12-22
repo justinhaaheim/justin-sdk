@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.94.0",
+  "version": "0.95.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -23,6 +23,7 @@
     "refresh:chain-cost-summary": "bun scripts/refresh-chain-cost-summary.ts",
     "test:budget-brake:controls": "bun scripts/budget-brake-controls.ts",
     "test:ask-changes:controls": "bun scripts/ask-changes-controls.ts",
+    "test:change-check:controls": "bun scripts/change-check-controls.ts",
     "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
     "test:session-tracked:controls": "bun scripts/session-tracked-controls.ts",
     "judge:tracked": "bun scripts/judge-tracked.ts",

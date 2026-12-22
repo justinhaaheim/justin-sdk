@@ -455,7 +455,13 @@ function world(thread: Record<string, unknown>): World {
     'justin-sdk.config.json': JSON.stringify({
       componentConfig: {
         'file-audit': {enabled: false},
-        thread: {budget: {mode: 'off'}, enabled: true, sessionBeads: true},
+        thread: {
+          budget: {mode: 'off'},
+          // Asked by `thread ask` after its permission check, not here.
+          changeCheck: {enabled: false},
+          enabled: true,
+          sessionBeads: true,
+        },
       },
       components: ['thread-hooks-setup'],
     }),

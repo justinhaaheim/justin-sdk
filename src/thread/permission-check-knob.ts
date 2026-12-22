@@ -42,15 +42,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Resolve the block from the layers, lowest first (user, then project).
- * Problems are appended to `problems`, the caller's list. An unreadable file
- * is already named there by config.ts, so it only adds to `unknown`.
+ * Resolve one block with one `enabled` field from the layers, lowest first
+ * (user, then project); change-check-knob.ts uses it too. Problems are
+ * appended to `problems`, the caller's list. An unreadable file is already
+ * named there by config.ts, so it only adds to `unknown`.
  */
-export function resolvePermissionCheckConfig(
+export function resolveCheckSwitch(
+  knob: {block: string; fallback: boolean},
   layers: readonly PermissionCheckLayer[],
   problems: string[],
 ): ResolvedPermissionCheckConfig {
-  let enabled: boolean = PERMISSION_CHECK_DEFAULTS.enabled;
+  let enabled = knob.fallback;
   let enabledSource: ThreadConfigSource = 'default';
   let doubts: string[] = [];
   for (const layer of layers) {
@@ -60,7 +62,7 @@ export function resolvePermissionCheckConfig(
     }
     if (layer.section === undefined) continue;
     if (!isObject(layer.section)) {
-      const problem = `componentConfig.thread.permissionCheck in the ${layer.name} config is ${JSON.stringify(layer.section)}, which is not an object — ignoring it.`;
+      const problem = `componentConfig.thread.${knob.block} in the ${layer.name} config is ${JSON.stringify(layer.section)}, which is not an object — ignoring it.`;
       problems.push(problem);
       doubts.push(problem);
       continue;
@@ -68,7 +70,7 @@ export function resolvePermissionCheckConfig(
     const raw = layer.section.enabled;
     if (raw === undefined) continue;
     if (typeof raw !== 'boolean') {
-      const problem = `componentConfig.thread.permissionCheck.enabled in the ${layer.name} config is ${JSON.stringify(raw)}, which is not true or false — ignoring it and using ${JSON.stringify(enabled)}.`;
+      const problem = `componentConfig.thread.${knob.block}.enabled in the ${layer.name} config is ${JSON.stringify(raw)}, which is not true or false — ignoring it and using ${JSON.stringify(enabled)}.`;
       problems.push(problem);
       doubts.push(problem);
       continue;
@@ -82,4 +84,16 @@ export function resolvePermissionCheckConfig(
     enabledSource,
     unknown: doubts.length > 0 ? doubts.join(' ') : null,
   };
+}
+
+/** The `permissionCheck` block. */
+export function resolvePermissionCheckConfig(
+  layers: readonly PermissionCheckLayer[],
+  problems: string[],
+): ResolvedPermissionCheckConfig {
+  return resolveCheckSwitch(
+    {block: 'permissionCheck', fallback: PERMISSION_CHECK_DEFAULTS.enabled},
+    layers,
+    problems,
+  );
 }

@@ -37,6 +37,10 @@
  * that a waived check guards.
  *
  * Pure, and free of imports but one type: no I/O, no config, no throw.
+ *
+ * ask-change-check.ts reads a question the same way (home-base-5igc3.127.3), so
+ * the exported parts below serve both: a change to one moves both checks, and
+ * both replays have to be run after it.
  */
 
 import type {AskForm} from './ask-format';
@@ -59,7 +63,7 @@ export interface PermissionCheckInput {
 // ---------------------------------------------------------------------------
 
 /** A request for permission in the first person, up to the asked verb. */
-const LEAD_IN = [
+export const LEAD_IN = [
   String.raw`(?:may|can|could|shall|should) i`,
   String.raw`(?:(?:do|would) you )?(?:want|like) me to`,
   String.raw`(?:(?:is it|is this|are you|would it be) )?(?:ok|okay|fine|all right|alright) (?:for me to|with me|if i|to)`,
@@ -69,7 +73,7 @@ const LEAD_IN = [
   String.raw`ready (?:for me )?to`,
 ].join('|');
 
-const ADVERBS = String.raw`(?:(?:now|also|just|please|then|finally|go ahead and) )*`;
+export const ADVERBS = String.raw`(?:(?:now|also|just|please|then|finally|go ahead and) )*`;
 
 const VERB = String.raw`(?<verb>merg(?:e|ing)|push(?:ing)?|publish(?:ing)?|leav(?:e|ing)|exit(?:ing)?)`;
 
@@ -90,7 +94,7 @@ const IMPERATIVE = new RegExp(
 );
 
 /** "Which …", "How …": Justin is asked to choose or explain, not to permit. */
-const WH_QUESTION = /^(?:which|what|how|where|who|why)\b/iu;
+export const WH_QUESTION = /^(?:which|what|how|where|who|why)\b/iu;
 
 function actionOfVerb(verb: string): PermissionAction {
   const stem = verb.toLowerCase();
@@ -105,7 +109,7 @@ function actionOfVerb(verb: string): PermissionAction {
 // ---------------------------------------------------------------------------
 
 /** "into main", "to home-base main": main as a branch, never "the main list". */
-const TO_MAIN =
+export const TO_MAIN =
   /\b(?:in|on|to|into|onto) (?:[\w'’./-]+ ){0,2}(?:main|master)\b(?=\s*(?:$|[?.,;:)"'’])| (?:now|and|by|so|then|today|tonight|yet|before|after|as|with|first|while|or|checkout|branch|for|this|once|when|at|from|through|using|again)\b)/iu;
 
 const BRANCH = /\b(?:branch(?:es)?|worktree)\b/iu;
@@ -181,7 +185,7 @@ function isCodeWork(input: {
 const WAIT_OR_TEST =
   /^(?:(?:should|shall|do) i |do you want me to |would you rather i )?(?:wait|hold|test|try|check|verify|keep (?:it|them) (?:on|in)|leave (?:it|them) (?:on|in)|not\b|later\b)/iu;
 
-function offersAnotherChoice(rest: string): boolean {
+export function offersAnotherChoice(rest: string): boolean {
   return rest
     .split(/\bor\b/iu)
     .slice(1)
@@ -249,7 +253,7 @@ const PUBLIC_RELEASE = /\b(?:app store|testflight|play store)\b/iu;
 // ---------------------------------------------------------------------------
 
 /** The sentences that ask: those ending in `?`, else the first one. */
-function askSentences(question: string): string[] {
+export function askSentences(question: string): string[] {
   const all = question
     .split(/(?<=[.?!])\s+/u)
     .map((sentence) => sentence.trim())
@@ -258,11 +262,14 @@ function askSentences(question: string): string[] {
   return asked.length > 0 ? asked : all.slice(0, 1);
 }
 
-function actionOfSentence(sentence: string): PermissionAction | null {
-  if (WH_QUESTION.test(sentence)) return null;
-  // Where a clause can start: the sentence, and after `: `, `; `, `, ` or a
-  // dash. A bare imperative counts only at the start and after `: `, because
-  // after a comma it is one of several things in a list.
+/**
+ * Where a clause can start: the sentence, and after `: `, `; `, `, ` or a dash.
+ * A bare imperative counts only at the start and after `: `, because after a
+ * comma it is one of several things in a list.
+ */
+export function clauseStarts(
+  sentence: string,
+): {at: number; imperative: boolean}[] {
   const starts = [{at: 0, imperative: true}];
   for (const mark of sentence.matchAll(/(?<mark>[:;,]| [—–-]) /gu)) {
     starts.push({
@@ -270,7 +277,12 @@ function actionOfSentence(sentence: string): PermissionAction | null {
       imperative: mark.groups?.mark === ':',
     });
   }
-  for (const start of starts) {
+  return starts;
+}
+
+function actionOfSentence(sentence: string): PermissionAction | null {
+  if (WH_QUESTION.test(sentence)) return null;
+  for (const start of clauseStarts(sentence)) {
     const clause = sentence.slice(start.at);
     const back = BACK_TO_MAIN_CHECKOUT.exec(clause)?.groups;
     if (back?.after != null && (back.lead != null || start.imperative)) {

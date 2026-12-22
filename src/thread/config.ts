@@ -34,6 +34,10 @@ import {
 import {readUsageCheckLayers, resolveUsageCheckConfig} from '../usage-check';
 import {resolveBudgetConfig, type ResolvedBudgetConfig} from './budget-knob';
 import {
+  resolveChangeCheckConfig,
+  type ResolvedChangeCheckConfig,
+} from './change-check-knob';
+import {
   resolveContinueOnAnswersConfig,
   type ResolvedContinueOnAnswersConfig,
 } from './continue-on-answers-knob';
@@ -179,6 +183,12 @@ export interface ResolvedThreadConfig {
   chainNames: boolean;
   /** Which layer decided `chainNames`. */
   chainNamesSource: ThreadConfigSource;
+  /**
+   * `componentConfig.thread.changeCheck` (home-base-5igc3.127.3): whether
+   * `thread ask` sends back a question that asks Justin to approve a change
+   * and names none. Default on; see change-check-knob.ts.
+   */
+  changeCheck: ResolvedChangeCheckConfig;
   /**
    * home-base-1rxt0.4 D3: unchanged P2 to P4 questions take one line in
    * `thread status`. On by default; the user file turns it off everywhere.
@@ -807,7 +817,8 @@ export function resolveThreadConfig(
   // needs no asking. A file that could not be read is handed on as such, not
   // left out, because the check must say when it could not read its switch.
   // home-base-8etk4.4: the switch of the pop-up check is read the same way.
-  const checkLayers = (key: 'permissionCheck' | 'popupCheck') =>
+  // home-base-5igc3.127.3: and that of the change check.
+  const checkLayers = (key: 'changeCheck' | 'permissionCheck' | 'popupCheck') =>
     [
       {name: 'user' as const, outcome: user},
       {name: 'project' as const, outcome: project},
@@ -824,6 +835,10 @@ export function resolveThreadConfig(
     );
   const permissionCheck = resolvePermissionCheckConfig(
     checkLayers('permissionCheck'),
+    problems,
+  );
+  const changeCheck = resolveChangeCheckConfig(
+    checkLayers('changeCheck'),
     problems,
   );
   const popupCheck = resolvePopupCheckConfig(
@@ -879,6 +894,7 @@ export function resolveThreadConfig(
     captureSource: capture.source,
     chainNames: chainNames.value,
     chainNamesSource: chainNames.source,
+    changeCheck,
     compactQuestions: compactQuestions.value,
     compactQuestionsSource: compactQuestions.source,
     continueOnAnswers,

@@ -816,6 +816,8 @@ It is stored as context lines, first in the list: "Change: <repo> <what> <base>.
 
 PERMISSION CHECK (OFF BY DEFAULT, home-base-8etk4.1): with componentConfig.thread.permissionCheck.enabled true in the user or the repo config, a P0 whose question only asks permission to merge, push, publish or leave a worktree is refused with exit 2 and nothing is filed. The refusal says what to do instead and prints the same command with --anyway '<why this case is different>', which files the question once you replace that text with your reason: the reason becomes its first context line, and it gets the label asked-anyway. P1 to P4 and --do questions are never checked. If the switch cannot be read or the check fails, the question is filed and one line on stderr says the check did not run.
 
+CHANGE CHECK (ON BY DEFAULT, home-base-5igc3.127.3): a question of any priority whose question line asks Justin to approve a change that exists already (merge or land a branch, put a rule or other text live, ship something as drafted, add lines that are written already), and that gives no --change, no --document and no --run, is refused with exit 2 and nothing is filed. The refusal prints the same command twice: with a --change for you to fill in, and with --no-change '<why there is no change to show>' for a question that has none. That reason becomes the last context line, "No change to show: <why>", on every question --no-change is given on. Work that does not exist yet (build, start, run) and --do questions are never sent back. Off: componentConfig.thread.changeCheck.enabled false in the user or the repo config. If the switch cannot be read or the check fails, the question is filed and one line on stderr says the check did not run.
+
 REFUSED (exit 2, one line): no --priority; a P0 with --default; a P1–P3
 without one; exactly one --option; --recommend naming a missing option; a
 question over 200 characters (put the detail in --context); a --header over
@@ -2387,6 +2389,10 @@ export const threadCommand: CommandModule = {
         'File a question for Justin as a bead (type question, labels ask + sid:<id>) under this session’s bead, the moment you need it — it does not block. --to links it to a request; --about names another session it is about. P0 = the session stops without it (no --default); P1–P3 need --default; P4 = FYI. Needs componentConfig.thread.sessionBeads. Exit 0 filed · 1 no session/br failed · 2 the ask is invalid.',
         (yy) =>
           yy
+            // home-base-5igc3.127.3: yargs reads `--no-change '<why>'` as
+            // `--change` false and the reason as one more word of the question
+            // (measured on yargs 18.0.0). `thread ask` has no `--no-` form.
+            .parserConfiguration({'boolean-negation': false})
             .epilogue(ASK_NARRATIVE)
             .positional('question', {
               describe:
@@ -2452,6 +2458,11 @@ export const threadCommand: CommandModule = {
                 'Why this question must be asked although it asks permission to merge, push, publish or leave a worktree. Files a P0 the permission check would refuse, with the reason as its first context line and the label asked-anyway. It changes nothing where the check is off (the default) or would not refuse the question. Give it once.',
               type: 'string' as const,
             })
+            .option('no-change', {
+              describe:
+                'Why a question that asks Justin to approve a change has none to show him: files it where the change check would send it back. The reason becomes the last context line, "No change to show: <why>", on every question it is given on. Not with --change or --document. Give it once.',
+              type: 'string' as const,
+            })
             .option('do', {
               default: false,
               describe:
@@ -2508,6 +2519,7 @@ export const threadCommand: CommandModule = {
               do: argv.do === true,
               documents: repeated(flags.document),
               header: flagText(flags.header),
+              noChange: flagText(flags['no-change']),
               options: repeated(argv.option),
               pr: flagText(flags.pr),
               priority: flagText(flags.priority),
@@ -2528,6 +2540,8 @@ export const threadCommand: CommandModule = {
                 'anyway',
                 // home-base-5igc3.127.1: the one pull request of the change.
                 'pr',
+                // home-base-5igc3.127.3: one question has one reason.
+                'no-change',
               ]),
               riskyDefault: argv['risky-default'] === true,
               run: typeof runFlag === 'string' ? runFlag : null,

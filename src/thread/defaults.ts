@@ -537,6 +537,19 @@ export const PERMISSION_CHECK_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.changeCheck (home-base-5igc3.127.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * On: Justin asked that every question which asks him to approve a change shows
+ * him the change (home-base-5igc3.127). `thread ask` sends such a question back
+ * when it names none, and prints how to add it and how to file it without one.
+ */
+export const CHANGE_CHECK_DEFAULTS = {
+  enabled: true,
+} as const;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.popupCheck (home-base-8etk4.4)
 // ---------------------------------------------------------------------------
 

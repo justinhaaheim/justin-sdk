@@ -8,6 +8,7 @@
  *       [--default "<what I do if he never answers>"] [--to <bead id>]
  *       [--do | --approve] [--timeout <N>h|<N>d] [--anyway "<why>"]
  *       [--change <repo>:<branch|commit|range>]… [--pr <url>] [--document <file>]…
+ *       [--no-change "<why>"]
  *
  * Creates ONE `question` bead (priority = the ask's, labels `ask` +
  * `sid:<session id>`) in the beads DB that holds the session bead, as a CHILD
@@ -25,12 +26,14 @@
  * need `--default`; P4 is FYI and may have none.
  *
  * Exit: 0 filed · 1 refused for a reason outside the ask (no session, knob
- * off, br failed) · 2 the ask itself is invalid (one-line reason), or the
- * permission check sent it back (home-base-8etk4.1, off by default).
+ * off, br failed) · 2 the ask itself is invalid (one-line reason), or a check
+ * sent it back: the permission check (home-base-8etk4.1, off by default), or
+ * the change check (home-base-5igc3.127.3, on by default).
  */
 
 import type {OutputStyle} from '../cli-style';
 import type {AboutVia} from './ask-about';
+import type {ChangeRefusalCommands} from './ask-change-refusal';
 import type {ChangeResolution, PullRequestReader} from './ask-changes-git';
 import type {DocumentsWritten, DocumentToFile} from './ask-documents';
 import type {AskDefault, AskFields, AskForm, AskOption} from './ask-format';
@@ -52,6 +55,16 @@ import {
   findBeadsWorkspace,
 } from '../beads/br';
 import {outputStyle} from '../cli-style';
+import {carriesChange, changeAskedFor} from './ask-change-check';
+import {
+  CHANGE_PLACEHOLDER,
+  changeRefusalCommands,
+  DOCUMENT_PLACEHOLDER,
+  isNoChangePlaceholder,
+  NO_CHANGE_PLACEHOLDER,
+  noChangeContextLine,
+  renderChangeRefusal,
+} from './ask-change-refusal';
 import {
   askChangesOf,
   changeContextLine,
@@ -140,6 +153,12 @@ export interface AskInput {
   /** C1, C4: each `--document <file>` as typed, copied when it is filed. */
   documents?: readonly string[];
   header: string | null;
+  /**
+   * home-base-5igc3.127.3 N4: `--no-change '<why>'`, why a question that asks
+   * for an approval has no change to show. Absent or null: not given. Empty is
+   * refused. It becomes the last context line of every question it is given on.
+   */
+  noChange?: null | string;
   options: readonly string[];
   /** C5: `--pr <url>`, the pull request that holds the change. */
   pr?: null | string;
@@ -184,6 +203,8 @@ export type AskValidation =
       /** home-base-qzftf.34.2 F2: `--default-waits`, labelled default-waits. */
       defaultWaits: boolean;
       fields: AskFields;
+      /** home-base-5igc3.127.3: `--no-change`'s reason. Absent when not given. */
+      noChange?: string;
       ok: true;
       priority: number;
       question: string;
@@ -476,8 +497,40 @@ export function validateAsk(input: AskInput): AskValidation {
     );
   }
 
+  // home-base-5igc3.127.3 N4, N6: a placeholder of the change refusal, left in.
+  if ((input.changes ?? []).includes(CHANGE_PLACEHOLDER)) {
+    return refuse(
+      `--change still holds the placeholder '${CHANGE_PLACEHOLDER}'; replace it with the change you ask about`,
+    );
+  }
+  if ((input.documents ?? []).includes(DOCUMENT_PLACEHOLDER)) {
+    return refuse(
+      `--document still holds the placeholder '${DOCUMENT_PLACEHOLDER}'; replace it with the file he must read`,
+    );
+  }
+  const noChange = input.noChange == null ? null : oneLine(input.noChange);
+  if (noChange === '') {
+    return refuse(
+      '--no-change is empty; say why there is no change to show, or drop --no-change',
+    );
+  }
+  if (noChange != null && isNoChangePlaceholder(noChange)) {
+    return refuse(
+      `--no-change still holds the placeholder '${NO_CHANGE_PLACEHOLDER}'; replace it with your reason, or drop --no-change`,
+    );
+  }
+  if (
+    noChange != null &&
+    (input.changes ?? []).length + (input.documents ?? []).length > 0
+  ) {
+    return refuse(
+      '--no-change says there is no change to show, and --change or --document gives one; drop one of them',
+    );
+  }
+
   return {
     ...(anyway == null ? {} : {anyway}),
+    ...(noChange == null ? {} : {noChange}),
     defaultWaits,
     fields: {
       context: input.context.map(oneLine).filter((line) => line !== ''),
@@ -500,6 +553,8 @@ export function validateAsk(input: AskInput): AskValidation {
 export interface ThreadAskOptions extends AskInput {
   /** A hook payload's agent_id (subagent): refused, as `thread request` does. */
   agentId?: string | null;
+  /** The change check (home-base-5igc3.127.3); tests inject one that throws. */
+  changeAskedFor?: typeof changeAskedFor;
   cwd?: string;
   env?: EnvLike;
   /**
@@ -548,6 +603,12 @@ export type ThreadAskOutcome =
        * only so an outcome built by hand (a test fixture) reads as none.
        */
       aboutSession?: null | {beadId: string; via: AboutVia};
+      /**
+       * home-base-5igc3.127.3 N7: why the change check did not run, so the
+       * question was filed without it. Null when it ran, is switched off, or
+       * does not apply; optional only so an outcome built by hand reads as null.
+       */
+      changeCheckNotRun?: null | string;
       /**
        * home-base-5igc3.127.1: what the asking session must know of the change
        * it gave: a pull request that was not looked up, a document whose copy
@@ -605,6 +666,11 @@ export type ThreadAskOutcome =
       /** The same ask with `--anyway`, ready to paste once its reason is replaced. */
       command: string;
       kind: 'permissionNotNeeded';
+    }
+  | {
+      /** home-base-5igc3.127.3: the same ask, with a change and with none. */
+      commands: ChangeRefusalCommands;
+      kind: 'changeNotNamed';
     };
 
 /**
@@ -638,6 +704,40 @@ async function checkPermission(input: {
       question: valid.question,
     });
     return action == null ? {kind: 'passes'} : {action, kind: 'fires'};
+  } catch (error) {
+    return {
+      kind: 'notRun',
+      why: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * home-base-5igc3.127.3: the change check on one valid ask, of any priority and
+ * any form but `do`, which never reads the config. On unless
+ * `componentConfig.thread.changeCheck.enabled` is false. FAILS OPEN (N7) as
+ * `checkPermission` does, for the same reason.
+ */
+async function checkChange(input: {
+  check: typeof changeAskedFor | undefined;
+  cwd: string;
+  env: EnvLike;
+  fields: AskFields;
+  question: string;
+}): Promise<{kind: 'fires' | 'passes'} | {kind: 'notRun'; why: string}> {
+  const {cwd, env, fields, question} = input;
+  if (fields.form === 'do') return {kind: 'passes'};
+  try {
+    const {resolveThreadConfig} = await import('./config');
+    const knob = resolveThreadConfig({cwd, env}).changeCheck;
+    if (knob.unknown != null) return {kind: 'notRun', why: knob.unknown};
+    if (!knob.enabled) return {kind: 'passes'};
+    const change = (input.check ?? changeAskedFor)({
+      context: fields.context,
+      form: fields.form,
+      question,
+    });
+    return {kind: change == null ? 'passes' : 'fires'};
   } catch (error) {
     return {
       kind: 'notRun',
@@ -760,6 +860,41 @@ export async function fileAsk(
     fields = {
       ...fields,
       context: [anywayContextLine(valid.anyway), ...fields.context],
+    };
+  }
+
+  // home-base-5igc3.127.3: a question that asks him to approve a change must
+  // name it. After the permission check, so a question that needs no asking is
+  // never told to add a diff (N5), and before anything is read or written for
+  // this session. A change, a document or a command settles it (N3).
+  const namesChange =
+    (options.changes ?? []).length > 0 ||
+    (options.documents ?? []).length > 0 ||
+    carriesChange(valid.fields);
+  const changeCheck: Awaited<ReturnType<typeof checkChange>> =
+    namesChange || valid.noChange != null
+      ? {kind: 'passes'}
+      : await checkChange({
+          check: options.changeAskedFor,
+          cwd,
+          env,
+          fields: valid.fields,
+          question: valid.question,
+        });
+  if (changeCheck.kind === 'fires') {
+    return {
+      commands: changeRefusalCommands(
+        {...options, question: valid.question},
+        {anyway: valid.anyway ?? null, priority: String(valid.priority)},
+      ),
+      kind: 'changeNotNamed',
+    };
+  }
+  if (valid.noChange != null) {
+    // N4: last, and whether or not the check would have fired.
+    fields = {
+      ...fields,
+      context: [...fields.context, noChangeContextLine(valid.noChange)],
     };
   }
 
@@ -1014,6 +1149,7 @@ export async function fileAsk(
   }
   return {
     aboutSession,
+    changeCheckNotRun: changeCheck.kind === 'notRun' ? changeCheck.why : null,
     changeNotes,
     description,
     fields: filed,
@@ -1209,6 +1345,11 @@ export function describeAskOutcome(
       return {exitCode: 2, lines: [`thread ask: refused — ${outcome.reason}`]};
     case 'permissionNotNeeded':
       return {exitCode: 2, lines: [renderPermissionRefusal(outcome, style)]};
+    case 'changeNotNamed':
+      return {
+        exitCode: 2,
+        lines: [renderChangeRefusal(outcome.commands, style)],
+      };
     case 'checkoutMissing':
       return {
         exitCode: 1,
@@ -1230,6 +1371,35 @@ export function describeAskOutcome(
   }
 }
 
+/**
+ * What stderr says of a check that did not run (home-base-8etk4.1 P2,
+ * home-base-5igc3.127.3 N7). One line when both were stopped by the same thing,
+ * which an unreadable config always is.
+ */
+function checkNotRunLines(
+  outcome: Extract<ThreadAskOutcome, {kind: 'filed'}>,
+): string[] {
+  const permission = outcome.permissionCheckNotRun ?? null;
+  const change = outcome.changeCheckNotRun ?? null;
+  if (permission != null && permission === change) {
+    return [
+      `thread ask: the permission check did not run, nor did the change check, so the question was filed unchecked: ${oneLine(permission)}`,
+    ];
+  }
+  return [
+    ...(permission == null
+      ? []
+      : [
+          `thread ask: the permission check did not run, so the question was filed unchecked: ${oneLine(permission)}`,
+        ]),
+    ...(change == null
+      ? []
+      : [
+          `thread ask: the change check did not run, so the question was filed without it: ${oneLine(change)}`,
+        ]),
+  ];
+}
+
 /** `thread ask`: validate, file, print, return the exit code. */
 export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
   const outcome = await fileAsk(options);
@@ -1237,12 +1407,13 @@ export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
   const style =
     options.style ??
     outputStyle(
-      outcome.kind === 'permissionNotNeeded' ? process.stderr : process.stdout,
+      outcome.kind === 'permissionNotNeeded' ||
+        outcome.kind === 'changeNotNamed'
+        ? process.stderr
+        : process.stdout,
     );
-  if (outcome.kind === 'filed' && outcome.permissionCheckNotRun != null) {
-    console.error(
-      `thread ask: the permission check did not run, so the question was filed unchecked: ${oneLine(outcome.permissionCheckNotRun)}`,
-    );
+  if (outcome.kind === 'filed') {
+    for (const line of checkNotRunLines(outcome)) console.error(line);
   }
   // home-base-4ay2j D1: the one loud line, on stderr so stdout keeps its shape.
   if (outcome.kind === 'filed' && outcome.repair != null) {
