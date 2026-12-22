@@ -52,9 +52,9 @@ export interface ModelPrice {
 }
 
 /** The date the table was taken, and from where. */
-export const PRICE_TABLE_AS_OF = '2026-11-14';
+export const PRICE_TABLE_AS_OF = '2026-12-22';
 export const PRICE_TABLE_SOURCE =
-  'claude-api skill (Claude Code 2.1.325; model table cached 2026-11-03; shared/model-migration.md and shared/prompt-caching.md; https://platform.claude.com/docs/en/about-claude/pricing.md): input/output per model, cache read per model, cache write 1.25x input (5 min) and 2x input (1 hour); cross-checked against Claude Code cost-state records';
+  "Anthropic's pricing page (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22; the claude-api skill of Claude Code 2.1.355 agrees): input/output per model, cache read per model, cache write 1.25x input (5 min) and 2x input (1 hour), fast mode per model; cross-checked against Claude Code cost-state records";
 
 /** Cache writes are 1.25x input (5 minutes) and 2x input (1 hour) on every model. */
 function rates(input: number, output: number, cacheRead: number): Rates {
@@ -93,8 +93,8 @@ export const PRICE_TABLE: Readonly<Record<string, ModelPrice>> = {
   // (home-base-smu63 D1).
   'claude-fable-5-2': flat(8, 40, 0.2, 2),
   'claude-haiku-4-5': flat(1, 5, 0.1),
-  // $0.10 / $0.50 up to 100K prompt tokens, $0.50 / $2.50 above. The upper
-  // tier's cache rates assume the same multiples of input (not verified).
+  // $0.10 / $0.50 up to 100K prompt tokens, $0.50 / $2.50 above, with the same
+  // cache multiples of input in both tiers.
   'claude-haiku-5-5': {
     fastMultiplier: null,
     highTier: {aboveTokens: 100_000, rates: rates(0.5, 2.5, 0.05)},
@@ -107,11 +107,15 @@ export const PRICE_TABLE: Readonly<Record<string, ModelPrice>> = {
   'claude-opus-4-8': flat(5, 25, 0.5, 2),
   'claude-opus-5': flat(5, 25, 0.5, 2),
   'claude-opus-5-5': flat(4, 20, 0.2, 2),
+  // Fast mode is listed at $8 / $40, though on 2026-12-22 only Google Cloud
+  // offered it for this model (home-base-7wt4o).
+  'claude-opus-5-6': flat(4, 20, 0.2, 2),
   'claude-sonnet-4-6': flat(3, 15, 0.3),
   'claude-sonnet-5': flat(2, 10, 0.2),
   // Sonnet 5's prices, except cache reads at $0.10, half its rate
   // (home-base-smu63 D2).
   'claude-sonnet-5-5': flat(2, 10, 0.1),
+  'claude-sonnet-5-6': flat(2, 10, 0.1),
 };
 
 /**

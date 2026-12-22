@@ -71,6 +71,24 @@ describe('weekSpendOf', () => {
     });
   });
 
+  test('Opus 5.6 and Sonnet 5.6 dollars are known and convert at their own family rate (home-base-7wt4o)', () => {
+    expect(quotaFamilyOf('claude-opus-5-6')).toBe('opus');
+    expect(quotaFamilyOf('claude-sonnet-5-6')).toBe('sonnet');
+    // List output prices per million: opus-5-6 $20, sonnet-5-6 $10.
+    const spend = weekSpendOf(
+      estimateCost([
+        request('a', 'claude-opus-5-6', 1_000_000),
+        request('b', 'claude-sonnet-5-6', 1_000_000),
+      ]),
+      TEST_RATES,
+    );
+    expect(spend.kind).toBe('known');
+    if (spend.kind !== 'known') return;
+    expect(spend.byFamily.opus).toEqual({usd: 20, weekPercent: 1});
+    expect(spend.byFamily.sonnet).toEqual({usd: 10, weekPercent: 2});
+    expect(spend.weekPercent).toBe(3);
+  });
+
   test('an unpriced model makes it unknown, with the priced part as a lower bound', () => {
     const spend = weekSpendOf(
       estimateCost([

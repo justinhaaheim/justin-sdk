@@ -237,6 +237,37 @@ describe('pricing per token type', () => {
     });
   });
 
+  test('Opus 5.6 lists at $4 / $20, cache read $0.20, writes $5 / $8, fast 2x (home-base-7wt4o)', () => {
+    expect(listPricePerMillion('claude-opus-5-6')).toEqual({
+      cacheRead: 0.2,
+      cacheWrite1h: 8,
+      cacheWrite5m: 5,
+      input: 4,
+      output: 20,
+    });
+    // Fast mode is $8 / $40: every rate times 2.
+    expect(listPricePerMillion('claude-opus-5-6', 'fast')).toEqual({
+      cacheRead: 0.4,
+      cacheWrite1h: 16,
+      cacheWrite5m: 10,
+      input: 8,
+      output: 40,
+    });
+  });
+
+  test('Sonnet 5.6 lists at $2 / $10, cache read $0.10, writes $2.50 / $4, no fast mode (home-base-7wt4o)', () => {
+    expect(listPricePerMillion('claude-sonnet-5-6')).toEqual({
+      cacheRead: 0.1,
+      cacheWrite1h: 4,
+      cacheWrite5m: 2.5,
+      input: 2,
+      output: 10,
+    });
+    expect(() => listPricePerMillion('claude-sonnet-5-6', 'fast')).toThrow(
+      'fast mode',
+    );
+  });
+
   test('the real table reproduces a measured Claude Code cost-state exactly', () => {
     // A haiku-5-5 cost-state measured 2026-10-30 (every request under 100K
     // prompt tokens): 534 input, 1,184 output, 712,046 cache read, 57,224
