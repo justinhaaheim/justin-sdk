@@ -72,32 +72,37 @@ function statusDifferences(
 ): string[] {
   // A `!!` entry is an ignored file copied with --ignored; the status read
   // lists no ignored files, so those are checked by their hash alone.
-  const saved = new Map(
-    manifest.entries
-      .filter((entry) => entry.kind !== 'ignored')
-      .map((entry) => [entry.path, entry]),
+  // One path can have two lines: `git rm --cached f` with f still on disk gives
+  // "D  f" and "?? f" (home-base-qxz04.31.8 K5). So all of them are compared.
+  const saved = Map.groupBy(
+    manifest.entries.filter((entry) => entry.kind !== 'ignored'),
+    (entry) => entry.path,
   );
+  const now = Map.groupBy(live, (entry) => entry.path);
+  const letters = (entries: readonly {status: string}[]) =>
+    entries.map((entry) => entry.status).join(' and ');
   const reasons: string[] = [];
-  const livePaths = new Set<string>();
-  for (const entry of live) {
-    livePaths.add(entry.path);
-    const before = saved.get(entry.path);
+  for (const [path, entries] of now) {
+    const before = saved.get(path);
     if (before == null) {
       reasons.push(
-        `${entry.path} (${entry.status}) is new since the save, so the save does not hold it`,
+        `${path} (${letters(entries)}) is new since the save, so the save does not hold it`,
       );
-    } else if (statusKey(before) !== statusKey(entry)) {
+    } else if (
+      before.map(statusKey).sort().join('\n') !==
+      entries.map(statusKey).sort().join('\n')
+    ) {
       reasons.push(
-        before.status === entry.status
-          ? `${entry.path}: its staged version changed since the save`
-          : `${entry.path}: git status was ${before.status} at the save and is ${entry.status} now`,
+        letters(before) === letters(entries)
+          ? `${path}: its staged version changed since the save`
+          : `${path}: git status was ${letters(before)} at the save and is ${letters(entries)} now`,
       );
     }
   }
-  for (const [path, entry] of saved) {
-    if (!livePaths.has(path)) {
+  for (const [path, entries] of saved) {
+    if (!now.has(path)) {
       reasons.push(
-        `${path} (${entry.status} at the save) no longer shows as changed, so the checkout is not what was saved`,
+        `${path} (${letters(entries)} at the save) no longer shows as changed, so the checkout is not what was saved`,
       );
     }
   }

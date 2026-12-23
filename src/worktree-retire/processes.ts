@@ -129,6 +129,8 @@ export function readLsof(
   try {
     stdout = execFileSync('lsof', ['-n', '-P', '-w', '-F', 'pcfnR'], {
       encoding: 'utf-8',
+      // Under LC_ALL=C lsof prints é as \xc3\xa9, and no path matches (A8).
+      env: {...process.env, LC_ALL: 'en_US.UTF-8'},
       maxBuffer: 512 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -155,9 +157,53 @@ export function readLsof(
   return {ok: true, value: handles};
 }
 
-/** True when `path` is `root` or below it. */
+/** Bytes lsof printed as `\xNN`, read back as the characters they are. */
+function unescaped(path: string): string {
+  return path.replaceAll(/(?:\\x[0-9a-f]{2})+/gu, (run) =>
+    Buffer.from(run.replaceAll('\\x', ''), 'hex').toString('utf-8'),
+  );
+}
+
+/**
+ * One spelling per place: the disk takes `Worktrees` for `worktrees`, and é as one
+ * character or two, so a process can hold the folder under another spelling.
+ */
+export function placeOf(path: string): string {
+  return unescaped(path).normalize('NFC').toLowerCase();
+}
+
+/** True when `path` is `root` or below it, however either is spelled. */
 export function isInside(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}/`);
+  if (path === root || path.startsWith(`${root}/`)) return true;
+  const place = placeOf(path);
+  const folder = placeOf(root);
+  return place === folder || place.startsWith(`${folder}/`);
+}
+
+/**
+ * The handles in one of `roots`, each path spelled as its root is. The deepest
+ * root wins, so a handle in a worktree inside another stays in both.
+ */
+export function handlesInside(
+  handles: readonly ProcessHandle[],
+  roots: readonly string[],
+): ProcessHandle[] {
+  const places = roots
+    .map((root) => ({
+      depth: root.split('/').length,
+      place: `${placeOf(root)}/`,
+      root,
+    }))
+    .sort((a, b) => b.place.length - a.place.length);
+  return handles.flatMap((handle) => {
+    const at = `${placeOf(handle.path)}/`;
+    const home = places.find(({place}) => at.startsWith(place));
+    if (home == null) return [];
+    const below = handle.path.split('/').slice(home.depth).join('/');
+    return [
+      {...handle, path: below === '' ? home.root : `${home.root}/${below}`},
+    ];
+  });
 }
 
 /** One line per process using `root`: `pid 123 (claude): cwd` or `…: open <path>`. */

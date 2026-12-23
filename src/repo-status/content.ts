@@ -30,6 +30,7 @@
 
 import {execFileSync} from 'child_process';
 
+import {gitEnv, gitTimeLimitMs} from '../git-env';
 import {cherryOutput} from './cherry-cache';
 
 const ARCHIVE_PREFIX = 'archive/';
@@ -58,7 +59,9 @@ function gitOutcome(argv: string[], cwd: string): GitOutcome {
       stdout: execFileSync('git', argv, {
         cwd,
         encoding: 'utf-8',
+        env: gitEnv(),
         stdio: 'pipe',
+        timeout: gitTimeLimitMs(),
       }),
     };
   } catch (err: unknown) {

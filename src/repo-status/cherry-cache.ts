@@ -45,6 +45,8 @@ import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'fs';
 import {homedir} from 'os';
 import {dirname, join} from 'path';
 
+import {gitEnv, gitTimeLimitMs} from '../git-env';
+
 const CACHE_VERSION = 1;
 
 /** Entries unused for this long are dropped when the file is next written. */
@@ -106,7 +108,13 @@ export function cherryArgv(baselineRev: string, branchRev: string): string[] {
  */
 function git(argv: string[], cwd: string): string | null {
   try {
-    return execFileSync('git', argv, {cwd, encoding: 'utf-8', stdio: 'pipe'});
+    return execFileSync('git', argv, {
+      cwd,
+      encoding: 'utf-8',
+      env: gitEnv(),
+      stdio: 'pipe',
+      timeout: gitTimeLimitMs(),
+    });
   } catch {
     return null;
   }
@@ -121,7 +129,9 @@ function isAncestor(
   try {
     execFileSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
       cwd,
+      env: gitEnv(),
       stdio: 'pipe',
+      timeout: gitTimeLimitMs(),
     });
     return true;
   } catch {

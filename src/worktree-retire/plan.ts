@@ -1,18 +1,23 @@
 /**
- * `worktree-retire plan` (home-base-rub4v.1.1): READ-ONLY. For each named
- * linked worktree, or with --candidates every linked worktree of the repo, it
- * records the evidence and a verdict with each reason, writes the plan as JSON
- * under $XDG_STATE_HOME/worktree-retire/plans/<repo>-<stamp>.json, and prints
- * it. The plan file is the ONLY thing it writes.
+ * `worktree-retire plan` (home-base-rub4v.1.1, home-base-qxz04.31): READ-ONLY.
+ * For named worktrees, for every linked worktree of a repo (--candidates), or
+ * for every repo in ~/Dev (--every-repo), it records the evidence and a verdict
+ * with each hold, writes the plan as JSON under
+ * $XDG_STATE_HOME/worktree-retire/plans/, and prints it. It writes nothing in
+ * any repo. Outside them it writes the plan file, a temporary git index per
+ * worktree (removed at once), and the shared git cherry cache.
+ *
+ * SCHEMA 2 (2026-12-22): a plan holds one or more repos, and typed holds.
+ * `run` refuses a schema 1 plan, which was made with fewer checks.
  */
 
 import type {OutputStyle} from '../cli-style';
 import type {CommandIo} from '../worktree-salvage/save';
-import type {ProcessReader} from './processes';
+import type {Measured} from '../worktree-salvage/status';
+import type {MachineSeams} from './in-use';
 
-import {mkdirSync, writeFileSync} from 'fs';
-import {homedir} from 'os';
-import {join, resolve} from 'path';
+import {existsSync, mkdirSync, realpathSync, writeFileSync} from 'fs';
+import {basename, join, resolve} from 'path';
 import {z} from 'zod';
 
 import {
@@ -24,55 +29,49 @@ import {
 } from '../cli-style';
 import {formatLocalTimestamp} from '../date';
 import {getSdkVersion} from '../sdk-identity';
+import {isRealDir, listDir} from '../tree-walk';
 import {formatBytes, formatCount} from '../worktree-salvage/save';
+import {readRepoContext, type WorktreeTask, worktreeTask} from './evidence';
 import {
+  type CheckId,
+  CHECKS,
   EvidenceSchema,
-  gatherEvidence,
-  readRepoContext,
+  VERDICTS,
   type WorktreeEvidence,
-} from './evidence';
-import {readLsof} from './processes';
+} from './evidence-types';
+import {linksArgv, readMachine} from './in-use';
+import {assertUnderInterlock} from './interlock';
+import {homeFor, stateDir} from './places';
+import {MAX_READERS, readAll} from './readers';
 
-export const PLAN_SCHEMA_VERSION = 1;
+/** 6 since home-base-qxz04.31.8: the worktrees inside each one, and how big a held path is. */
+export const PLAN_SCHEMA_VERSION = 7;
+
+export const RepoPlanSchema = z.object({
+  defaultBranch: z.string().nullable(),
+  /** Why the repo could not be read; its worktrees are then not listed. */
+  error: z.string().nullable(),
+  repoName: z.string(),
+  repoRoot: z.string(),
+  worktrees: z.array(EvidenceSchema),
+});
+export type RepoPlan = z.infer<typeof RepoPlanSchema>;
 
 export const PlanSchema = z.object({
   createdAt: z.string(),
-  defaultBranch: z.string(),
   /** `checked: N processes`, or why the process check failed. */
   processCheck: z.string(),
-  repoName: z.string(),
-  repoRoot: z.string(),
+  repos: z.array(RepoPlanSchema),
   schema: z.literal(PLAN_SCHEMA_VERSION),
   sdkVersion: z.string().nullable(),
-  worktrees: z.array(EvidenceSchema),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 
+export function planWorktrees(plan: Plan): WorktreeEvidence[] {
+  return plan.repos.flatMap((repo) => repo.worktrees);
+}
+
 type Env = CommandIo['env'];
-
-function homeOf(env: Env): string {
-  const fromEnv = env.HOME;
-  return fromEnv != null && fromEnv !== '' ? fromEnv : homedir();
-}
-
-function xdg(env: Env, name: string, fallback: string): string {
-  const value = env[name];
-  return value != null && value !== '' ? value : join(homeOf(env), fallback);
-}
-
-/** `$XDG_STATE_HOME/worktree-retire` (default `~/.local/state/…`). */
-export function stateDir(env: Env): string {
-  return join(xdg(env, 'XDG_STATE_HOME', '.local/state'), 'worktree-retire');
-}
-
-/** `$XDG_DATA_HOME/beads-backups` (default `~/.local/share/…`), beside beads-backup's. */
-export function beadsBackupsDir(env: Env): string {
-  return join(xdg(env, 'XDG_DATA_HOME', '.local/share'), 'beads-backups');
-}
-
-export function homeFor(env: Env): string {
-  return homeOf(env);
-}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -82,14 +81,18 @@ function messageOf(error: unknown): string {
 export function writePlanFile(plan: Plan, env: Env, now: Date): string {
   const dir = join(stateDir(env), 'plans');
   mkdirSync(dir, {recursive: true});
-  const stem = `${plan.repoName}-${formatLocalTimestamp(now)}`;
+  const [only, ...others] = plan.repos;
+  const name =
+    only != null && others.length === 0 ? only.repoName : 'every-repo';
+  const stem = `${name}-${formatLocalTimestamp(now)}`;
   for (let attempt = 1; ; attempt += 1) {
     const file = join(
       dir,
       attempt === 1 ? `${stem}.json` : `${stem}-${attempt}.json`,
     );
     try {
-      writeFileSync(file, `${JSON.stringify(plan, null, 2)}\n`, {flag: 'wx'});
+      // Not indented: over 544 worktrees the tmp/ file lists alone took 72 MB.
+      writeFileSync(file, `${JSON.stringify(plan)}\n`, {flag: 'wx'});
       return file;
     } catch (error) {
       const code = (error as {code?: unknown}).code;
@@ -116,6 +119,15 @@ function transcriptsSummary(evidence: WorktreeEvidence): string {
   return `${evidence.transcripts.dir}\n(${count}, left in place)`;
 }
 
+function classesSummary(evidence: WorktreeEvidence): string[] {
+  if (evidence.ignored?.ok !== true) return [];
+  const {declared, tmp} = evidence.ignored.value;
+  return [...tmp, ...declared].map(
+    (folder) =>
+      `${folder.path}: ${formatCount(folder.files, 'file')}, ${formatBytes(folder.bytes)}`,
+  );
+}
+
 function recordFields(evidence: WorktreeEvidence) {
   const fields = [
     {label: 'path', value: evidence.path},
@@ -124,9 +136,38 @@ function recordFields(evidence: WorktreeEvidence) {
       value: `${evidence.branch ?? '(detached)'} at ${evidence.head?.slice(0, 8) ?? '?'}`,
     },
   ];
-  if (evidence.verdict === 'ineligible') {
-    fields.push({label: 'why', value: evidence.reasons.join('\n')});
-    return fields;
+  if (evidence.commits?.ok === true) {
+    fields.push({label: 'commits', value: evidence.commits.value.detail});
+  }
+  for (const entry of evidence.holds) {
+    fields.push({label: `held ${entry.check}`, value: entry.detail});
+  }
+  if (evidence.changes != null) {
+    const {diffBytes, diffCut, untracked} = evidence.changes;
+    fields.push({
+      label: 'change',
+      value: [
+        `patch of ${formatBytes(diffBytes)} in the plan file${diffCut ? ', CUT at 200 kB' : ''}`,
+        ...untracked.map(
+          (file) => `new: ${file.path}, ${formatBytes(file.bytes)}`,
+        ),
+      ].join('\n'),
+    });
+  }
+  if (evidence.acceptKey != null) {
+    fields.push({label: 'accept key', value: evidence.acceptKey});
+  }
+  for (const entry of evidence.preparations) {
+    fields.push({label: 'first', value: `${entry.kind}: ${entry.detail}`});
+  }
+  if (evidence.idle?.ok === true) {
+    const {at, what} = evidence.idle.value;
+    fields.push({label: 'last active', value: `${at} (${what})`});
+  }
+  for (const note of evidence.notes) fields.push({label: 'note', value: note});
+  if (evidence.verdict === 'held') return fields;
+  for (const line of classesSummary(evidence)) {
+    fields.push({label: 'not saved', value: line});
   }
   fields.push({label: 'beads', value: beadsSummary(evidence)});
   if (evidence.submodules?.ok === true) {
@@ -152,105 +193,278 @@ function renderRecord(evidence: WorktreeEvidence, style: OutputStyle): string {
   })}`;
 }
 
-/** The plan, man-page style: what it covers, then the eligible, then the rest. */
+/** How many worktrees have each verdict, and at least one hold of each check. */
+export function planCounts(plan: Plan): {
+  holds: {check: CheckId; worktrees: number}[];
+  verdicts: {verdict: (typeof VERDICTS)[number]; worktrees: number}[];
+} {
+  const all = planWorktrees(plan);
+  const checks = Object.keys(CHECKS) as CheckId[];
+  return {
+    holds: checks
+      .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+      .map((check) => ({
+        check,
+        worktrees: all.filter((w) => w.holds.some((h) => h.check === check))
+          .length,
+      }))
+      .filter((entry) => entry.worktrees > 0),
+    verdicts: VERDICTS.map((verdict) => ({
+      verdict,
+      worktrees: all.filter((w) => w.verdict === verdict).length,
+    })),
+  };
+}
+
+const SECTIONS = {
+  eligible: {emoji: '✅', title: 'Eligible to retire'},
+  held: {emoji: '⛔', title: 'Held'},
+} as const;
+
+/** The plan, man-page style: what it covers, the counts, then each worktree. */
 export function renderPlan(
   plan: Plan,
   planFile: string | null,
   style: OutputStyle,
-  options: {eligibleOnly?: boolean} = {},
+  options: {countsOnly?: boolean; eligibleOnly?: boolean} = {},
 ): string {
-  const eligible = plan.worktrees.filter((w) => w.verdict === 'eligible');
-  const ineligible = plan.worktrees.filter((w) => w.verdict !== 'eligible');
-  const overview = [
-    {label: 'repo', value: plan.repoRoot},
-    {label: 'main', value: plan.defaultBranch},
+  const all = planWorktrees(plan);
+  const [only, ...others] = plan.repos;
+  const overview =
+    only != null && others.length === 0
+      ? [
+          {label: 'repo', value: only.repoRoot},
+          {label: 'main', value: only.defaultBranch ?? 'unknown'},
+        ]
+      : [{label: 'repos', value: String(plan.repos.length)}];
+  overview.push(
     {label: 'made', value: plan.createdAt},
     {label: 'processes', value: plan.processCheck},
-  ];
+  );
   if (planFile != null) overview.push({label: 'plan file', value: planFile});
-  const blocks = [
-    sectionHeader('Worktree retire plan', {color: style.color, emoji: '🧹'}),
-    fieldLines(overview, {
+  const fields = (
+    rows: {label: string; value: string}[],
+    labelWidth?: number,
+  ) =>
+    fieldLines(rows, {
       color: style.color,
       indent: stepColumn(0),
+      labelWidth,
       width: style.width,
-    }),
-    sectionHeader(`Eligible to retire: ${eligible.length}`, {
-      color: style.color,
-      emoji: '✅',
-    }),
-    ...(eligible.length === 0
-      ? [`${' '.repeat(stepColumn(0))}none`]
-      : eligible.map((w) => renderRecord(w, style))),
-  ];
-  if (options.eligibleOnly !== true) {
+    });
+  const header = (title: string, emoji: string) =>
+    sectionHeader(title, {color: style.color, emoji});
+  const blocks = [header('Worktree retire plan', '🧹'), fields(overview)];
+  const unread = plan.repos.filter((repo) => repo.error != null);
+  if (unread.length > 0) {
     blocks.push(
-      sectionHeader(`Not eligible: ${ineligible.length}`, {
-        color: style.color,
-        emoji: '⛔',
-      }),
-      ...(ineligible.length === 0
+      header(`Repos that could not be read: ${unread.length}`, '⚠️'),
+      fields(
+        unread.map((repo) => ({label: repo.repoName, value: repo.error ?? ''})),
+        24,
+      ),
+    );
+  }
+  if (options.countsOnly === true) {
+    const counts = planCounts(plan);
+    blocks.push(
+      header(`Worktrees: ${all.length}`, '📋'),
+      fields(
+        counts.verdicts.map((entry) => ({
+          label: entry.verdict,
+          value: String(entry.worktrees),
+        })),
+        24,
+      ),
+      header('Held by', '⛔'),
+      fields(
+        counts.holds.map((entry) => ({
+          label: `${entry.check} ${CHECKS[entry.check]}`,
+          value: String(entry.worktrees),
+        })),
+        40,
+      ),
+    );
+    return spacedList(blocks);
+  }
+  for (const verdict of VERDICTS) {
+    if (options.eligibleOnly === true && verdict !== 'eligible') continue;
+    const group = all.filter((w) => w.verdict === verdict);
+    const {emoji, title} = SECTIONS[verdict];
+    blocks.push(
+      header(`${title}: ${group.length}`, emoji),
+      ...(group.length === 0
         ? [`${' '.repeat(stepColumn(0))}none`]
-        : ineligible.map((w) => renderRecord(w, style))),
+        : group.map((w) => renderRecord(w, style))),
     );
   }
   return spacedList(blocks);
 }
 
-export interface PlanSeams {
+export interface PlanSeams extends MachineSeams {
   now?: Date;
-  readProcesses?: ProcessReader;
+  readers?: number;
 }
 
 export interface PlanCommandArgs {
   candidates: boolean;
+  /** Every folder in ~/Dev with a .git folder, and all of their worktrees. */
+  everyRepo?: boolean;
+  /** `--from`: render this plan file instead of making a plan. */
+  from?: string | null;
+  /** Read C14 and C15 too, as the sweep will. */
+  idle?: boolean;
+  json?: boolean;
   paths: string[];
   /** `--repo`; null means the repo the cwd is in. */
   repo: string | null;
+  /** `--report`: also write the page Justin decides on. */
+  reportFile?: string | null;
   seams?: PlanSeams;
+  /** `--verdicts`, with --report only. */
+  verdictsFile?: string | null;
 }
 
-/** Build the plan in memory. Exported for tests and for `run`'s fresh read. */
-export function buildPlan(
+/** The repos of `~/Dev`: real folders holding a real .git folder. */
+export function reposInDev(home: string): Measured<string[]> {
+  const dev = join(home, 'Dev');
+  const listing = listDir(dev);
+  if (listing.kind === 'missing') {
+    return {error: `${dev} does not exist`, ok: false};
+  }
+  if (listing.kind === 'failed') return {error: listing.reason, ok: false};
+  return {
+    ok: true,
+    value: listing.entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(dev, entry.name))
+      .filter((path) => isRealDir(join(path, '.git'))),
+  };
+}
+
+/**
+ * Each main checkout's links, a few at a time: one `find` over a big checkout
+ * takes many seconds, and one after another they took two minutes.
+ */
+async function readLinksAhead(
+  roots: readonly string[],
+): Promise<Map<string, Measured<string>>> {
+  const queue = roots.filter((root) =>
+    existsSync(join(root, '.git', 'worktrees')),
+  );
+  const read = new Map<string, Measured<string>>();
+  const work = async () => {
+    for (let root = queue.shift(); root != null; root = queue.shift()) {
+      const child = Bun.spawn(linksArgv(realpathSync(root)), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      read.set(
+        root,
+        code === 0 && stderr.trim() === ''
+          ? {ok: true, value: stdout}
+          : {
+              error: `find exited ${code}: ${stderr.trim().split('\n')[0] ?? ''}`,
+              ok: false,
+            },
+      );
+    }
+  };
+  await Promise.all(Array.from({length: MAX_READERS}, work));
+  return read;
+}
+
+/**
+ * Build the plan in memory. THROWS when the test interlock refuses a repo. A
+ * repo that cannot be read fails the plan, unless it is one of many: then the
+ * plan names it with the reason.
+ */
+export async function buildPlan(
   args: PlanCommandArgs,
   io: Pick<CommandIo, 'cwd' | 'env'>,
-): {error: string; ok: false} | {ok: true; value: Plan} {
-  const readProcesses = args.seams?.readProcesses ?? (() => readLsof());
-  const processes = readProcesses();
-  const context = readRepoContext(resolve(io.cwd, args.repo ?? '.'), {
-    home: homeOf(io.env),
-    processes,
+): Promise<Measured<Plan>> {
+  const seams = args.seams ?? {};
+  const now = seams.now ?? new Date();
+  const home = homeFor(io.env);
+  let roots = [resolve(io.cwd, args.repo ?? '.')];
+  if (args.everyRepo === true) {
+    const found = reposInDev(home);
+    if (!found.ok) return found;
+    roots = found.value;
+  }
+  const machine = readMachine(io.env, home, seams);
+  roots.forEach(assertUnderInterlock);
+  const links = args.everyRepo === true ? await readLinksAhead(roots) : null;
+  const repos: RepoPlan[] = [];
+  const tasks: {repo: RepoPlan; task: WorktreeTask}[] = [];
+  for (const root of roots) {
+    const context = readRepoContext(root, {
+      env: io.env,
+      home,
+      idleNow: args.idle === true ? now : undefined,
+      links: links?.get(root),
+      machine,
+      now,
+    });
+    if (!context.ok) {
+      if (args.everyRepo !== true) return context;
+      repos.push({
+        defaultBranch: null,
+        error: context.error,
+        repoName: basename(root),
+        repoRoot: realpathSync(root),
+        worktrees: [],
+      });
+      continue;
+    }
+    const {defaultBranch, repoName, repoRoot, worktrees} = context.value;
+    const repo: RepoPlan = {
+      defaultBranch,
+      error: null,
+      repoName,
+      repoRoot,
+      worktrees: [],
+    };
+    repos.push(repo);
+    const targets = [
+      ...(args.candidates || args.everyRepo === true
+        ? worktrees.slice(1).map((w) => w.path)
+        : []),
+      ...(args.everyRepo === true
+        ? []
+        : args.paths.map((path) => resolve(io.cwd, path))),
+    ];
+    const seen = new Set<string>();
+    for (const target of targets) {
+      const task = worktreeTask(context.value, target);
+      if (seen.has(task.path)) continue;
+      seen.add(task.path);
+      tasks.push({repo, task});
+    }
+  }
+  const evidence = await readAll(
+    tasks.map((entry) => entry.task),
+    {readers: seams.readers},
+  );
+  evidence.forEach((entry, index) => {
+    tasks[index]?.repo.worktrees.push(entry);
   });
-  if (!context.ok) return context;
-  const targets: string[] = [];
-  if (args.candidates) {
-    targets.push(...context.value.worktrees.slice(1).map((w) => w.path));
-  }
-  for (const path of args.paths) targets.push(resolve(io.cwd, path));
-  const seen = new Set<string>();
-  const worktrees: WorktreeEvidence[] = [];
-  for (const target of targets) {
-    const evidence = gatherEvidence(context.value, target);
-    if (seen.has(evidence.path)) continue;
-    seen.add(evidence.path);
-    worktrees.push(evidence);
-  }
-  const uniquePids = processes.ok
-    ? new Set(processes.value.map((handle) => handle.pid)).size
-    : 0;
+  const {handles} = machine;
+  const pids = handles.ok ? new Set(handles.value.map((h) => h.pid)).size : 0;
   return {
     ok: true,
     value: {
-      createdAt: (args.seams?.now ?? new Date()).toISOString(),
-      defaultBranch: context.value.defaultBranch,
-      processCheck: processes.ok
-        ? `checked: ${formatCount(uniquePids, 'process', 'processes')} (lsof)`
-        : `NOT CHECKED, so nothing is eligible: ${processes.error}`,
-      repoName: context.value.repoName,
-      repoRoot: context.value.repoRoot,
+      createdAt: now.toISOString(),
+      processCheck: handles.ok
+        ? `checked: ${formatCount(pids, 'process', 'processes')} (lsof)`
+        : `NOT CHECKED, so nothing is eligible: ${handles.error}`,
+      repos,
       schema: PLAN_SCHEMA_VERSION,
       sdkVersion: getSdkVersion(),
-      worktrees,
     },
   };
 }
@@ -260,13 +474,46 @@ export async function runPlanCommand(
   args: PlanCommandArgs,
   io: CommandIo,
 ): Promise<number> {
-  if (!args.candidates && args.paths.length === 0) {
+  const everyRepo = args.everyRepo === true;
+  const reportFile = args.reportFile ?? null;
+  const verdictsFile = args.verdictsFile ?? null;
+  if (reportFile == null && (verdictsFile != null || args.from != null)) {
     await io.stderr(
-      'worktree-retire plan: name one or more worktrees, or pass --candidates for every linked worktree of the repo\n',
+      'worktree-retire plan: --from and --verdicts go with --report <file.html>\n',
     );
     return 2;
   }
-  const plan = buildPlan(args, io);
+  if (args.from != null) {
+    if (
+      args.candidates ||
+      everyRepo ||
+      args.idle === true ||
+      args.paths.length > 0
+    ) {
+      await io.stderr(
+        'worktree-retire plan: --from renders a plan that exists, so it takes no path, --candidates, --every-repo or --idle\n',
+      );
+      return 2;
+    }
+    const {writeReport} = await import('./report');
+    return await writeReport(
+      {planFile: args.from, reportFile: reportFile ?? '', verdictsFile},
+      io,
+    );
+  }
+  if (!args.candidates && !everyRepo && args.paths.length === 0) {
+    await io.stderr(
+      'worktree-retire plan: name one or more worktrees, or pass --candidates for every linked worktree of the repo, or --every-repo\n',
+    );
+    return 2;
+  }
+  if (everyRepo && (args.paths.length > 0 || args.repo != null)) {
+    await io.stderr(
+      'worktree-retire plan: --every-repo takes no path and no --repo\n',
+    );
+    return 2;
+  }
+  const plan = await buildPlan(args, io);
   if (!plan.ok) {
     await io.stderr(
       `worktree-retire plan: no plan was written, because the repo could not be read: ${plan.error}\n`,
@@ -282,6 +529,12 @@ export async function runPlanCommand(
     );
     return 1;
   }
-  await io.stdout(`${renderPlan(plan.value, file, io.stdoutStyle)}\n`);
-  return 0;
+  await io.stdout(
+    args.json === true
+      ? `${JSON.stringify(plan.value)}\n`
+      : `${renderPlan(plan.value, file, io.stdoutStyle, {countsOnly: everyRepo})}\n`,
+  );
+  if (reportFile == null) return 0;
+  const {writeReport} = await import('./report');
+  return await writeReport({planFile: file, reportFile, verdictsFile}, io);
 }

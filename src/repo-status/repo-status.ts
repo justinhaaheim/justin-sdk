@@ -48,7 +48,16 @@ import {
   UNKNOWN_VERSION,
 } from '../sdk-identity';
 import {writeStdoutSync} from '../write-stdout';
-import {DEFAULT_STATUS_SINCE_DAYS} from './core';
+import {
+  type BranchSafety,
+  proveBranchSafe,
+  readBaselines,
+} from './branch-safety';
+import {
+  DEFAULT_STATUS_SINCE_DAYS,
+  detectDefaultBranch,
+  resolveCommit,
+} from './core';
 import {DEFAULT_PAIR_CAP} from './overlap';
 import {buildPlan, executePlan, executeRemotePlan, renderPlan} from './plan';
 import {renderReportPretty} from './pretty';
@@ -1180,15 +1189,52 @@ const branchBuilder = (y: Argv<GlobalArgs>) =>
   y
     .epilogue(BRANCH_NARRATIVE)
     .positional('name', {demandOption: true, type: 'string' as const})
-    .option('prs', {default: true, type: 'boolean' as const});
+    .option('prs', {default: true, type: 'boolean' as const})
+    .option('safe', {
+      default: false,
+      describe:
+        'Only answer: is every commit of it on main or on the remote (asked now)? Exit 0 yes, 1 no, 3 unknown',
+      type: 'boolean' as const,
+    });
 
 type BranchArgs = ArgsOf<typeof branchBuilder>;
+
+/** `branch <name> --safe` (branch-safety.ts): the answer alone, never the report. */
+function answerSafe(name: string, cwd: string, json: boolean): number {
+  const head = resolveCommit(`refs/heads/${name}`, cwd);
+  if (head == null) {
+    console.error(`no such branch: ${name}`);
+    return 3;
+  }
+  const main = detectDefaultBranch(cwd);
+  const baselines = main == null ? [] : readBaselines(cwd, main);
+  const answer: BranchSafety = Array.isArray(baselines)
+    ? proveBranchSafe({baselines, branch: name, cwd, head})
+    : {
+        answer: 'unknown',
+        branch: name,
+        detail: baselines.error,
+        head,
+        how: null,
+        unproven: [],
+      };
+  writeStdoutSync(`${render(answer, json)}\n`);
+  return {no: 1, unknown: 3, yes: 0}[answer.answer];
+}
 
 const branchCommand = {
   builder: branchBuilder,
   command: 'branch <name>',
   describe: 'Comprehensive commit-by-commit deep-dive on one branch',
   handler: (args: BranchArgs) => {
+    if (args.safe) {
+      process.exitCode = answerSafe(
+        args.name,
+        repoOf(args),
+        args.json === true,
+      );
+      return;
+    }
     const report = buildReport({
       content: true,
       cwd: repoOf(args),

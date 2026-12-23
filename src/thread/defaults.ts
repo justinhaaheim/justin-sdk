@@ -550,6 +550,19 @@ export const CHANGE_CHECK_DEFAULTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
+// componentConfig.thread.tryCheck (home-base-5igc3.139.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Off until Justin turns it on: `thread ask` files a question that asks him to
+ * try finished work, as before. On, it refuses such a P0 and prints what to do
+ * instead and how to file it anyway.
+ */
+export const TRY_CHECK_DEFAULTS = {
+  enabled: false,
+} as const;
+
+// ---------------------------------------------------------------------------
 // componentConfig.thread.popupCheck (home-base-8etk4.4)
 // ---------------------------------------------------------------------------
 

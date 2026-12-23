@@ -1,6 +1,6 @@
 {
   "name": "@justinhaaheim/justin-sdk",
-  "version": "0.95.2",
+  "version": "0.96.0",
   "type": "module",
   "bin": {
     "justin-sdk": "./src/cli.ts",
@@ -24,6 +24,7 @@
     "test:budget-brake:controls": "bun scripts/budget-brake-controls.ts",
     "test:ask-changes:controls": "bun scripts/ask-changes-controls.ts",
     "test:change-check:controls": "bun scripts/change-check-controls.ts",
+    "test:try-check:controls": "bun scripts/try-check-controls.ts",
     "test:chain-cost:controls": "bun scripts/chain-cost-controls.ts",
     "test:session-tracked:controls": "bun scripts/session-tracked-controls.ts",
     "judge:tracked": "bun scripts/judge-tracked.ts",
@@ -32,6 +33,7 @@
     "test:tool-installs:controls": "bun scripts/tool-installs-controls.ts",
     "test:tool-installs-session-notice:controls": "bun scripts/tool-installs-session-notice-controls.ts",
     "test:tool-summaries:controls": "bun scripts/tool-summaries-controls.ts",
+    "test:worktree-retire:controls": "bun scripts/worktree-retire-controls.ts",
     "test:e2e-fixture:controls": "bun scripts/e2e-justin-loop-fixture-controls.ts",
     "time:chain-cost": "bun scripts/time-chain-cost.ts",
     "e2e:justin-loop": "bun scripts/e2e-justin-loop.ts",

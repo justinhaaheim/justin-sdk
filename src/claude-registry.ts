@@ -37,6 +37,8 @@ export function registryDir(env: Env): string {
 }
 
 export type RegistryEntry = {
+  /** The folder the session works in (home-base-qxz04.31 C12); null when the entry has none. */
+  cwd: string | null;
   /** The json file's name (its pid), for the reasons; never a `.key` name. */
   file: string;
   kind: string | null;
@@ -87,6 +89,7 @@ export function parseRegistryEntry(
   }
   const v = value as Record<string, unknown>;
   const {
+    cwd,
     kind,
     pid,
     procStart,
@@ -112,6 +115,7 @@ export function parseRegistryEntry(
     };
   }
   return {
+    cwd: typeof cwd === 'string' && cwd !== '' ? cwd : null,
     file,
     kind: typeof kind === 'string' ? kind : null,
     pid,

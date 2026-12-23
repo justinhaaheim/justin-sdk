@@ -102,6 +102,10 @@ import {
   resolveRunApprovedConfig,
 } from './run-approved-knob';
 import {type ResolvedSpawnConfig, resolveSpawnConfig} from './spawn-knob';
+import {
+  type ResolvedTryCheckConfig,
+  resolveTryCheckConfig,
+} from './try-check-knob';
 
 export function isThreadTracker(value: unknown): value is ThreadTracker {
   return (
@@ -432,6 +436,12 @@ export interface ResolvedThreadConfig {
   trimGuard: boolean;
   /** Which layer decided `trimGuard`. */
   trimGuardSource: ThreadConfigSource;
+  /**
+   * `componentConfig.thread.tryCheck` (home-base-5igc3.139.1): whether `thread
+   * ask` refuses a P0 that only asks Justin to try finished work. Default off;
+   * see try-check-knob.ts.
+   */
+  tryCheck: ResolvedTryCheckConfig;
   /**
    * home-base-jm5kg.18: the workspace description lists the chain's requests
    * and the workspace name is the overarching request's short label. Off by
@@ -818,7 +828,10 @@ export function resolveThreadConfig(
   // left out, because the check must say when it could not read its switch.
   // home-base-8etk4.4: the switch of the pop-up check is read the same way.
   // home-base-5igc3.127.3: and that of the change check.
-  const checkLayers = (key: 'changeCheck' | 'permissionCheck' | 'popupCheck') =>
+  // home-base-5igc3.139.1: and that of the try check.
+  const checkLayers = (
+    key: 'changeCheck' | 'permissionCheck' | 'popupCheck' | 'tryCheck',
+  ) =>
     [
       {name: 'user' as const, outcome: user},
       {name: 'project' as const, outcome: project},
@@ -841,6 +854,7 @@ export function resolveThreadConfig(
     checkLayers('changeCheck'),
     problems,
   );
+  const tryCheck = resolveTryCheckConfig(checkLayers('tryCheck'), problems);
   const popupCheck = resolvePopupCheckConfig(
     checkLayers('popupCheck'),
     problems,
@@ -963,6 +977,7 @@ export function resolveThreadConfig(
     triageLinksSource: triageLinks.source,
     trimGuard: trimGuard.value,
     trimGuardSource: trimGuard.source,
+    tryCheck,
     workspaceDescription: workspaceDescription.value,
     workspaceDescriptionSource: workspaceDescription.source,
   };

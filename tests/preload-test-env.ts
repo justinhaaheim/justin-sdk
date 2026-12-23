@@ -8,7 +8,7 @@
  * its own (tests/thread-transcript-cache.test.ts) sets it again.
  */
 
-import {mkdtempSync} from 'fs';
+import {mkdtempSync, realpathSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
@@ -53,6 +53,14 @@ process.env.VITALS_STATE_DIR = mkdtempSync(
  * the tests of the mirror itself pass `oneLine` or set the variable again.
  */
 process.env.JUSTIN_SDK_ONE_LINE_MIRROR = 'off';
+
+/**
+ * The worktree-retire interlock (src/worktree-retire/interlock.ts,
+ * home-base-qxz04.31): in this process and in every child, that tool refuses
+ * any repo outside the OS temp folder, so no test can read or remove a real
+ * worktree.
+ */
+process.env.JUSTIN_SDK_WORKTREE_RETIRE_ONLY_UNDER = realpathSync(tmpdir());
 
 /**
  * Git without the /usr/bin/git xcrun shim (tests/pinned-git.ts,

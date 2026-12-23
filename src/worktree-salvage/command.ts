@@ -20,8 +20,8 @@ Saves a checkout's uncommitted work before anything removes the worktree.
   worktree-salvage list            every save, per repo root and worktree
   worktree-salvage restore <stamp dir> --into <checkout>
                                    copy a save back, verified by sha256
-  worktree-salvage hook            the PreToolUse hook for ExitWorktree remove:
-                                   saves the worktree first, blocks on failure
+  worktree-salvage hook            the PreToolUse hook that refuses ExitWorktree
+                                   remove and names worktree-retire finish
   worktree-salvage hook-json       the settings entries for that hook
 
 WHERE SAVES GO, in order:
@@ -81,20 +81,21 @@ NEVER     writes git's index: staged versions saved under index/ stay there.
           Warns when the target's HEAD is not the save's base commit.`;
 
 const HOOK_NARRATIVE = `
-Reads one Claude Code PreToolUse payload on stdin. Acts only when tool_name is
-ExitWorktree, tool_input.action is "remove" and tool_input.discard_changes is
-true; the checkout is the payload's cwd.
+Reads one Claude Code PreToolUse payload on stdin. It saves nothing and judges
+nothing: one command removes worktrees, worktree-retire finish.
 
-  clean checkout, or any other payload   exit 0, prints nothing
-  dirty checkout, saved                  exit 0, a systemMessage naming the save
-  save failed, or payload unreadable     exit 2, reason on stderr: Claude Code
-                                         blocks ExitWorktree, nothing is removed
+  ExitWorktree, action keep      exit 0, prints nothing
+  any other tool                 exit 0, prints nothing
+  ExitWorktree, action remove    exit 2, always: Claude Code blocks the call,
+                                 and stderr says what to do instead
+  another action, a payload      exit 2
+  that does not read, any
+  failure
 
 worktree-salvage hook-json prints the settings entries; registering one is a
-human step. The user-level entry runs justin-sdk-latest in every repo,
-enrolled or not, and when justin-sdk-latest is not on PATH it exits 2 with
-one line on stderr, so ExitWorktree is blocked rather than removing the
-worktree unsaved.`;
+human step. The user-level entry runs justin-sdk-latest in every repo, enrolled
+or not. In both forms a launcher that is missing or fails blocks a removal too,
+and ExitWorktree keep passes all the same.`;
 
 export const worktreeSalvageCommand: CommandModule = {
   builder: (y: Argv) =>
@@ -199,11 +200,20 @@ export const worktreeSalvageCommand: CommandModule = {
       )
       .command(
         'hook',
-        'PreToolUse hook: before ExitWorktree removes a dirty worktree, save it; block the removal when the save fails',
+        'PreToolUse hook: refuse ExitWorktree remove, and name worktree-retire finish instead',
         (yy) => yy.epilogue(HOOK_NARRATIVE),
         async () => {
-          const {runHookCommand} = await import('./hook');
-          process.exit(await runHookCommand(await Bun.stdin.text()));
+          // Claude Code lets the call through on any other failure than exit 2.
+          let code = 2;
+          try {
+            const {runHookCommand} = await import('./hook');
+            code = await runHookCommand(await Bun.stdin.text());
+          } catch (error) {
+            process.stderr.write(
+              `worktree-salvage hook: ExitWorktree was BLOCKED, because the hook failed: ${String(error)}\n`,
+            );
+          }
+          process.exit(code);
         },
       )
       .command(

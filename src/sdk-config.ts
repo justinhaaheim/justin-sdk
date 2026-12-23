@@ -91,6 +91,7 @@ import {
 } from './tool-install/local-install-config';
 import {TOOL_INSTALLS_SESSION_NOTICE_DEFAULT} from './tool-install/session-notice';
 import {TOOL_SUMMARIES_ENABLED_DEFAULT} from './tool-summaries';
+import {isAbsent} from './tree-walk';
 import {USAGE_CHECK_DEFAULTS} from './usage-check';
 
 /** Environment as this module consumes it — `process.env` is assignable. */
@@ -932,6 +933,19 @@ const componentConfigSchema = z
           .describe(
             'TRIM GUARD (home-base-7761p.23, built 2026-11-06). DEFAULT FALSE. Independent of `enforce`. On: `thread status` saves the block it printed, whatever pipe it runs through, to <threads state dir>/status-blocks/<session id>.jsonl (newest 20), and the Stop hook (`thread stop-check`) compares the block in the final reply with the saved ones. A block that matches none of them sends the session back once, with what differs. A reply with no block passes, a whole earlier block passes, and anything it cannot read passes. `thread stop-check --stats` counts what it caught. Off: nothing is saved and nothing new is read at Stop.',
           ),
+        tryCheck: z
+          .looseObject({
+            enabled: z
+              .boolean()
+              .optional()
+              .describe(
+                'TRYING FINISHED WORK NEVER BLOCKS (home-base-5igc3.139.1, built 2026-12-22). DEFAULT FALSE: `thread ask` files every valid question, as before. True: a P0 whose question line only asks Justin to try, test or judge finished work ("Try the new …", "Open the build: does it open?", "Does the new … work?") is refused with exit 2 and nothing is filed; the refusal says to ship it and to put what to try in the report, and prints the same command with `--anyway`, which files the question with the reason and the label asked-anyway. Never sent back: P1 to P4 questions, a choice, a sign-in, a permission, anything that creates, deletes, moves or pays, and a question that says later work needs the result. Off switch: false, or absent, in the user or the repo config. When this switch cannot be read, or the check fails, the question is filed and one line on stderr says the check did not run.',
+              ),
+          })
+          .optional()
+          .describe(
+            'thread.tryCheck: whether `thread ask` sends back a blocking question that only asks Justin to try finished work (home-base-5igc3.139.1). default ← user file ← project file; either file can turn it on or off.',
+          ),
         workspaceDescription: z
           .boolean()
           .optional()
@@ -1072,6 +1086,35 @@ const componentConfigSchema = z
       .describe(
         'usage-check: the context-size FYI notices and the wind-down notice.',
       ),
+    'worktree-retire': z
+      .looseObject({
+        generated: z
+          .record(z.string(), z.array(z.string()))
+          .optional()
+          .describe(
+            'Folders that may go with a finished worktree without being saved, by repo folder name: {"health-logger-rn": ["artifacts/"]} (home-base-qxz04.31, check C9). Each is a path from the worktree root. worktree-retire still refuses one that holds an app, an archive or debug symbols, and lists what went. USER file only: a repo file cannot declare its own files deletable. Absent (DEFAULT): none, so such a folder keeps its worktree.',
+          ),
+        keep: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe(
+            'Worktrees that are never removed, each with the reason: {"health-logger-rn/sqlite-cache": "the only copy of the test data"} (check C17). The key is the repo folder name, a slash, and the worktree folder name. A key that is not one, or that names no worktree, holds every worktree it could mean until it is corrected, and makes a sweep exit 1. USER file only. Absent (DEFAULT): none.',
+          ),
+        remove: z
+          .boolean()
+          .optional()
+          .describe(
+            'true lets `worktree-retire finish` remove a finished worktree. false (DEFAULT): it does every check, prints what it would do and writes nothing. A user config that cannot be read counts as false. USER file only: a repo file cannot turn deletion on.',
+          ),
+        sweep: z
+          .boolean()
+          .optional()
+          .describe(
+            'true, together with remove: true, lets `worktree-retire sweep` remove finished worktrees that were idle for 3 days, in every repo in ~/Dev. false (DEFAULT): it only prints what it would do. USER file only.',
+          ),
+      })
+      .optional()
+      .describe('worktree-retire: which finished worktrees may be removed.'),
   })
   .describe('Per-component settings, keyed by component name.');
 
@@ -1175,13 +1218,23 @@ function errorCode(error: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+/** False too when it cannot be told: then the file is unreadable, not absent. */
+function nothingAt(path: string): boolean {
+  try {
+    return isAbsent(path);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Read and validate one config file. Never throws.
  *
  * The read is attempted directly and the ERRNO decides the outcome, rather than
  * asking `existsSync` first: `existsSync` answers false for every failure it
  * meets, so an unreadable directory (a Claude sandbox, a permissions problem)
- * would masquerade as "the user has no config". Only ENOENT is absence.
+ * would masquerade as "the user has no config". Only ENOENT is absence, and only
+ * when no link that leads nowhere caused it (home-base-qxz04.31.7, R4).
  */
 function readConfigFile<T>(
   path: string,
@@ -1193,7 +1246,9 @@ function readConfigFile<T>(
     // of the memo reads the file as before, so the errno still decides.
     raw = readTextMemoized(path) ?? readFileSync(path, 'utf-8');
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return {path, status: 'absent'};
+    if (errorCode(error) === 'ENOENT' && nothingAt(path)) {
+      return {path, status: 'absent'};
+    }
     return {error: errorMessage(error), path, status: 'unreadable'};
   }
 
@@ -1381,6 +1436,7 @@ export const DEFAULT_COMPONENT_CONFIG = {
     shortNotices: USAGE_CHECK_DEFAULTS.shortNotices,
     wrapUpAt: USAGE_CHECK_DEFAULTS.wrapUpAt,
   },
+  'worktree-retire': {generated: {}, keep: {}, remove: false, sweep: false},
 } as const;
 
 /** Justin's numbers, in MINUTES (home-base-uxwc D2). */

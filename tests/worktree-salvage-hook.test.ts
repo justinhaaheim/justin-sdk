@@ -1,18 +1,21 @@
 /**
  * `justin-sdk worktree-salvage hook` and `hook-json` through the real CLI, as
- * Claude Code runs them: a subprocess with the PreToolUse payload on stdin
- * (epic home-base-us739, D9; dispatch 2, home-base-us739.2, AC 3 and AC 4).
+ * Claude Code runs them: a subprocess with the PreToolUse payload on stdin.
  * Each case asserts stdout, stderr and the exit code.
  */
 
 import {afterEach, describe, expect, test} from 'bun:test';
-import {chmodSync, existsSync, readdirSync, readFileSync} from 'fs';
+import {chmodSync, existsSync, readFileSync} from 'fs';
 import {join, resolve} from 'path';
 
-import {USER_LEVEL_SALVAGE_HOOK_COMMAND} from '../src/worktree-salvage/hook';
-import {initPrimary, write} from './git-fixtures';
+import {
+  BLOCKED_HEADLINE,
+  INSTEAD as INSTEAD_LINE,
+  PROJECT_SALVAGE_HOOK_COMMAND,
+  USER_LEVEL_SALVAGE_HOOK_COMMAND,
+} from '../src/worktree-salvage/hook';
+import {addLinkedWorktree, initPrimary, write} from './git-fixtures';
 import {createSandbox, type Sandbox} from './sandbox';
-import {buildDirtyWorktree} from './worktree-salvage-fixtures';
 
 const CLI = resolve(import.meta.dirname, '..', 'src', 'cli.ts');
 
@@ -66,233 +69,116 @@ function payload(
 }
 
 const REMOVE = {action: 'remove', discard_changes: true};
+const INSTEAD = 'worktree-retire finish <the worktree>';
 
-/** Every save under the fallback data directory, as `<repo>/<worktree>/<stamp>`. */
-function savesUnder(sb: Sandbox): string[] {
-  const root = join(sb.path, 'data', 'worktree-salvage');
-  if (!existsSync(root)) return [];
-  return readdirSync(root, {recursive: true, withFileTypes: false})
-    .map(String)
-    .filter((path) => path.split('/').length === 3);
-}
+/** What each payload must give: 0 passes, 2 blocks. */
+const CASES: [string, string, 0 | 2][] = [
+  ['keep', payload('/nowhere', 'ExitWorktree', {action: 'keep'}), 0],
+  ['another tool', payload('/nowhere', 'Bash', {command: 'ls'}), 0],
+  ['[NC-hook-remove] remove', payload('/x', 'ExitWorktree', REMOVE), 2],
+  ...[false, null, 'true', undefined].map((said): [string, string, 2] => [
+    `[NC-hook-remove] remove, discard_changes ${String(said)}`,
+    payload('/x', 'ExitWorktree', {action: 'remove', discard_changes: said}),
+    2,
+  ]),
+  ['[NC-hook-unknown] no action', payload('/x', 'ExitWorktree', {}), 2],
+  [
+    '[NC-hook-unknown] another action',
+    payload('/x', 'ExitWorktree', {action: 'Keep'}),
+    2,
+  ],
+  ['[NC-hook-no-tool] no tool name', '{"tool_input":{"action":"keep"}}', 2],
+  ['[NC-hook-json] no JSON', 'not json', 2],
+  ['[NC-hook-json] nothing', '', 2],
+];
 
-describe('worktree-salvage hook: payloads it ignores (D9)', () => {
-  const ignored: [string, string, Record<string, unknown>][] = [
-    [
-      'a tool that is not ExitWorktree, even with a remove-shaped input',
-      'Bash',
-      {action: 'remove', command: 'rm -rf x', discard_changes: true},
-    ],
-    [
-      'ExitWorktree keep, even with discard_changes',
-      'ExitWorktree',
-      {action: 'keep', discard_changes: true},
-    ],
-    [
-      'ExitWorktree remove without discard_changes',
-      'ExitWorktree',
-      {action: 'remove'},
-    ],
-    [
-      'ExitWorktree remove with discard_changes false',
-      'ExitWorktree',
-      {action: 'remove', discard_changes: false},
-    ],
-  ];
-  for (const [name, tool, input] of ignored) {
-    test(`${name}: exit 0, no output, nothing saved`, () => {
-      const sb = track();
-      const {worktree} = buildDirtyWorktree(sb);
-      const result = run(sb, ['hook'], payload(worktree, tool, input));
-      expect(result).toEqual({code: 0, stderr: '', stdout: ''});
-      expect(savesUnder(sb)).toEqual([]);
+describe('worktree-salvage hook: it refuses every removal (home-base-qxz04.31.7, R1)', () => {
+  for (const [name, stdin, code] of CASES) {
+    test(`${name}: exit ${code}`, () => {
+      const result = run(track(), ['hook'], stdin);
+      expect(result.code).toBe(code);
+      expect(result.stdout).toBe('');
+      if (code === 0) expect(result.stderr).toBe('');
+      else expect(result.stderr).toContain(INSTEAD);
     });
   }
 
-  test('a clean checkout: exit 0, no output, nothing saved', () => {
+  test('a clean, a dirty and an ignored-only worktree are refused alike, and nothing is saved', () => {
     const sb = track();
-    const clean = initPrimary(sb, {'a.txt': 'committed\n'});
-    const result = run(sb, ['hook'], payload(clean, 'ExitWorktree', REMOVE));
-    expect(result).toEqual({code: 0, stderr: '', stdout: ''});
-    expect(savesUnder(sb)).toEqual([]);
+    const primary = initPrimary(sb, {'.gitignore': 'tmp/\n', 'a.txt': 'a\n'});
+    const wt = addLinkedWorktree(primary, join(sb.path, 'linked'), 'linked');
+    for (const file of [null, 'tmp/only-here.txt', 'new.txt']) {
+      if (file != null) write(wt, file, 'mine\n');
+      expect(run(sb, ['hook'], payload(wt, 'ExitWorktree', REMOVE)).code).toBe(
+        2,
+      );
+    }
+    expect(existsSync(join(sb.path, 'data'))).toBe(false);
   });
 
-  test('F1: a checkout holding only ignored content: exit 0, nothing saved, and a systemMessage naming each ignored path', () => {
+  test('[NC-hook-throws] a hook that cannot run its own code exits 2, not 1', () => {
     const sb = track();
-    const checkout = initPrimary(sb, {
-      '.gitignore': 'tmp/\n',
-      'a.txt': 'committed\n',
-    });
-    write(checkout, 'tmp/mail.txt', 'personal mail\n');
-    const result = run(sb, ['hook'], payload(checkout, 'ExitWorktree', REMOVE));
-    expect(result.stderr).toBe('');
-    expect(result.code).toBe(0);
-    const json = JSON.parse(result.stdout) as Record<string, unknown>;
-    expect(Object.keys(json)).toEqual(['systemMessage']);
-    const message = String(json.systemMessage);
-    expect(message).toContain('it has no modified or untracked files');
-    expect(message).toContain(
-      'NOT saved (ignored by git): tmp/ (14 bytes, 1 file)',
+    // stdin is a folder, so reading it fails.
+    const result = Bun.spawnSync(
+      ['/bin/sh', '-c', `exec bun '${CLI}' worktree-salvage hook < /`],
+      {cwd: sb.path},
     );
-    expect(message).toContain('worktree-salvage save --ignored');
-    expect(savesUnder(sb)).toEqual([]);
-  });
-});
-
-describe('worktree-salvage hook: a dirty worktree being removed (D9)', () => {
-  test('saves it, exits 0 and prints only a systemMessage naming the save', () => {
-    const sb = track();
-    const {worktree} = buildDirtyWorktree(sb);
-    const result = run(sb, ['hook'], payload(worktree, 'ExitWorktree', REMOVE));
-    expect(result.stderr).toBe('');
-    expect(result.code).toBe(0);
-    const json = JSON.parse(result.stdout) as Record<string, unknown>;
-    expect(Object.keys(json)).toEqual(['systemMessage']);
-    const saves = savesUnder(sb);
-    expect(saves).toHaveLength(1);
-    const message = String(json.systemMessage);
-    expect(message).toContain(
-      join(sb.path, 'data', 'worktree-salvage', saves[0] ?? ''),
-    );
-    expect(message).toContain(
-      'files: 10 files copied, 2 deletions recorded, 3 index-only versions',
-    );
-    expect(message).toContain('NOT BACKED UP');
-    expect(message).toContain('NOT saved (ignored by git): tmp/');
-    expect(
-      existsSync(
-        join(
-          sb.path,
-          'data',
-          'worktree-salvage',
-          saves[0] ?? '',
-          'manifest.json',
-        ),
-      ),
-    ).toBe(true);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain('BLOCKED');
   });
 
-  test('--help prints help and saves nothing, even with a remove payload on stdin', () => {
-    const sb = track();
-    const {worktree} = buildDirtyWorktree(sb);
+  test('--help prints help, even with a remove payload on stdin', () => {
     const result = run(
-      sb,
+      track(),
       ['hook', '--help'],
-      payload(worktree, 'ExitWorktree', REMOVE),
+      payload('/x', 'ExitWorktree', REMOVE),
     );
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('discard_changes');
-    expect(savesUnder(sb)).toEqual([]);
+    expect(result.stdout).toContain('worktree-retire finish');
   });
 });
 
-describe('worktree-salvage hook: blocking (exit 2, reason on stderr)', () => {
-  test('a save that fails blocks ExitWorktree', () => {
-    const sb = track();
-    sb.mkdir('plain');
-    const result = run(
-      sb,
-      ['hook'],
-      payload(join(sb.path, 'plain'), 'ExitWorktree', REMOVE),
-    );
-    expect(result.code).toBe(2);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('ExitWorktree was BLOCKED');
-    expect(result.stderr).toContain('is not inside a git checkout');
-  });
-
-  test('a broken config blocks, and never falls back to the data directory', () => {
-    const sb = track();
-    const {worktree} = buildDirtyWorktree(sb);
-    sb.writeFile('config/worktree-salvage/config.json', 'not json');
-    const result = run(sb, ['hook'], payload(worktree, 'ExitWorktree', REMOVE));
-    expect(result.code).toBe(2);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain(
-      'the save destination could not be resolved',
-    );
-    expect(savesUnder(sb)).toEqual([]);
-  });
-
-  test('a payload that is not JSON blocks', () => {
-    const sb = track();
-    const result = run(sb, ['hook'], 'not json');
-    expect(result.code).toBe(2);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('is not JSON');
-  });
-
-  test('a remove payload with no cwd blocks', () => {
-    const sb = track();
-    const result = run(
-      sb,
-      ['hook'],
-      JSON.stringify({
-        hook_event_name: 'PreToolUse',
-        tool_input: REMOVE,
-        tool_name: 'ExitWorktree',
-      }),
-    );
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('has no cwd');
-  });
-});
-
-type HookJsonForm = {
+/** The one hook of a printed settings entry. */
+interface Printed {
   file: string;
   settings: {
-    hooks: {
-      PreToolUse: {
-        hooks: {command: string; type: string}[];
-        matcher: string;
-      }[];
-    };
-  };
-};
-
-/** Run `hook-json` through the CLI and parse what it prints. */
-function hookJson(sb: Sandbox): {
-  project: HookJsonForm;
-  userLevel: HookJsonForm;
-} {
-  const result = run(sb, ['hook-json']);
-  expect(result.code).toBe(0);
-  expect(result.stderr).toBe('');
-  return JSON.parse(result.stdout) as {
-    project: HookJsonForm;
-    userLevel: HookJsonForm;
+    hooks: {PreToolUse: {hooks: Record<string, unknown>[]; matcher: string}[]};
   };
 }
 
-/** The one hook of a form, after checking it is the only PreToolUse entry. */
-function onlyHook(form: HookJsonForm): {command: string; type: string} {
-  expect(form.settings.hooks.PreToolUse).toHaveLength(1);
-  const [entry] = form.settings.hooks.PreToolUse;
+function hookJson(sb: Sandbox): {project: Printed; userLevel: Printed} {
+  const result = run(sb, ['hook-json']);
+  expect(result.code).toBe(0);
+  return JSON.parse(result.stdout) as {project: Printed; userLevel: Printed};
+}
+
+function onlyHook(
+  printed: Printed,
+): Record<string, unknown> & {command: string} {
+  const [entry, ...others] = printed.settings.hooks.PreToolUse;
+  expect(others).toEqual([]);
   expect(entry?.matcher).toBe('ExitWorktree');
-  expect(entry?.hooks).toHaveLength(1);
-  const hook = entry?.hooks[0];
-  if (hook == null) throw new Error('hook-json printed no hook');
-  return hook;
+  expect(entry?.hooks.length).toBe(1);
+  return entry?.hooks[0] as Record<string, unknown> & {command: string};
 }
 
 describe('worktree-salvage hook-json (AC 4)', () => {
-  test('prints both settings forms as JSON; the user-level command is the fail-closed line with no enrolled-repo test', () => {
-    const sb = track();
-    const parsed = hookJson(sb);
-    expect(onlyHook(parsed.project)).toEqual({
-      command: 'bun run justin-sdk worktree-salvage hook',
-      type: 'command',
-    });
-    const userLevel = onlyHook(parsed.userLevel);
-    expect(userLevel).toEqual({
-      command: USER_LEVEL_SALVAGE_HOOK_COMMAND,
-      type: 'command',
-    });
-    expect(userLevel.command).not.toContain('justin-sdk.config.json');
-    expect(userLevel.command).toContain('exit 2');
-    expect(
-      userLevel.command.endsWith('; justin-sdk-latest worktree-salvage hook'),
-    ).toBe(true);
+  test('[NC-hook-entry] both forms block on failure, and are cut off soon', () => {
+    const parsed = hookJson(track());
+    for (const [printed, command] of [
+      [parsed.project, PROJECT_SALVAGE_HOOK_COMMAND],
+      [parsed.userLevel, USER_LEVEL_SALVAGE_HOOK_COMMAND],
+    ] as const) {
+      expect(onlyHook(printed)).toEqual({
+        command,
+        onFailure: 'block',
+        timeout: 30,
+        type: 'command',
+      });
+    }
+    expect(PROJECT_SALVAGE_HOOK_COMMAND).toContain(
+      '| bun run justin-sdk worktree-salvage hook || {',
+    );
     expect(parsed.project.file).toBe('.claude/settings.json');
     expect(parsed.userLevel.file).toBe('~/.claude/settings.json');
   });
@@ -367,8 +253,7 @@ describe('worktree-salvage hook-json: the printed user-level command under sh (h
       });
       expect(result).toEqual({
         code: 2,
-        stderr:
-          'worktree-salvage hook: ExitWorktree was BLOCKED so the worktree is not removed unsaved: justin-sdk-latest is not on PATH\n',
+        stderr: `${BLOCKED_HEADLINE}: justin-sdk-latest is not on PATH. ${INSTEAD_LINE}\n`,
         stdout: '',
       });
     });
@@ -393,6 +278,25 @@ describe('worktree-salvage hook-json: the printed user-level command under sh (h
     expect(readFileSync(launcher.stdinFile, 'utf8')).toBe(stdin);
   });
 
+  test('[NC-hook-launcher] home-base-us739.9: a launcher that fails before the hook runs blocks, and its exit code is named', () => {
+    const sb = track();
+    const command = onlyHook(hookJson(sb).userLevel).command;
+    const dir = projectDir(sb, false);
+    for (const code of [1, 127]) {
+      const launcher = fakeLauncher(sb, code);
+      const result = runSh(command, {
+        path: `${launcher.binDir}:${SYSTEM_PATH}`,
+        projectDir: dir,
+        stdin: payload(dir, 'ExitWorktree', REMOVE),
+      });
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain(
+        `justin-sdk-latest worktree-salvage hook exited ${code}.`,
+      );
+      expect(result.stderr).toContain(INSTEAD);
+    }
+  });
+
   test("the hook's own exit 2 comes through the line, so its block still blocks", () => {
     const sb = track();
     const command = onlyHook(hookJson(sb).userLevel).command;
@@ -407,5 +311,38 @@ describe('worktree-salvage hook-json: the printed user-level command under sh (h
     expect(readFileSync(launcher.argvFile, 'utf8')).toBe(
       'worktree-salvage\nhook\n',
     );
+  });
+
+  test('[NC-hook-keep] keep passes in both forms while the launcher is missing or fails', () => {
+    const sb = track();
+    const parsed = hookJson(sb);
+    const dir = projectDir(sb, true);
+    const {binDir} = fakeLauncher(sb, 1);
+    const keep = payload(dir, 'ExitWorktree', {action: 'keep'});
+    const said = payload('"action":"keep"', 'ExitWorktree', REMOVE);
+    for (const form of [parsed.project, parsed.userLevel]) {
+      for (const path of [SYSTEM_PATH, `${binDir}:${SYSTEM_PATH}`]) {
+        const {command} = onlyHook(form);
+        const at = {path, projectDir: dir};
+        expect(runSh(command, {...at, stdin: keep}).code).toBe(0);
+        // The same words in a value are no keep.
+        expect(runSh(command, {...at, stdin: said}).code).toBe(2);
+      }
+    }
+  });
+
+  test('[NC-hook-nested] an "action" of keep that is not the call’s own goes to the hook, which blocks', () => {
+    const sb = track();
+    const dir = projectDir(sb, true);
+    const {binDir} = fakeLauncher(sb, 1);
+    const nested = {...REMOVE, note: {action: 'keep'}};
+    for (const input of [nested, {note: {action: 'keep'}, ...REMOVE}]) {
+      const result = runSh(onlyHook(hookJson(sb).userLevel).command, {
+        path: `${binDir}:${SYSTEM_PATH}`,
+        projectDir: dir,
+        stdin: payload(dir, 'ExitWorktree', input),
+      });
+      expect(result.code).toBe(2);
+    }
   });
 });

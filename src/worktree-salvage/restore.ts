@@ -11,7 +11,8 @@
  *   - every archive file is re-hashed against the manifest; one mismatch
  *     refuses the whole restore;
  *   - no file is written through a symlinked directory, and no directory is
- *     ever replaced or removed.
+ *     ever replaced or removed, but one that the recorded deletions empty, as git
+ *     itself does.
  *
  * WHAT COUNTS AS OVERWRITING (D7 says "refuses to overwrite an existing file
  * unless --overwrite"). An existing file is refused unless it is a CLEAN
@@ -26,7 +27,10 @@
  *
  * Each written file is re-hashed after the write; a mismatch fails the
  * restore. Recorded deletions (and a rename's original path) are applied only
- * with `--apply-deletions`, under the same rule. Restore never touches git's
+ * with `--apply-deletions`, under the same rule, and BEFORE anything is written: a
+ * rename that only changes the case names one file on this disk twice, and a folder
+ * that became a link or a file has to be gone first (L8 of home-base-qxz04.31.10).
+ * A path that a deletion frees counts as free when the writes are planned. Restore never touches git's
  * index: staged-versus-unstaged is not recreated, and index-only versions
  * stay in the save's `index/`, which the printout names.
  */
@@ -41,8 +45,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readlinkSync,
   renameSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
 } from 'fs';
@@ -55,6 +61,8 @@ import {
   stepColumn,
   wrapHanging,
 } from '../cli-style';
+import {walkTree} from '../tree-walk';
+import {folded} from '../worktree-retire/names';
 import {
   FAILED_SUFFIX,
   FILES_DIR,
@@ -136,7 +144,9 @@ function lstatOrNull(path: string): Stats | null {
   try {
     return lstatSync(path);
   } catch (error) {
-    if ((error as {code?: unknown}).code === 'ENOENT') return null;
+    // ENOTDIR: a folder of the path is a file, which parentProblem answers for.
+    const {code} = error as {code?: unknown};
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
     throw error;
   }
 }
@@ -176,14 +186,65 @@ function archiveProblem(stampDir: string, entry: ManifestEntry): string | null {
   return null;
 }
 
+/** Is the file at this path one that a deletion takes away before the writes? */
+type Going = (path: string, stat: Stats) => boolean;
+
+/** By inode as well as by name: `Case.txt` and `case.txt` are one file here, or two. */
+function goingAway(deletes: readonly DeletePlan[]): Going {
+  const inodes = new Map<string, string>();
+  const idOf = (stat: Stats) => `${stat.dev} ${stat.ino}`;
+  for (const {dest, why} of deletes) {
+    const stat = why == null ? null : lstatOrNull(dest);
+    if (stat != null) inodes.set(folded(dest), idOf(stat));
+  }
+  return (path, stat) => inodes.get(folded(path)) === idOf(stat);
+}
+
+/** False when the disk only has a name there that differs in its case: the renamed file. */
+function isSpelledSo(dest: string): boolean {
+  const name = basename(dest).normalize('NFC');
+  return readdirSync(dirname(dest)).some(
+    (entry) => entry.normalize('NFC') === name,
+  );
+}
+
+/** Will the deletions leave nothing in this folder, so that it goes with them? */
+function willBeEmptied(folder: string, going: Going): boolean {
+  const kept = new Set<string>();
+  let files = 0;
+  const walked = walkTree(folder, ({dirent, path}) => {
+    if (dirent.isDirectory()) {
+      if (readdirSync(path).length === 0) kept.add(path);
+    } else if (going(path, lstatSync(path))) files += 1;
+    else kept.add(path);
+    return undefined;
+  });
+  return walked.ok && kept.size === 0 && files > 0;
+}
+
+/** Remove the folders above `path` that are empty now, up to `root`, as git does. */
+function removeEmptied(root: string, path: string): void {
+  let folder = dirname(path);
+  while (folder !== root && folder.startsWith(`${root}/`)) {
+    if (readdirSync(folder).length > 0) return;
+    rmdirSync(folder);
+    folder = dirname(folder);
+  }
+}
+
 /** Would writing `relPath` under `root` go through a symlink or a file? A reason when so. */
-function parentProblem(root: string, relPath: string): string | null {
+function parentProblem(
+  root: string,
+  relPath: string,
+  going: Going = () => false,
+): string | null {
   const parts = relPath.split('/').slice(0, -1);
   let current = root;
   for (const part of parts) {
     current = join(current, part);
     const stat = lstatOrNull(current);
-    if (stat == null) return null;
+    // Freed by a deletion: then nothing of the path is there below it either.
+    if (stat == null || going(current, stat)) return null;
     if (stat.isSymbolicLink()) {
       return `${relPath}: ${current} is a symlink, and restore never writes through one`;
     }
@@ -192,6 +253,26 @@ function parentProblem(root: string, relPath: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Is one of its parents a link or a file that a deletion takes away? Then what is
+ * seen at `relPath` now lies behind that link and says nothing: its file is new (M3).
+ */
+function parentGoes(root: string, relPath: string, going: Going): boolean {
+  let current = root;
+  return relPath
+    .split('/')
+    .slice(0, -1)
+    .some((part) => {
+      current = join(current, part);
+      const stat = lstatOrNull(current);
+      return stat != null && going(current, stat);
+    });
+}
+
+function modeOf(entry: ManifestEntry): number {
+  return entry.mode == null ? 0o644 : Number.parseInt(entry.mode, 8);
 }
 
 /** Does the file at `dest` already hold exactly what the save has? */
@@ -203,7 +284,12 @@ function alreadyMatches(
   if (entry.symlinkTarget != null) {
     return stat.isSymbolicLink() && readlinkSync(dest) === entry.symlinkTarget;
   }
-  return stat.isFile() && sha256OfFile(dest) === entry.sha256;
+  // The mode too: a change of nothing but the mode is a change (K2).
+  return (
+    stat.isFile() &&
+    (entry.mode == null || (stat.mode & 0o7777) === modeOf(entry)) &&
+    sha256OfFile(dest) === entry.sha256
+  );
 }
 
 /** What the target's git says, read once before anything is written. */
@@ -315,11 +401,10 @@ function writeOne(
     }
     return;
   }
-  const mode = entry.mode == null ? 0o644 : Number.parseInt(entry.mode, 8);
   copyRegular(
     destinationFor(join(stampDir, FILES_DIR), entry.path),
     temporary,
-    mode,
+    modeOf(entry),
   );
   renameSync(temporary, dest);
   seams.afterWrite?.({dest, path: entry.path});
@@ -377,15 +462,59 @@ export function restoreSave(options: RestoreOptions): RestoreResult {
   const deletes: DeletePlan[] = [];
   const deletionsNotApplied: string[] = [];
   try {
-    for (const entry of copied) {
-      const dest = destinationFor(root, entry.path);
-      const parent = parentProblem(root, entry.path);
+    const deletionPaths = [
+      ...manifest.entries
+        .filter((entry) => !entry.copied)
+        .map((entry) => entry.path),
+      ...manifest.entries
+        .filter((entry) => entry.kind === 'renamed' && entry.origPath != null)
+        .map((entry) => entry.origPath ?? ''),
+    ];
+    // Taken out of the index, or renamed away, and a file is there all the same:
+    // that file was saved and is written back below, so it is no deletion (K5).
+    const written = new Set(copied.map((entry) => entry.path));
+    for (const path of deletionPaths.filter((one) => !written.has(one))) {
+      if (!options.applyDeletions) {
+        deletionsNotApplied.push(path);
+        continue;
+      }
+      const dest = destinationFor(root, path);
+      const parent = parentProblem(root, path);
       if (parent != null) {
         conflicts.push(parent);
         continue;
       }
       const stat = lstatOrNull(dest);
-      if (stat == null) {
+      if (stat == null || !isSpelledSo(dest)) {
+        deletes.push({dest, path, why: null});
+        continue;
+      }
+      const disposition = existingDisposition(
+        target,
+        path,
+        stat,
+        options.overwrite,
+      );
+      if (disposition.kind === 'conflict') conflicts.push(disposition.reason);
+      else if (disposition.kind === 'replace')
+        deletes.push({dest, path, why: disposition.why});
+    }
+
+    const going = goingAway(deletes);
+    for (const entry of copied) {
+      const dest = destinationFor(root, entry.path);
+      const parent = parentProblem(root, entry.path, going);
+      if (parent != null) {
+        conflicts.push(parent);
+        continue;
+      }
+      const stat = lstatOrNull(dest);
+      if (
+        stat == null ||
+        going(dest, stat) ||
+        parentGoes(root, entry.path, going) ||
+        (stat.isDirectory() && willBeEmptied(dest, going))
+      ) {
         writes.push({dest, disposition: {kind: 'new'}, entry});
         continue;
       }
@@ -402,41 +531,6 @@ export function restoreSave(options: RestoreOptions): RestoreResult {
       if (disposition.kind === 'conflict') conflicts.push(disposition.reason);
       else writes.push({dest, disposition, entry});
     }
-
-    const deletionPaths = [
-      ...manifest.entries
-        .filter((entry) => !entry.copied)
-        .map((entry) => entry.path),
-      ...manifest.entries
-        .filter((entry) => entry.kind === 'renamed' && entry.origPath != null)
-        .map((entry) => entry.origPath ?? ''),
-    ];
-    for (const path of deletionPaths) {
-      if (!options.applyDeletions) {
-        deletionsNotApplied.push(path);
-        continue;
-      }
-      const dest = destinationFor(root, path);
-      const parent = parentProblem(root, path);
-      if (parent != null) {
-        conflicts.push(parent);
-        continue;
-      }
-      const stat = lstatOrNull(dest);
-      if (stat == null) {
-        deletes.push({dest, path, why: null});
-        continue;
-      }
-      const disposition = existingDisposition(
-        target,
-        path,
-        stat,
-        options.overwrite,
-      );
-      if (disposition.kind === 'conflict') conflicts.push(disposition.reason);
-      else if (disposition.kind === 'replace')
-        deletes.push({dest, path, why: disposition.why});
-    }
   } catch (error) {
     return refused(`could not plan the restore: ${messageOf(error)}`);
   }
@@ -449,17 +543,18 @@ export function restoreSave(options: RestoreOptions): RestoreResult {
 
   const changed: string[] = [];
   try {
-    for (const plan of writes) {
-      if (plan.disposition.kind === 'unchanged') continue;
-      writeOne(stampDir, plan, seams);
-      changed.push(plan.entry.path);
-    }
     for (const plan of deletes) {
       if (plan.why == null) continue;
       unlinkSync(plan.dest);
       changed.push(plan.path);
       if (lstatOrNull(plan.dest) != null)
         throw new Error(`${plan.path} still exists after it was removed`);
+      removeEmptied(root, plan.dest);
+    }
+    for (const plan of writes) {
+      if (plan.disposition.kind === 'unchanged') continue;
+      writeOne(stampDir, plan, seams);
+      changed.push(plan.entry.path);
     }
   } catch (error) {
     return {changed, kind: 'failed', reason: messageOf(error), root};

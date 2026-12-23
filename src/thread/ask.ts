@@ -27,8 +27,9 @@
  *
  * Exit: 0 filed · 1 refused for a reason outside the ask (no session, knob
  * off, br failed) · 2 the ask itself is invalid (one-line reason), or a check
- * sent it back: the permission check (home-base-8etk4.1, off by default), or
- * the change check (home-base-5igc3.127.3, on by default).
+ * sent it back: the permission check (home-base-8etk4.1, off by default), the
+ * try check (home-base-5igc3.139.1, off by default), or the change check
+ * (home-base-5igc3.127.3, on by default).
  */
 
 import type {OutputStyle} from '../cli-style';
@@ -109,6 +110,8 @@ import {
   renderPermissionRefusal,
 } from './ask-permission-refusal';
 import {priorityBadge, renderAsk} from './ask-render';
+import {tryAskedFor} from './ask-try-check';
+import {renderTryRefusal, tryAnywayContextLine} from './ask-try-refusal';
 import {repeatedFlagsReason} from './flag-values';
 import {nextQuestionIdLabel} from './question-id-assign';
 import {shortIdText} from './question-ids';
@@ -131,8 +134,9 @@ export interface AskInput {
   about?: null | string;
   /**
    * home-base-8etk4.1: `--anyway '<why>'`, why a question the permission check
-   * would refuse is asked all the same. Absent or null: not given. Empty is
-   * refused. It changes nothing where the check does not refuse the question.
+   * would refuse is asked all the same, and the try check
+   * (home-base-5igc3.139.1). Absent or null: not given. Empty is refused. It
+   * changes nothing where neither check refuses the question.
    */
   anyway?: null | string;
   approve: boolean;
@@ -577,6 +581,8 @@ export interface ThreadAskOptions extends AskInput {
    * Looked up in the session's DB, then the current directory's.
    */
   to: string | null;
+  /** The try check (home-base-5igc3.139.1); tests inject one that throws. */
+  tryAskedFor?: typeof tryAskedFor;
 }
 
 /**
@@ -651,6 +657,11 @@ export type ThreadAskOutcome =
        * as "no timer".
        */
       timer?: {fromFlag: boolean; hours: number} | null;
+      /**
+       * home-base-5igc3.139.1 T8: why the try check did not run on this P0, as
+       * `permissionCheckNotRun` says it of the permission check.
+       */
+      tryCheckNotRun?: null | string;
       /** Why it is not linked to a request, in words; null when it is. */
       unlinkedWhy: string | null;
     }
@@ -671,6 +682,11 @@ export type ThreadAskOutcome =
       /** home-base-5igc3.127.3: the same ask, with a change and with none. */
       commands: ChangeRefusalCommands;
       kind: 'changeNotNamed';
+    }
+  | {
+      /** home-base-5igc3.139.1: the same ask with `--anyway`. Nothing was filed. */
+      command: string;
+      kind: 'onlyToTry';
     };
 
 /**
@@ -704,6 +720,40 @@ async function checkPermission(input: {
       question: valid.question,
     });
     return action == null ? {kind: 'passes'} : {action, kind: 'fires'};
+  } catch (error) {
+    return {
+      kind: 'notRun',
+      why: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * home-base-5igc3.139.1: the try check on one valid ask. Only a P0, only where
+ * `componentConfig.thread.tryCheck.enabled` is on, and FAILS OPEN (T8), as
+ * `checkPermission` does and for the same reason.
+ */
+async function checkTry(input: {
+  check: typeof tryAskedFor | undefined;
+  cwd: string;
+  env: EnvLike;
+  valid: Extract<AskValidation, {ok: true}>;
+}): Promise<{kind: 'fires' | 'passes'} | {kind: 'notRun'; why: string}> {
+  const {cwd, env, valid} = input;
+  if (valid.priority !== 0) return {kind: 'passes'};
+  try {
+    const {resolveThreadConfig} = await import('./config');
+    const knob = resolveThreadConfig({cwd, env}).tryCheck;
+    if (knob.unknown != null) return {kind: 'notRun', why: knob.unknown};
+    if (!knob.enabled) return {kind: 'passes'};
+    const asked = (input.check ?? tryAskedFor)({
+      context: valid.fields.context,
+      form: valid.fields.form,
+      options: valid.fields.options.length,
+      priority: valid.priority,
+      question: valid.question,
+    });
+    return {kind: asked == null ? 'passes' : 'fires'};
   } catch (error) {
     return {
       kind: 'notRun',
@@ -854,13 +904,31 @@ export async function fileAsk(
       kind: 'permissionNotNeeded',
     };
   }
-  let fields = valid.fields;
-  if (permission.kind === 'fires' && valid.anyway != null) {
-    // First, so Justin reads why he is asked before anything else.
-    fields = {
-      ...fields,
-      context: [anywayContextLine(valid.anyway), ...fields.context],
+  // home-base-5igc3.139.1: a P0 that only asks him to try finished work goes
+  // back the same way. After the permission check and before the change check
+  // (T9), so it speaks only when that one passes, is off, or was answered.
+  const tryIt = await checkTry({
+    check: options.tryAskedFor,
+    cwd,
+    env,
+    valid,
+  });
+  if (tryIt.kind === 'fires' && valid.anyway == null) {
+    return {
+      command: askAnywayCommand({...options, question: valid.question}),
+      kind: 'onlyToTry',
     };
+  }
+  let fields = valid.fields;
+  const sentBack = permission.kind === 'fires' || tryIt.kind === 'fires';
+  if (sentBack && valid.anyway != null) {
+    // First, so Justin reads why he is asked before anything else. T7: one
+    // reason, whichever of the two checks it answers, so one line.
+    const line =
+      permission.kind === 'fires'
+        ? anywayContextLine(valid.anyway)
+        : tryAnywayContextLine(valid.anyway);
+    fields = {...fields, context: [line, ...fields.context]};
   }
 
   // home-base-5igc3.127.3: a question that asks him to approve a change must
@@ -1052,7 +1120,7 @@ export async function fileAsk(
   // question's deadline.
   if (valid.timeoutHours != null) labels.push(timeoutLabel(valid.timeoutHours));
   if (valid.fields.run != null) labels.push(RUN_APPROVAL_LABEL);
-  if (permission.kind === 'fires') labels.push(ASKED_ANYWAY_LABEL);
+  if (sentBack) labels.push(ASKED_ANYWAY_LABEL);
   if (aboutSession != null) labels.push(aboutSessionLabel(aboutSession.beadId));
   if (request != null) {
     const link = toLabelFor(request.id);
@@ -1181,6 +1249,7 @@ export async function fileAsk(
       valid.timeoutHours == null
         ? null
         : {fromFlag: valid.timeoutFromFlag, hours: valid.timeoutHours},
+    tryCheckNotRun: tryIt.kind === 'notRun' ? tryIt.why : null,
     unlinkedWhy,
   };
 }
@@ -1350,6 +1419,8 @@ export function describeAskOutcome(
         exitCode: 2,
         lines: [renderChangeRefusal(outcome.commands, style)],
       };
+    case 'onlyToTry':
+      return {exitCode: 2, lines: [renderTryRefusal(outcome.command, style)]};
     case 'checkoutMissing':
       return {
         exitCode: 1,
@@ -1373,31 +1444,29 @@ export function describeAskOutcome(
 
 /**
  * What stderr says of a check that did not run (home-base-8etk4.1 P2,
- * home-base-5igc3.127.3 N7). One line when both were stopped by the same thing,
- * which an unreadable config always is.
+ * home-base-5igc3.127.3 N7, home-base-5igc3.139.1 T8). One line for all that
+ * were stopped by the same thing, which an unreadable config always is.
  */
 function checkNotRunLines(
   outcome: Extract<ThreadAskOutcome, {kind: 'filed'}>,
 ): string[] {
-  const permission = outcome.permissionCheckNotRun ?? null;
-  const change = outcome.changeCheckNotRun ?? null;
-  if (permission != null && permission === change) {
-    return [
-      `thread ask: the permission check did not run, nor did the change check, so the question was filed unchecked: ${oneLine(permission)}`,
-    ];
-  }
-  return [
-    ...(permission == null
-      ? []
-      : [
-          `thread ask: the permission check did not run, so the question was filed unchecked: ${oneLine(permission)}`,
-        ]),
-    ...(change == null
-      ? []
-      : [
-          `thread ask: the change check did not run, so the question was filed without it: ${oneLine(change)}`,
-        ]),
+  const notRun = [
+    {name: 'permission check', why: outcome.permissionCheckNotRun ?? null},
+    {name: 'try check', why: outcome.tryCheckNotRun ?? null},
+    {name: 'change check', why: outcome.changeCheckNotRun ?? null},
   ];
+  const reasons = new Set(
+    notRun.flatMap(({why}) => (why == null ? [] : [why])),
+  );
+  return [...reasons].map((reason) => {
+    const [first, ...others] = notRun
+      .filter(({why}) => why === reason)
+      .map(({name}) => name);
+    const nor = others.map((name) => `, nor did the ${name}`).join('');
+    const how =
+      first === 'change check' ? 'filed without it' : 'filed unchecked';
+    return `thread ask: the ${first} did not run${nor}, so the question was ${how}: ${oneLine(reason)}`;
+  });
 }
 
 /** `thread ask`: validate, file, print, return the exit code. */
@@ -1408,6 +1477,7 @@ export async function runThreadAsk(options: ThreadAskOptions): Promise<number> {
     options.style ??
     outputStyle(
       outcome.kind === 'permissionNotNeeded' ||
+        outcome.kind === 'onlyToTry' ||
         outcome.kind === 'changeNotNamed'
         ? process.stderr
         : process.stdout,

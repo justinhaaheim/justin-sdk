@@ -56,6 +56,8 @@ export interface AskAsTyped {
   /** Refused on a P0, like the three flags about it: `askCommand`'s callers with a P0 leave them out. */
   default?: null | string;
   defaultWaits?: boolean;
+  /** home-base-5igc3.139.1: the try check sends a `--do` question back too. */
+  do?: boolean;
   documents?: readonly string[];
   header: null | string;
   /** home-base-5igc3.127.3: `--no-change '<why>'`. */
@@ -72,9 +74,7 @@ export interface AskAsTyped {
 }
 
 /** The flags of `thread ask` that a printed command leaves out, and why. */
-export const FLAGS_NEVER_PRINTED: Readonly<Record<string, string>> = {
-  do: 'a --do question is never sent back: it is a step for his own hands',
-};
+export const FLAGS_NEVER_PRINTED: Readonly<Record<string, string>> = {};
 
 /** One shell word: single-quoted, so nothing inside it is expanded. */
 function shellWord(value: string): string {
@@ -104,6 +104,7 @@ export function askCommand(
       shellWord(oneLine(ask.question)),
       `--priority ${how.priority}`,
       ...(ask.approve ? ['--approve'] : []),
+      ...(ask.do === true ? ['--do'] : []),
       ...one('header', ask.header),
       ...one('default', ask.default),
       ...(ask.defaultWaits === true ? ['--default-waits'] : []),

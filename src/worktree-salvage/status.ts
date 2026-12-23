@@ -17,6 +17,7 @@
 import {execFileSync} from 'child_process';
 import {basename, dirname, isAbsolute, join, resolve} from 'path';
 
+import {gitEnv, gitTimeLimitMs} from '../git-env';
 import {detectDefaultBranch} from '../repo-status/core';
 
 /** A measurement that either worked or names why it did not. */
@@ -65,15 +66,30 @@ function describeGitError(args: readonly string[], error: unknown): string {
   return `\`${command}\` failed: ${message}`;
 }
 
-/** Run one read-only git command in `cwd`. Never throws. */
-export function runGit(cwd: string, args: readonly string[]): Measured<string> {
+/**
+ * Run one read-only git command in `cwd`. Never throws. `extra.env` is added to
+ * the environment (worktree-retire points GIT_INDEX_FILE at a temporary index),
+ * `extra.timeoutMs` ends a call that asks the network sooner than any other, and
+ * `extra.input` is what a list too long for arguments goes through.
+ */
+export function runGit(
+  cwd: string,
+  args: readonly string[],
+  extra: {
+    env?: Record<string, string>;
+    input?: string;
+    timeoutMs?: number;
+  } = {},
+): Measured<string> {
   try {
     const stdout = execFileSync('git', [...READ_ONLY_GIT_PREFIX, ...args], {
       cwd,
       encoding: 'utf-8',
-      env: {...process.env, GIT_OPTIONAL_LOCKS: '0'},
+      env: gitEnv({...extra.env, GIT_OPTIONAL_LOCKS: '0'}),
+      ...(extra.input == null ? {} : {input: extra.input}),
       maxBuffer: MAX_BUFFER,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [extra.input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      timeout: extra.timeoutMs ?? gitTimeLimitMs(),
     });
     return {ok: true, value: stdout};
   } catch (error) {
@@ -93,9 +109,10 @@ export function runGitBuffer(
   try {
     const stdout = execFileSync('git', [...READ_ONLY_GIT_PREFIX, ...args], {
       cwd,
-      env: {...process.env, GIT_OPTIONAL_LOCKS: '0'},
+      env: gitEnv({GIT_OPTIONAL_LOCKS: '0'}),
       maxBuffer: MAX_BUFFER,
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: gitTimeLimitMs(),
     });
     return {ok: true, value: stdout};
   } catch (error) {

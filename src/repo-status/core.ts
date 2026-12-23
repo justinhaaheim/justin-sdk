@@ -31,6 +31,7 @@ import type {
 
 import {execFileSync} from 'child_process';
 
+import {gitEnv, gitTimeLimitMs} from '../git-env';
 import {revParseBatchArgs, splitRevParseBatch} from '../git-rev-parse-batch';
 
 const DEFAULT_SINCE_DAYS = 30;
@@ -82,7 +83,13 @@ export function isArchiveRef(tip: {
 /** Run git with argv (never a shell string), returning null on any failure. */
 function gitArgv(argv: string[], cwd: string): string | null {
   try {
-    return execFileSync('git', argv, {cwd, encoding: 'utf-8', stdio: 'pipe'});
+    return execFileSync('git', argv, {
+      cwd,
+      encoding: 'utf-8',
+      env: gitEnv(),
+      stdio: 'pipe',
+      timeout: gitTimeLimitMs(),
+    });
   } catch {
     return null;
   }

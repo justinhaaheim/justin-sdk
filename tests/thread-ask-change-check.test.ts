@@ -453,6 +453,7 @@ describe('the printed commands', () => {
         context: ['It is short.'],
         default: 'I wait.',
         defaultWaits: true,
+        do: true,
         documents: ['rule.md'],
         header: 'Shed',
         noChange: 'It is a rename.',
