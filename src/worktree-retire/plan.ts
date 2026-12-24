@@ -43,6 +43,8 @@ import {linksArgv, readMachine} from './in-use';
 import {assertUnderInterlock} from './interlock';
 import {homeFor, stateDir} from './places';
 import {MAX_READERS, readAll} from './readers';
+import {isArchiving} from './settings';
+import {type GoingFiles, whatGoes} from './what-goes';
 
 /** 6 since home-base-qxz04.31.8: the worktrees inside each one, and how big a held path is. */
 export const PLAN_SCHEMA_VERSION = 7;
@@ -119,16 +121,23 @@ function transcriptsSummary(evidence: WorktreeEvidence): string {
   return `${evidence.transcripts.dir}\n(${count}, left in place)`;
 }
 
-function classesSummary(evidence: WorktreeEvidence): string[] {
-  if (evidence.ignored?.ok !== true) return [];
-  const {declared, tmp} = evidence.ignored.value;
-  return [...tmp, ...declared].map(
-    (folder) =>
-      `${folder.path}: ${formatCount(folder.files, 'file')}, ${formatBytes(folder.bytes)}`,
-  );
+/** `archived` where the user config lets the archive be made (archiveRoot). */
+function classesSummary(
+  evidence: WorktreeEvidence,
+  archiving: boolean,
+): {label: string; value: string}[] {
+  const goes = whatGoes(evidence, archiving);
+  const words = (label: string) => (one: GoingFiles) => ({
+    label,
+    value: `${one.path}: ${one.files == null ? 'an unknown number of files' : formatCount(one.files, 'file')}${one.bytes == null ? '' : `, ${formatBytes(one.bytes)}`}`,
+  });
+  return [
+    ...goes.archived.map(words('archived')),
+    ...goes.lost.map(words('not saved')),
+  ];
 }
 
-function recordFields(evidence: WorktreeEvidence) {
+function recordFields(evidence: WorktreeEvidence, archiving: boolean) {
   const fields = [
     {label: 'path', value: evidence.path},
     {
@@ -166,9 +175,7 @@ function recordFields(evidence: WorktreeEvidence) {
   }
   for (const note of evidence.notes) fields.push({label: 'note', value: note});
   if (evidence.verdict === 'held') return fields;
-  for (const line of classesSummary(evidence)) {
-    fields.push({label: 'not saved', value: line});
-  }
+  fields.push(...classesSummary(evidence, archiving));
   fields.push({label: 'beads', value: beadsSummary(evidence)});
   if (evidence.submodules?.ok === true) {
     for (const state of evidence.submodules.value) {
@@ -183,9 +190,13 @@ function recordFields(evidence: WorktreeEvidence) {
   return fields;
 }
 
-function renderRecord(evidence: WorktreeEvidence, style: OutputStyle): string {
+function renderRecord(
+  evidence: WorktreeEvidence,
+  style: OutputStyle,
+  archiving: boolean,
+): string {
   const title = `${' '.repeat(stepColumn(0))}${paint(evidence.name, ['bold'], style.color)}`;
-  return `${title}\n${fieldLines(recordFields(evidence), {
+  return `${title}\n${fieldLines(recordFields(evidence, archiving), {
     color: style.color,
     indent: stepColumn(1),
     labelWidth: 14,
@@ -226,7 +237,12 @@ export function renderPlan(
   plan: Plan,
   planFile: string | null,
   style: OutputStyle,
-  options: {countsOnly?: boolean; eligibleOnly?: boolean} = {},
+  options: {
+    /** Whether tmp/ and what is accepted are archived first (archiveRoot). */
+    archiving: boolean;
+    countsOnly?: boolean;
+    eligibleOnly?: boolean;
+  },
 ): string {
   const all = planWorktrees(plan);
   const [only, ...others] = plan.repos;
@@ -295,7 +311,7 @@ export function renderPlan(
       header(`${title}: ${group.length}`, emoji),
       ...(group.length === 0
         ? [`${' '.repeat(stepColumn(0))}none`]
-        : group.map((w) => renderRecord(w, style))),
+        : group.map((w) => renderRecord(w, style, options.archiving))),
     );
   }
   return spacedList(blocks);
@@ -532,7 +548,7 @@ export async function runPlanCommand(
   await io.stdout(
     args.json === true
       ? `${JSON.stringify(plan.value)}\n`
-      : `${renderPlan(plan.value, file, io.stdoutStyle, {countsOnly: everyRepo})}\n`,
+      : `${renderPlan(plan.value, file, io.stdoutStyle, {archiving: isArchiving(io.env), countsOnly: everyRepo})}\n`,
   );
   if (reportFile == null) return 0;
   const {writeReport} = await import('./report');

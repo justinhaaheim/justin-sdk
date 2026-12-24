@@ -5,7 +5,8 @@
  *
  *   1. take the repo's run lock, or refuse;
  *   2. read every check; differs from the plan it came from, or held: leave it;
- *   3. claim a record folder; save what must be saved, each copy verified;
+ *   3. claim a record folder; save what must be saved, and archive tmp/ and what was
+ *      accepted (archive.ts), each copy verified;
  *   4. write the record, state `removing`, with how to bring the worktree back;
  *   5. read every check AGAIN, and compare the copies with their sources again;
  *   6. clear a dead session's lock;
@@ -42,6 +43,7 @@ import {SDK_LATEST} from '../sdk-invocation';
 import {INDEX_DIR} from '../worktree-salvage/manifest';
 import {runGit} from '../worktree-salvage/status';
 import {decide, type Decision, type Verdict} from './accept';
+import {archiveOutlook} from './archive';
 import {RETIRED_REFS} from './commits';
 import {
   type FoundFile,
@@ -72,7 +74,7 @@ import {
 } from './remove';
 import {takeRunLock} from './run-lock';
 import {type Kept, saveWorktree, type SavingSeams, stillSaved} from './saving';
-import {repoHolding} from './settings';
+import {archiveRoot, repoHolding} from './settings';
 import {stepsFor} from './what-goes';
 
 export type Step = 'checked' | 'recorded' | 'removed' | 'saved' | 'unlocked';
@@ -119,11 +121,15 @@ export type Outcome =
       record: string | null;
     }
   | {
+      /** The folder its tmp/ and accepted files are in; null when there were none. */
+      archive: string | null;
       evidence: WorktreeEvidence;
       forced: string | null;
       kind: 'removed';
       name: string;
       record: string;
+      /** What went wrong and does not matter to the worktree. */
+      remarks: string[];
     }
   | {kind: 'would remove'; name: string; steps: string[]};
 
@@ -172,6 +178,12 @@ function restoreCommands(
     evidence.submodules.value.some((state) => state.initialized)
   ) {
     commands.push(`git -C ${at} submodule update --init --recursive`);
+  }
+  if (saved.archive != null) {
+    // -c: clones again, so that it takes no space. Its folders keep their dates.
+    commands.push(
+      `cp -cRp ${quoted(`${join(saved.archive.folder, 'files')}/.`)} ${quoted(`${evidence.path}/`)}`,
+    );
   }
   if (saved.native != null) {
     commands.push(
@@ -240,13 +252,19 @@ function notBroughtBack(
  */
 function filesNotSaved(
   evidence: WorktreeEvidence,
+  /** What is in the archive. */
+  archived: ReadonlySet<string>,
 ): Measured<RetireRecord['notSaved']> {
   if (evidence.ignored?.ok !== true) {
     return {error: 'the ignored files were not listed', ok: false};
   }
-  const {beads, declared, held, rebuildable, tmp} = evidence.ignored.value;
+  const {beads, declared, held, keys, rebuildable, tmp} =
+    evidence.ignored.value;
+  const isKey = new Set(keys?.map((file) => file.path));
   const copied = new Set([
-    ...evidence.ignored.value.copied.map((file) => file.path),
+    ...evidence.ignored.value.copied
+      .map((file) => file.path)
+      .filter((path) => !isKey.has(path)),
     ...(evidence.beads?.ok === true
       ? evidence.beads.value.map((file) => file.path)
       : []),
@@ -264,6 +282,9 @@ function filesNotSaved(
   const all = [
     ...tmp.flatMap((folder) => folder.list),
     ...rebuildable.flatMap((folder) => folder.list),
+    ...(evidence.submodules?.ok === true
+      ? evidence.submodules.value.flatMap((state) => state.results ?? [])
+      : []),
     ...files.map((file) => ({
       bytes: file.bytes,
       date: new Date(file.mtimeMs).toISOString(),
@@ -273,7 +294,9 @@ function filesNotSaved(
   // Once each: a repository can lie in a folder that is listed as well.
   return {
     ok: true,
-    value: [...new Map(all.map((file) => [file.path, file])).values()],
+    value: [...new Map(all.map((file) => [file.path, file])).values()].filter(
+      (file) => !archived.has(file.path),
+    ),
   };
 }
 
@@ -331,10 +354,11 @@ function read(target: FinishTarget, options: FinishOptions): ReadAgain {
   };
 }
 
-/** Steps 3 to 9. The lock is held. */
+/** Steps 3 to 9. The lock is held. `archive`: where, or null when it is off. */
 function removeRead(
   target: FinishTarget,
   options: FinishOptions,
+  archive: string | null,
   first: Reading,
   decision: Extract<Decision, {go: true}>,
 ): Outcome {
@@ -407,6 +431,7 @@ function removeRead(
     const saved = saveWorktree(
       evidence,
       {
+        archive: archive == null ? null : {repoName, root: archive, stamp},
         beads: join(
           beadsBackupsDir(env),
           repoName,
@@ -427,7 +452,8 @@ function removeRead(
   }
   after('saved');
 
-  const notSaved = filesNotSaved(evidence);
+  const archived = kept.archive?.made ?? null;
+  const notSaved = filesNotSaved(evidence, archived?.paths ?? new Set());
   if (!notSaved.ok) return failed('record', notSaved.error);
   const written: RetireRecord = {
     accepted: decision.accepted,
@@ -523,23 +549,35 @@ function removeRead(
   }
   return problem == null
     ? {
+        archive: archived?.folder ?? null,
         evidence: second,
         forced: removed.forced,
         kind: 'removed',
         name,
         record: place.file,
+        remarks:
+          archived?.indexProblem == null
+            ? []
+            : [
+                `the list of the archive could not be written, and the archive itself is whole: ${archived.indexProblem}`,
+              ],
       }
     : {kind: 'failed', name, reason: problem, record: place.file};
 }
 
 /**
- * The record, the log and the beads copies must outlive the worktree and the
- * repo (B1): null when each lies outside both, else the reason.
+ * The record, the log, the beads copies and the archive must outlive the worktree and
+ * the repo (B1): null when each lies outside both, else the reason.
  */
-function placeProblem(env: CommandIo['env'], repoRoot: string): string | null {
+function placeProblem(
+  env: CommandIo['env'],
+  repoRoot: string,
+  archive: string | null,
+): string | null {
   for (const [what, folder] of [
     ['the state folder', stateDir(env)],
     ['the folder for beads copies', beadsBackupsDir(env)],
+    ...(archive == null ? [] : [['the archive', archive] as const]),
   ] as const) {
     let real = resolve(folder);
     while (!existsSync(real)) real = dirname(real);
@@ -592,7 +630,10 @@ export function finishOne(
         'its folder is gone: something removed or moved it since the plan was made',
       );
     }
-    const place = placeProblem(options.env, target.repoRoot);
+    const archive = archiveRoot(options.env);
+    if (!archive.ok) return left(archive.error);
+    if (archive.value != null) assertUnderInterlock(archive.value);
+    const place = placeProblem(options.env, target.repoRoot, archive.value);
     if (place != null) return left(place);
     if (!options.dryRun) {
       const lock = takeRunLock(stateDir(options.env), target.repoRoot);
@@ -630,9 +671,28 @@ export function finishOne(
       options.verdicts,
     );
     if (!decision.go) return left(...decision.reasons);
-    return options.dryRun
-      ? {kind: 'would remove', name, steps: stepsFor(evidence, decision)}
-      : removeRead(target, options, first.value, decision);
+    if (!options.dryRun) {
+      return removeRead(target, options, archive.value, first.value, decision);
+    }
+    const outlook =
+      archive.value == null
+        ? null
+        : archiveOutlook(
+            evidence,
+            {repoName, root: archive.value},
+            options.seams,
+          );
+    if (outlook?.ok === false) return broke(outlook.error);
+    return {
+      kind: 'would remove',
+      name,
+      steps: stepsFor(
+        evidence,
+        decision,
+        archive.value != null,
+        outlook?.value ?? null,
+      ),
+    };
   } catch (error) {
     if (isInterlockRefusal(error)) throw error;
     const reason = `something broke: ${messageOf(error)}`;

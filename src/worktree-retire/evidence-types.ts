@@ -144,12 +144,19 @@ export const IgnoredSchema = z.object({
     z.object({
       bytes: z.number().nullable(),
       detail: z.string(),
+      /** As in a tmp/; not there when it was not read, or in an older plan. */
+      digest: z.string().optional(),
       files: z.number().nullable(),
       path: z.string(),
     }),
   ),
   /** Every file equals the main checkout's file at the same path. */
   identical: z.array(z.string()),
+  /**
+   * Files that can hold keys, in what would be archived (A2): never copied there. Not
+   * in a plan or a record from before home-base-qxz04.31.12.
+   */
+  keys: z.array(ListedFileSchema).optional(),
   /**
    * `why` is the evidence beside it. `list` names the test results in it. What a
    * person may have written there is in `copied`.
@@ -183,7 +190,14 @@ export const SubmoduleSchema = z.object({
   detail: z.string(),
   head: z.string().nullable(),
   initialized: z.boolean(),
+  /** With `plan --idle`: the newest file read in it, below the worktree root (C14). */
+  newest: z.object({ms: z.number(), what: z.string()}).optional(),
   path: z.string(),
+  /**
+   * The test results in its folders that can be made again, below the worktree root:
+   * they go unsaved. Not there without any, nor before home-base-qxz04.31.13.
+   */
+  results: z.array(ListedFileSchema).optional(),
   /** Files in the folder of a submodule nobody initialised: git never names them. */
   strays: z.array(z.string()),
   /** Initialized, clean, pushed, and nothing ignored inside that would hold. */
@@ -301,6 +315,18 @@ function listOrNone(items: readonly string[]): string {
   return items.length === 0 ? 'none' : items.join('\n');
 }
 
+function resultLines(files: readonly ListedFile[]): string[] {
+  return files.map((file) => `${file.path} ${file.bytes} ${file.date}`);
+}
+
+/** The submodules, in lines that are equal only while each is as it was read. */
+export function submoduleLines(states: readonly SubmoduleState[]): string[] {
+  return states.flatMap((state) => [
+    `${state.path} at ${state.head ?? '?'}: ${state.detail}`,
+    ...resultLines(state.results ?? []),
+  ]);
+}
+
 function folders(items: readonly FolderFacts[]): string {
   return listOrNone(
     items.map((item) => `${item.path} ${item.files} files ${item.digest}`),
@@ -336,9 +362,7 @@ export function recheckKey(evidence: WorktreeEvidence): Record<string, string> {
     'ignored, not saved': show(evidence.ignored, (classes) =>
       listOrNone([
         folders([...classes.tmp, ...classes.declared]),
-        ...classes.rebuildable.flatMap((entry) =>
-          entry.list.map((file) => `${file.path} ${file.bytes} ${file.date}`),
-        ),
+        ...classes.rebuildable.flatMap((entry) => resultLines(entry.list)),
       ]),
     ),
     path: evidence.path,
@@ -347,11 +371,7 @@ export function recheckKey(evidence: WorktreeEvidence): Record<string, string> {
     ),
     'reflog-only commits': show(evidence.reflogOnly, listOrNone),
     submodules: show(evidence.submodules, (states) =>
-      listOrNone(
-        states.map(
-          (state) => `${state.path} at ${state.head ?? '?'}: ${state.detail}`,
-        ),
-      ),
+      listOrNone(submoduleLines(states)),
     ),
     uncommitted: show(evidence.uncommitted, listOrNone),
   };

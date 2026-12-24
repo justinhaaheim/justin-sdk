@@ -170,6 +170,7 @@ describe('M1: a ref for the newest of what must be kept, and for nothing else', 
     const saved = saveWorktree(
       {...evidence, reflogTips: evidence.reflogTips?.slice(1) ?? null},
       {
+        archive: null,
         beads: join(w.sb.path, 'beads'),
         folder,
         gitDir: privateDir(w),

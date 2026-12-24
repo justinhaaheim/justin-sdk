@@ -31,7 +31,9 @@ const TESTS = [
       '-fourth-review',
       '-fifth-review',
       '-sixth-review',
+      '-archive',
       '-backlog',
+      '-submodules',
       '',
     ],
   ].map((part) => `tests/worktree-retire${part}.test.ts`),
@@ -95,6 +97,10 @@ const TRUTH = 'src/worktree-retire/record-truth.ts';
 const RESTORE = 'src/worktree-salvage/restore.ts';
 const VERIFY = 'src/worktree-salvage/verify.ts';
 const NAMES = 'src/worktree-retire/names.ts';
+const ARCHIVE = 'src/worktree-retire/archive.ts';
+const INDEX = 'src/worktree-retire/archive-index.ts';
+const KEYS = 'src/worktree-retire/key-files.ts';
+const FACTS = 'src/worktree-retire/report-facts.ts';
 
 const CONTROLS: Control[] = [
   {
@@ -285,8 +291,8 @@ const CONTROLS: Control[] = [
   // C8
   {
     file: GIT_STATE,
-    find: 'for (const entry of classes.held) {',
-    replace: 'for (const entry of classes.held.slice(99)) {',
+    find: 'for (const {detail} of read.holds) {',
+    replace: 'for (const {detail} of read.holds.slice(99)) {',
     tag: 'sub-ignored',
   },
   {
@@ -619,7 +625,7 @@ const CONTROLS: Control[] = [
     file: 'src/worktree-retire/report-facts.ts',
     find: 'if (mine == null || !sameSize.some((other) => hash(other) === mine)) {',
     replace: 'if (mine == null) {',
-    says: 'without a copy: 1 of 2',
+    says: 'main folder: 1 of 2',
     tag: 'media',
   },
   {
@@ -2119,6 +2125,340 @@ const CONTROLS: Control[] = [
     find: '        installPath: z.string(),\n',
     replace: '',
     tag: 'plugin-shape',
+  },
+  // ── The archive of tmp/ and accepted files (home-base-qxz04.31.12) ──────────
+  {
+    // Nothing is archived, and the record says so: the files are simply gone.
+    file: FINISH,
+    find: 'archive: archive == null ? null : {repoName, root: archive, stamp},',
+    replace: 'archive: null,',
+    says: 'toMatchObject',
+    tag: 'archive-lists',
+  },
+  {
+    file: ARCHIVE,
+    find: '    ...holds.map(repositoryOf).filter((path) => path != null),\n',
+    replace: '',
+    says: 'Expected: > 5',
+    tag: 'archive-repo',
+  },
+  {
+    file: SAVING,
+    find: '    if (!made.ok) return made;\n    archive = {made: made.value};\n    if (made.value != null) {',
+    replace:
+      '    archive = made.ok ? {made: made.value} : null;\n    if (made.ok && made.value != null) {',
+    says: REMOVED,
+    tag: 'archive-clone',
+  },
+  {
+    file: ARCHIVE,
+    find: 'if (sha256OfFile(join(files, rel)) !== sum) {',
+    replace: 'if (sum === "") {',
+    says: 'does not match its original',
+    tag: 'archive-sum',
+  },
+  {
+    file: ARCHIVE,
+    find: 'if (stateOf(originalsOf(evidence).entries) !== stateOf(entries)) {',
+    replace: 'if (entries.length < 0) {',
+    says: 'changed while they were being archived',
+    tag: 'archive-meanwhile',
+  },
+  {
+    file: ARCHIVE,
+    find: 'if (unlike.length > 0) {',
+    replace: 'if (unlike.length < 0) {',
+    says: REMOVED,
+    tag: 'archive-dates',
+  },
+  {
+    file: ARCHIVE,
+    find: 'return free < ARCHIVE_MIN_FREE',
+    replace: 'return free < 0',
+    says: REMOVED,
+    tag: 'archive-space',
+  },
+  {
+    // The file is left out of the sums, so nothing reads it.
+    file: ARCHIVE,
+    find: ".filter((entry) => entry.kind === 'file')\n      .map(({rel}) => [rel, sha256OfFile(join(root, rel))]),",
+    replace:
+      ".filter((entry) => entry.kind === 'file' && entry.mode !== 0)\n      .map(({rel}) => [rel, sha256OfFile(join(root, rel))]),",
+    says: 'Expected to contain: "could not be read"',
+    tag: 'archive-unread',
+  },
+  {
+    file: ARCHIVE,
+    find: "if (process.platform !== 'darwin') {",
+    replace: "if (process.platform === 'win32') {",
+    says: REMOVED,
+    tag: 'archive-mac',
+  },
+  {
+    file: SAVING,
+    find: '    problems.push(...archiveDiffers(kept.archive.made, now));\n',
+    replace: '',
+    says: REMOVED,
+    tag: 'archive-right-before',
+  },
+  {
+    file: REMOVE,
+    find: "(held) ${entry.digest ?? 'not read'}`",
+    replace: '(held)`',
+    says: REMOVED,
+    tag: 'archive-held-digest',
+  },
+  {
+    file: FINISH,
+    find: "    ...(archive == null ? [] : [['the archive', archive] as const]),\n",
+    replace: '',
+    says: REMOVED,
+    tag: 'archive-place',
+  },
+  {
+    file: SETTINGS,
+    find: 'return isAbsolute(folder)',
+    replace: "return folder !== ''",
+    says: 'is refused',
+    tag: 'archive-place',
+  },
+  {
+    file: FINISH,
+    find: '    if (archive.value != null) assertUnderInterlock(archive.value);\n',
+    replace: '',
+    says: 'Received promise that resolved',
+    tag: 'archive-interlock',
+  },
+  {
+    file: ARCHIVE,
+    find: '  assertUnderInterlock(root);\n',
+    replace: '',
+    says: 'Received function did not throw',
+    tag: 'archive-interlock-look',
+  },
+  {
+    file: ARCHIVE,
+    find: 'if (differences(entries, sums, folder).length === 0) return folder;',
+    replace: 'if (folder === "") return folder;',
+    says: 'Received: "2 archive"',
+    tag: 'archive-once',
+  },
+  {
+    file: ARCHIVE,
+    find: '      .filter((shape) => !theirs.has(shape))\n',
+    replace: '      .filter(() => false)\n',
+    says: 'Expected: "null"',
+    tag: 'archive-more',
+  },
+  {
+    file: ARCHIVE,
+    find: '      .filter((shape) => !mine.has(shape))\n',
+    replace: '      .filter(() => false)\n',
+    says: 'Expected: "null"',
+    tag: 'archive-fewer',
+  },
+  {
+    file: ARCHIVE,
+    find: '.filter(([rel, sum]) => sums.get(rel) !== sum)',
+    replace: '.filter(() => false)',
+    says: 'Expected: "null"',
+    tag: 'archive-byte',
+  },
+  {
+    file: ARCHIVE,
+    find: "if (name.endsWith('.partial') || !existsSync",
+    replace: 'if (!existsSync',
+    says: 'Expected: "null"',
+    tag: 'archive-unfinished',
+  },
+  {
+    file: KEYS,
+    find: 'if (found.length === 0 || found[0]?.rel === path) continue;',
+    replace: 'if (found.length >= 0) continue;',
+    tag: 'archive-key',
+  },
+  {
+    file: ARCHIVE,
+    find: ').filter((entry) => !keys.has(entry.rel));',
+    replace: ');',
+    says: 'tmp/repo/.env',
+    tag: 'archive-key-out',
+  },
+  {
+    file: SAVING,
+    find: '(file) => !keys.has(file.path),',
+    replace: '() => keys != null,',
+    says: 'cert.p12',
+    tag: 'archive-key-native',
+  },
+  {
+    file: KEYS,
+    find: '    !sameAsMain(root, mainRoot, file);',
+    replace: '    mainRoot !== root;',
+    says: 'Expected: ""',
+    tag: 'archive-key-main',
+  },
+  {
+    file: KEYS,
+    find: 'return KEY_NAME.test(name) && !NO_KEY.test(name);',
+    replace: 'return KEY_NAME.test(name) || NO_KEY.test(name);',
+    says: 'Expected: ""',
+    tag: 'archive-key-sample',
+  },
+  {
+    file: SETTINGS,
+    find: 'if (settings.ok && !settings.value.archiveTmp) return',
+    replace: 'if (!settings.ok) return',
+    says: 'Expected  - 1',
+    tag: 'archive-knob',
+  },
+  {
+    file: SETTINGS,
+    find: 'if (settings.ok && !settings.value.archiveTmp) return',
+    replace: 'if (!settings.ok || !settings.value.archiveTmp) return',
+    says: 'Expected  - 1',
+    tag: 'archive-knob-unread',
+  },
+  {
+    file: SETTINGS,
+    find: 'archiveTmp: own?.archiveTmp !== false,',
+    replace: 'archiveTmp: true,',
+    says: 'Expected: null',
+    tag: 'archive-off',
+  },
+  {
+    file: FINISH,
+    find: '    if (!options.dryRun) {\n      return removeRead(',
+    replace: '    if (options.stamp != null) {\n      return removeRead(',
+    says: 'archive first: 3 files',
+    tag: 'archive-dry',
+  },
+  {
+    file: PAGE,
+    find: '    ...archiveLines(row),\n',
+    replace: '',
+    says: 'Archived first, in',
+    tag: 'archive-page',
+  },
+  {
+    file: FACTS,
+    find: 'Math.max(0, all.value - kept.value)',
+    replace: 'Math.max(0, all.value)',
+    says: 'Expected to not contain: "MB"',
+    tag: 'archive-freed',
+  },
+  {
+    file: HISTORY,
+    find: '...(saved.archive == null\n',
+    replace: '...(saved.archive != null\n',
+    says: 'Expected to contain: ",in/',
+    tag: 'archive-log',
+  },
+  {
+    file: INDEX,
+    find: 'problems.push(`${folder}/archive.json does not read',
+    replace: 'void (`${folder}/archive.json does not read',
+    says: 'app/odd/broken/archive.json does not read',
+    tag: 'archive-index',
+  },
+  {
+    file: INDEX,
+    find: "if (existsSync(page) && !readFileSync(page, 'utf-8').includes(MARKER)) {",
+    replace: "if (page === '') {",
+    says: 'no such file',
+    tag: 'archive-aside',
+  },
+  {
+    file: KEYS,
+    find: ".filter((entry) => !entry.path.endsWith('/') && isKeyFile(entry.path))",
+    replace: '.filter(() => false)',
+    says: 'Lost for good: .env.local 1 file',
+    tag: 'archive-old-key',
+  },
+  {
+    file: TYPES,
+    find: 'keys: z.array(ListedFileSchema).optional(),',
+    replace: 'keys: z.array(ListedFileSchema),',
+    says: 'is not a worktree-retire plan',
+    tag: 'archive-old-plan',
+  },
+  {
+    file: RECORD,
+    find: '    .object({bytes: z.number(), files: z.number(), folder: z.string()})\n    .nullable()\n    .default(null),',
+    replace:
+      '    .object({bytes: z.number(), files: z.number(), folder: z.string()})\n    .nullable(),',
+    says: 'is not a record',
+    tag: 'archive-old-record',
+  },
+  // What git ignores inside a submodule (home-base-qxz04.31.13)
+  ...[
+    {tag: 'sub-native'},
+    {says: 'Expected: true\nReceived: false', tag: 'sub-native-finish'},
+  ].map((control) => ({
+    file: GIT_STATE,
+    find: 'for (const {detail} of read.holds) {',
+    // As it was: only the holds about a held path, which are those with a key.
+    replace:
+      'for (const {detail} of read.holds.filter((one) => one.acceptKey != null)) {',
+    ...control,
+  })),
+  {
+    file: REMOVE,
+    find: 'if (submodules.length > 0) {',
+    replace: 'if (submodules.length > 99) {',
+    says: 'Expected: true\nReceived: false',
+    tag: 'sub-last-look',
+  },
+  {
+    file: GIT_STATE,
+    find: 'claudeMade: false,',
+    replace: 'claudeMade: true,',
+    tag: 'sub-tmp',
+  },
+  {
+    file: GIT_STATE,
+    find: 'beadsAreCopied: false,',
+    replace: 'beadsAreCopied: true,',
+    tag: 'sub-beads',
+  },
+  {
+    file: GIT_STATE,
+    find: 'declared: {ok: true, value: []},',
+    replace: "declared: {ok: true, value: ['artifacts/']},",
+    tag: 'sub-declared',
+  },
+  {
+    file: GOES,
+    find: 'list: results,',
+    replace: 'list: results.slice(99),',
+    says: 'Expected to contain: "delete sub/ (1 files)',
+    tag: 'sub-results',
+  },
+  {
+    file: FINISH,
+    find: '(state) => state.results ?? [])',
+    replace: '(state) => state.results?.slice(99) ?? [])',
+    says: 'Expected to contain: "sub/ios/build/Run.xcresult"',
+    tag: 'sub-results-record',
+  },
+  {
+    file: TYPES,
+    find: '...resultLines(state.results ?? []),',
+    replace: '',
+    says: 'Expected: true\nReceived: false',
+    tag: 'sub-results-recheck',
+  },
+  {
+    file: EVIDENCE,
+    find: 'submodules.value.map((state) => state.newest)',
+    replace: 'submodules.value.slice(99).map((state) => state.newest)',
+    tag: 'sub-idle',
+  },
+  {
+    file: GIT_STATE,
+    find: '        forIdle,\n        ignored: status.value.ignored,',
+    replace: '        ignored: status.value.ignored,',
+    tag: 'sub-idle',
   },
 ];
 

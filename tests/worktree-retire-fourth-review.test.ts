@@ -35,6 +35,7 @@ import {
 } from './worktree-retire-fixtures';
 import {
   app,
+  archiveOff,
   finish,
   heldBy,
   io,
@@ -391,6 +392,7 @@ describe('K7 and K8: the page says what goes', () => {
   test('[NC-row-remote] [NC-row-repo] [NC-row-lost] [NC-row-step] every row says what is not merged, what lies inside, what is lost and what is done first', async () => {
     const w = world();
     const verdict = await full(w);
+    archiveOff(w);
     const page = await pageOf(w, await planFile(w), [verdict]);
     const row = page.row('primary/done');
     expect(row).toContain('Not merged. Its commits are only on the remote');
@@ -409,6 +411,7 @@ describe('K7 and K8: the page says what goes', () => {
   test('[NC-dry-run] the dry run of finish names the same', async () => {
     const w = world();
     const verdict = await full(w);
+    archiveOff(w);
     const {text} = await finish(w, {
       accept: [`primary/done=${verdict.key ?? ''}`],
       dryRun: true,

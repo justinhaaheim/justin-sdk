@@ -471,6 +471,14 @@ export async function runLogCommand(
       ]
         .filter((path) => path != null)
         .map((path) => ({label: 'saved', value: path})),
+      ...(saved.archive == null
+        ? []
+        : [
+            {
+              label: 'archived',
+              value: `${formatCount(saved.archive.files, 'file')}, ${formatBytes(saved.archive.bytes)}, in ${saved.archive.folder}`,
+            },
+          ]),
       ...(saved.refs.length > 0 && record.evidence.reflogOnly?.ok === true
         ? [
             {

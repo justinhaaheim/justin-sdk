@@ -85,6 +85,16 @@ export function switchOn(
   );
 }
 
+/** What the user config says already, and that nothing is archived first (A9). */
+export function archiveOff(w: World): void {
+  const file = join(w.sb.path, 'config/justin-sdk/config.json');
+  const config = JSON.parse(readFileSync(file, 'utf-8')) as {
+    componentConfig: {'worktree-retire': Record<string, unknown>};
+  };
+  config.componentConfig['worktree-retire'].archiveTmp = false;
+  write(w.sb.path, 'config/justin-sdk/config.json', JSON.stringify(config));
+}
+
 /** The user config calls these folders generated, so they may go. */
 export function declare(w: World, folders: string[]): void {
   write(
@@ -105,8 +115,11 @@ export function openBead(w: World, notes: string): void {
 }
 
 /** `sub` in main and in the worktree's tree, not initialised there. Returns its remote. */
-export function withSubmodule(w: World): string {
-  const source = initRepo(w.sb, 'sub-src', {'s.txt': 's\n'});
+export function withSubmodule(
+  w: World,
+  files: Record<string, string> = {},
+): string {
+  const source = initRepo(w.sb, 'sub-src', {'s.txt': 's\n', ...files});
   const bare = join(w.sb.path, 'sub.git');
   git(w.sb.path, ['clone', '-q', '--bare', source, bare]);
   const before = process.env.GIT_ALLOW_PROTOCOL;
@@ -287,12 +300,15 @@ export async function pageOf(w: World, plan: string, verdicts: Verdict[] = []) {
   return {code, html, row, text: captured.text()};
 }
 
-/** Remove the world's worktree with its change accepted. */
-export async function removeIt(w: World): Promise<RetireRecord> {
-  switchOn(w);
+/** Remove the world's worktree with whatever holds it accepted. */
+export async function removeIt(
+  w: World,
+  own: Record<string, unknown> = {},
+): Promise<RetireRecord> {
+  switchOn(w, undefined, {remove: true, ...own});
   const {acceptKey} = await evidenceOf(w);
   const {text} = await finish(w, {
-    accept: [`primary/done=${acceptKey ?? 'none'}`],
+    accept: acceptKey == null ? [] : [`primary/done=${acceptKey}`],
   });
   if (existsSync(w.wt)) throw new Error(`not removed: ${text}`);
   return recordOf(w, 'done').record;

@@ -7,6 +7,8 @@
  * Negative controls (recorded on home-base-5igc3.95.1): dropping the `isOpen`
  * filter in openQuestionItems fails "lists only open questions"; treating
  * tree problems as tracked fails "an unreadable export is a failure".
+ * home-base-5igc3.95.2 (D12): reading `mayor` as false whatever the labels
+ * fails "a session bead labelled session-role:mayor is a mayor".
  */
 
 import type {SessionTree, TreeIssue} from '../src/thread/session-tree';
@@ -189,9 +191,33 @@ describe('outcomeOfTree', () => {
   test('a readable tree is tracked', () => {
     expect(outcomeOfTree(SESSION, tree({session: SESSION_ISSUE}))).toEqual({
       kind: 'tracked',
+      mayor: false,
       questions: [],
       sessionId: SESSION,
     });
+  });
+
+  test('D12: the mayor mark comes from the session bead’s labels', () => {
+    const mayor = outcomeOfTree(
+      SESSION,
+      tree({
+        session: {
+          ...SESSION_ISSUE,
+          labels: [`sid:${SESSION}`, 'session-role:mayor'],
+        },
+      }),
+    );
+    expect(mayor.kind === 'tracked' && mayor.mayor).toBe(true);
+    const conductor = outcomeOfTree(
+      SESSION,
+      tree({
+        session: {
+          ...SESSION_ISSUE,
+          labels: [`sid:${SESSION}`, 'session-role:conductor'],
+        },
+      }),
+    );
+    expect(conductor.kind === 'tracked' && conductor.mayor).toBe(false);
   });
 });
 
@@ -206,7 +232,13 @@ describe('questionsJsonOf and questionsTextOf', () => {
       JSON.parse(
         questionsJsonOf({kind: 'untracked', sessionId: SESSION}) ?? '',
       ),
-    ).toEqual({ok: true, questions: [], sessionId: SESSION, tracked: false});
+    ).toEqual({
+      mayor: false,
+      ok: true,
+      questions: [],
+      sessionId: SESSION,
+      tracked: false,
+    });
   });
 });
 
@@ -347,11 +379,46 @@ describe('runThreadQuestions', () => {
     const result = run(env, '11111111-2222-4333-8444-555555555555');
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
+      mayor: false,
       ok: true,
       questions: [],
       sessionId: '11111111-2222-4333-8444-555555555555',
       tracked: false,
     });
+  });
+
+  test('D12: a session bead labelled session-role:mayor is a mayor; one without is not', () => {
+    const marked = fixture([
+      exportLine({
+        id: SESSION_BEAD,
+        issue_type: 'task',
+        labels: [`sid:${SESSION}`, 'session-role:mayor'],
+        title: 'the session',
+      }),
+    ]);
+    const mayor = run(marked.env, SESSION);
+    expect(mayor.code).toBe(0);
+    expect((JSON.parse(mayor.stdout) as {mayor: unknown}).mayor).toBe(true);
+    const plain = run(fixture([SESSION_LINE]).env, SESSION);
+    expect(plain.code).toBe(0);
+    expect((JSON.parse(plain.stdout) as {mayor: unknown}).mayor).toBe(false);
+  });
+
+  test('D12: a mark that cannot be read is a failure (exit 1), never mayor false', () => {
+    const {env} = fixture([
+      exportLine({
+        id: SESSION_BEAD,
+        issue_type: 'task',
+        // Labels that are not a list of strings: the session bead's mark
+        // cannot be read.
+        labels: 'session-role:mayor',
+        title: 'the session',
+      }),
+    ]);
+    const result = run(env, SESSION);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('could not read');
   });
 
   test('an unreadable export is a failure: exit 1, nothing on stdout', () => {

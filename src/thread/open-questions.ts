@@ -21,6 +21,17 @@
  * bead at all (a repo not enrolled, or a capture that has not filed it yet) is
  * `untracked`: exit 0, `tracked: false`. A question whose description does not
  * parse is listed, with `form` and `recommended` null; it is never dropped.
+ *
+ * MAYOR (home-base-5igc3.95.2, D12): `mayor` says whether the session is a
+ * mayor session, from the SDK's durable mark: the `session-role:mayor` label
+ * on its session bead (what `thread mark --mayor` writes, and what the status
+ * report reads through `sessionMarksOf` for its mayor-only lines). A handoff
+ * carries the label to the successor, so a restart or resume keeps it. Never
+ * a guess from prompt text. The mark is read from the same export as the
+ * questions, so a mark that cannot be read (an unreadable export, a session
+ * bead whose labels do not parse) fails the whole read: exit 1, never
+ * `mayor: false`. An untracked session has no session bead, so no mark:
+ * `mayor: false`.
  */
 
 import type {AskForm} from './ask-format';
@@ -35,6 +46,7 @@ import {
   readSessionSightings,
   sessionBeadSighting,
 } from './session-index';
+import {sessionMarksOf} from './session-name';
 import {sessionIdFrom} from './session-select';
 import {isOpen} from './session-status';
 import {readSessionTree} from './session-tree';
@@ -60,7 +72,13 @@ export interface OpenQuestionItem {
 /** What one read came to. */
 export type OpenQuestionsRead =
   | {kind: 'failed'; reason: string}
-  | {kind: 'tracked'; questions: OpenQuestionItem[]; sessionId: string}
+  | {
+      kind: 'tracked';
+      /** D12: the session bead carries `session-role:mayor`. */
+      mayor: boolean;
+      questions: OpenQuestionItem[];
+      sessionId: string;
+    }
   | {kind: 'untracked'; sessionId: string};
 
 /** The fields of a question bead this module reads. `TreeIssue` satisfies it. */
@@ -145,6 +163,8 @@ export function outcomeOfTree(
   }
   return {
     kind: 'tracked',
+    // D12: the status report's own reader of the mark.
+    mayor: sessionMarksOf(tree.session.labels).mayor,
     questions: openQuestionItems(tree.questions),
     sessionId,
   };
@@ -187,6 +207,8 @@ export function readOpenQuestions(input: {
 export function questionsJsonOf(read: OpenQuestionsRead): null | string {
   if (read.kind === 'failed') return null;
   return JSON.stringify({
+    // D12: no session bead, so no mark: an untracked session is no mayor.
+    mayor: read.kind === 'tracked' && read.mayor,
     ok: true,
     questions: read.kind === 'tracked' ? read.questions : [],
     sessionId: read.sessionId,

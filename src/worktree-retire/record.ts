@@ -31,6 +31,14 @@ import {nameKey} from './names';
 export const RECORD_SCHEMA_VERSION = 3;
 
 const SavedSchema = z.object({
+  /**
+   * tmp/ and the accepted files, cloned to `folder`/files (archive.ts). Null: there
+   * were none, or archiving is off. Not in a record from before home-base-qxz04.31.12.
+   */
+  archive: z
+    .object({bytes: z.number(), files: z.number(), folder: z.string()})
+    .nullable()
+    .default(null),
   /** The folder with the copied beads files; null when there were none. */
   beads: z.string().nullable(),
   /** The patch of the bun.lock that `bun install` rewrote. */
@@ -61,7 +69,7 @@ export const RecordSchema = z.object({
   name: z.string(),
   /** What no command below brings back, one line each. */
   notBack: z.array(z.string()),
-  /** Every file that went without a copy, but what can be made again. */
+  /** Every file that went without a copy, but what can be made again. Not what is archived. */
   notSaved: z.array(
     z.object({bytes: z.number(), date: z.string(), path: z.string()}),
   ),

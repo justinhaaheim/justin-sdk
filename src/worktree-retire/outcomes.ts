@@ -110,9 +110,13 @@ function detailsOf(outcome: Outcome): string[] {
     case 'removed':
       return [
         ...(outcome.forced == null ? [] : [`--force: ${outcome.forced}`]),
+        ...(outcome.archive == null
+          ? []
+          : [`tmp/ and accepted files archived: ${outcome.archive}`]),
         `branch ${outcome.evidence.branch ?? '(detached)'} kept`,
         `Claude transcripts left in place: ${outcome.evidence.transcripts.dir}`,
         `record: ${outcome.record}`,
+        ...outcome.remarks,
       ];
     case 'would remove':
       return outcome.steps;

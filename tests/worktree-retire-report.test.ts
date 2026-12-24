@@ -196,13 +196,17 @@ async function page(w: World, plan: Plan, verdicts: Verdict[]) {
 /** The part of the page from one heading's id to the next h2. */
 /** As when nothing was removed yet. */
 function grouped(plan: Plan, verdicts: Verdict[]) {
-  return groupPlan(plan, {
-    back: new Map(),
-    gone: new Set(),
-    removed: new Map(),
-    unsure: new Map(),
-    verdicts,
-  });
+  return groupPlan(
+    plan,
+    {
+      back: new Map(),
+      gone: new Set(),
+      removed: new Map(),
+      unsure: new Map(),
+      verdicts,
+    },
+    true,
+  );
 }
 
 function part(html: string, id: string): string {
@@ -308,7 +312,7 @@ describe('the list', () => {
       const {plan, verdicts} = await fixture(w);
       const {html} = await page(w, plan, verdicts);
       const tmp = part(html, 'tmp');
-      expect(tmp).toContain('without a copy: 1 of 2');
+      expect(tmp).toContain('main folder: 1 of 2');
       expect(tmp).toContain('tmp/only.png');
       expect(tmp).not.toContain('tmp/same.png');
       // The files of the other worktrees of the plan are not on disk: unread.

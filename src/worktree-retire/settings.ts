@@ -4,6 +4,9 @@
  * of these keys has no effect, because a repo must not turn deletion on, nor
  * declare its own files deletable.
  *
+ * `archiveTmp` and `archive` say whether and where tmp/ is archived first (A9): only
+ * a literal false turns that off (`archiveRoot`).
+ *
  * `remove` lets `finish` remove; `sweep`, together with `remove`, lets `sweep`.
  * Both are false when absent. A config that cannot be read is an error here, and
  * `removalSwitch` reads that as off, and says so.
@@ -12,15 +15,20 @@
 import type {Measured} from '../worktree-salvage/status';
 
 import {existsSync} from 'fs';
-import {dirname, join, resolve} from 'path';
+import {dirname, isAbsolute, join, resolve} from 'path';
 
 import {
   describeConfigOutcome,
   readUserConfig,
   userConfigPath,
 } from '../sdk-config';
+import {homeFor} from './places';
 
 export interface RetireSettings {
+  /** Where the archive is, as it is written there; null for the default place. */
+  archive: string | null;
+  /** False only for a literal false (A9). */
+  archiveTmp: boolean;
   /** Folders that may go unsaved, by repo folder name (C9). */
   generated: Record<string, string[]>;
   /** `<repo>/<name>` to why it stays (C17). */
@@ -64,12 +72,46 @@ export function readRetireSettings(
   return {
     ok: true,
     value: {
+      archive: own?.archive ?? null,
+      archiveTmp: own?.archiveTmp !== false,
       generated: own?.generated ?? {},
       keep: own?.keep ?? {},
       remove: own?.remove === true,
       sweep: own?.sweep === true,
     },
   };
+}
+
+/**
+ * The folder that tmp/ and the accepted files are archived in (A1, A9); null when the
+ * user config turned that off. A config that cannot be read turns nothing off. An
+ * error: the config names a folder that cannot be used, so nothing may go.
+ */
+export function archiveRoot(
+  env: Record<string, string | undefined>,
+): Measured<string | null> {
+  const home = homeFor(env);
+  const settings = readRetireSettings(env);
+  if (settings.ok && !settings.value.archiveTmp) return {ok: true, value: null};
+  const named = settings.ok ? settings.value.archive : null;
+  const folder =
+    named == null
+      ? join(home, 'Dev', 'data', 'worktree-salvage')
+      : named.startsWith('~/')
+        ? join(home, named.slice(2))
+        : named;
+  return isAbsolute(folder)
+    ? {ok: true, value: resolve(folder)}
+    : {
+        error: `componentConfig["worktree-retire"].archive is ${JSON.stringify(named)}, which is no absolute path`,
+        ok: false,
+      };
+}
+
+/** For a list: a place that cannot be used archives nothing, and lets nothing go. */
+export function isArchiving(env: Record<string, string | undefined>): boolean {
+  const root = archiveRoot(env);
+  return !root.ok || root.value != null;
 }
 
 /** Whether this command may remove anything, and if not, why. */

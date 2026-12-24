@@ -272,7 +272,7 @@ export function lineOf(file: FoundFile): string {
   return `${file.rel}\t${file.bytes}\t${file.mtimeMs}\t${file.ctimeMs}`;
 }
 
-function listedFile(file: FoundFile): ListedFile {
+export function listedFile(file: FoundFile): ListedFile {
   return {
     bytes: file.bytes,
     date: new Date(file.mtimeMs).toISOString(),
@@ -295,7 +295,11 @@ function sizeText(files: readonly FoundFile[]): string {
 }
 
 /** True when the main checkout keeps the same bytes at the same path. */
-function sameAsMain(root: string, mainRoot: string, file: FoundFile): boolean {
+export function sameAsMain(
+  root: string,
+  mainRoot: string,
+  file: FoundFile,
+): boolean {
   const mine = join(root, file.rel);
   const theirs = join(mainRoot, file.rel);
   try {
@@ -666,7 +670,7 @@ function receivedFiles(
 
 const SHOWN = 3;
 
-function firstFew(items: readonly string[]): string {
+export function firstFew(items: readonly string[]): string {
   const rest = items.length - SHOWN;
   return `${items.slice(0, SHOWN).join(', ')}${rest > 0 ? `, and ${rest} more` : ''}`;
 }
@@ -754,6 +758,7 @@ export function classifyIgnored(task: IgnoredTask): {
     classes.held.push({
       bytes: facts?.bytes ?? null,
       detail,
+      ...(facts == null ? {} : {digest: facts.digest}),
       files: facts?.files ?? null,
       path,
     });

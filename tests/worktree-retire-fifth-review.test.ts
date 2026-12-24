@@ -413,7 +413,7 @@ describe('L11: a repository in a folder that can be made again', () => {
   test('[NC-clone-listed] accepted, its files are in the record', async () => {
     const w = world();
     fork(w);
-    const {notSaved} = await removeIt(w);
+    const {notSaved} = await removeIt(w, {archiveTmp: false});
     expect(notSaved.map((file) => file.path)).toContain(
       'node_modules/fork/note',
     );
@@ -445,7 +445,7 @@ describe('L14: the page', () => {
     const w = world({files: EXPO});
     write(w.wt, 'ios/App/A.swift', 'mine\n');
     write(w.wt, 'ios/build/Mine.app/Info.plist', 'x\n');
-    const {lost} = whatGoes(await evidenceOf(w));
+    const {lost} = whatGoes(await evidenceOf(w), false);
     expect(
       lost.map(({bytes, files, path}) => `${path} ${files} ${bytes}`),
     ).toEqual(['ios/ 1 2']);

@@ -13,16 +13,19 @@
 
 import type {Measured} from '../worktree-salvage/status';
 import type {ReportGroups, ReportRow, ReportSection} from './report-groups';
-import type {LostFiles} from './what-goes';
+import type {GoingFiles} from './what-goes';
 
 import {existsSync, readFileSync, writeFileSync} from 'fs';
 
 import {escapeHtml} from '../thread/answer-page';
 import {formatBytes, formatCount} from '../worktree-salvage/save';
+import {PAGE_STYLE} from './page-style';
 import {isMedia, type Kind, kindOf, type ReportFacts} from './report-facts';
 import {goingRows, stayingRows} from './report-groups';
 
 export interface ReportMeta {
+  /** The folder that tmp/ and accepted files are archived in first; null: that is off. */
+  archive: string | null;
   /** When the plan was made (ISO). */
   createdAt: string;
   /** The plan checked for recent use too (`plan --idle`), as the daily job does. */
@@ -35,40 +38,6 @@ export interface ReportMeta {
 const UNKNOWN = 'could not check';
 /** How a file written here is told from any other file. */
 const MARKER = '<meta name="generator" content="worktree-retire report">';
-
-const STYLE = `
-:root{color-scheme:light dark;--bg:#fbfaf8;--fg:#1b1a18;--muted:#66635c;--line:#dcd8d0;--card:#fff;--go:#2c6b41;--stay:#2f5d9e;--warn:#9a4318}
-@media (prefers-color-scheme:dark){:root{--bg:#17181a;--fg:#e8e6e1;--muted:#a29f97;--line:#383a3e;--card:#1f2124;--go:#7dc79b;--stay:#84b0ee;--warn:#e8a477}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}
-main{max-width:1000px;margin:0 auto;padding:32px 24px 120px}
-h1{font-size:32px;line-height:1.2;margin:0 0 12px}
-h2{font-size:25px;line-height:1.3;margin:88px 0 8px;padding-top:24px;border-top:2px solid var(--line)}
-h3{font-size:19px;margin:48px 0 4px}
-h4{font-size:16px;margin:32px 0 8px;color:var(--muted)}
-p{margin:0 0 14px;max-width:46em}
-a{color:var(--stay)}
-.muted,.meta{color:var(--muted)}
-.meta{font-size:15px}
-.numbers{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:24px 0}
-.numbers div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}
-.numbers b{display:block;font-size:44px;line-height:1.1}
-.go b{color:var(--go)}.stay b{color:var(--stay)}
-.warn{color:var(--warn)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:0 40px}
-ul,ol{margin:0 0 14px;padding-left:24px}
-li{margin:0 0 10px}
-.parts{list-style:none;padding:0}
-.parts li{display:grid;grid-template-columns:4.5em 1fr;gap:0 12px;padding:10px 0;margin:0;border-top:1px solid var(--line)}
-.parts b{font-size:22px;line-height:1.3;text-align:right}
-.rows{list-style:none;padding:0}
-.rows>li{padding:14px 0;margin:0;border-top:1px solid var(--line)}
-.rows .name{font-weight:650}
-.rows div{margin-top:3px}
-.short{columns:2;column-gap:40px}
-.short>li{break-inside:avoid;padding:8px 0;font-size:15px;line-height:1.45}
-@media (max-width:700px){main{padding:20px 16px 80px}h1{font-size:27px}h2{font-size:22px;margin-top:64px}.numbers{gap:8px}.numbers div{padding:12px 10px;font-size:14px;line-height:1.35}.numbers b{font-size:27px}.two{display:block}.short{columns:1}.parts li{grid-template-columns:3em 1fr}}
-`;
 
 const e = escapeHtml;
 
@@ -91,14 +60,15 @@ function total(values: readonly (Measured<number> | undefined)[]): string {
     : `at least ${sum} (${missing} of ${values.length} ${UNKNOWN})`;
 }
 
-const LOST_LABEL: Record<LostFiles['kind'], string> = {
+const LOST_LABEL: Record<GoingFiles['kind'], string> = {
   generated: ' (your config calls it generated)',
   judged: ' (judged junk)',
+  key: ' (it can hold keys, so it is never copied)',
   results: ' (test results)',
   tmp: '',
 };
 
-function lostSize(one: LostFiles): string {
+function lostSize(one: GoingFiles): string {
   return one.files == null || one.bytes == null
     ? `size: ${UNKNOWN}`
     : `${formatCount(one.files, 'file')}, ${formatBytes(one.bytes)}`;
@@ -143,6 +113,25 @@ export function renderReportPage(
       : row.goes.commits === 'content in main'
         ? 'merged, as other commits with the same changes'
         : null;
+  const wordsFor = (files: readonly GoingFiles[]) =>
+    e(
+      files
+        .map((one) => `${one.path} ${lostSize(one)}${LOST_LABEL[one.kind]}`)
+        .join('; '),
+    );
+  const archiveLines = (row: ReportRow) => {
+    if (row.goes.archived.length === 0) return [];
+    const outlook = facts.outlooks.get(row.evidence.path);
+    if (outlook?.ok !== true) {
+      return [
+        `<span class="warn">It stays for now: ${e(outlook?.error ?? UNKNOWN)}</span>`,
+      ];
+    }
+    const {found = null, place = ''} = outlook.value ?? {};
+    return [
+      `${found == null ? `Archived first, in ${e(place)}/` : `Archived already, and still the same, in ${e(found)}`}: ${wordsFor(row.goes.archived)}`,
+    ];
+  };
   /** On every row that goes, whatever its part: what is not obvious about it (K7). */
   const goesLines = (row: ReportRow) => [
     ...(notMerged(row)
@@ -155,11 +144,10 @@ export function renderReportPage(
         ? e(text)
         : `<span class="warn">Deleted with it, its commits too: ${e(text)}</span>`,
     ),
+    ...archiveLines(row),
     ...(row.goes.lost.length === 0
       ? []
-      : [
-          `Lost for good: ${e(row.goes.lost.map((one) => `${one.path} ${lostSize(one)}${LOST_LABEL[one.kind]}`).join('; '))}`,
-        ]),
+      : [`Lost for good: ${wordsFor(row.goes.lost)}`]),
     ...row.steps.map(e),
   ];
   /** The one place that writes a worktree's entry: the tests count these. */
@@ -212,7 +200,7 @@ export function renderReportPage(
     )}`;
   };
 
-  // ── tmp/, the one kind of content that goes for good ───────────────────────
+  // ── tmp/, the content that is archived first, or goes for good ─────────────
   const tmpOf = (row: ReportRow) =>
     row.evidence.ignored?.ok === true ? row.evidence.ignored.value.tmp : [];
   const tmpBytes = (row: ReportRow) =>
@@ -268,7 +256,7 @@ export function renderReportPage(
         .map((file) => `${file.path} (${formatBytes(file.bytes)})`);
       const rest = only.length - shown.length;
       lines.push(
-        `Pictures, videos and sound without a copy: ${only.length} of ${count}${unread > 0 ? `, ${unread} ${UNKNOWN}` : ''}`,
+        `Pictures, videos and sound without a copy in the project’s main folder: ${only.length} of ${count}${unread > 0 ? `, ${unread} ${UNKNOWN}` : ''}`,
       );
       if (shown.length > 0) {
         lines.push(
@@ -316,6 +304,7 @@ export function renderReportPage(
     [
       ['generated', 'folders your config calls generated'],
       ['judged', 'leftover files that Claude judged to be junk (part 4)'],
+      ['key', 'files that can hold keys or passwords, which are never copied'],
       ['results', 'test results in build folders'],
     ] as const
   ).flatMap(([kind, words]) => {
@@ -346,6 +335,14 @@ export function renderReportPage(
       `whole repositories that lie inside ${formatCount(doomed.length, 'worktree')}, with their commits. The line in red on each one names them`,
     );
   }
+  const tmpWords = `the files in their tmp/ folders: ${tmpTotal} in <a href="#tmp">${formatCount(withTmp.length, 'worktree')}</a>. ${mediaTotal}`;
+  const archivedJunk = going.filter((row) =>
+    row.goes.archived.some((one) => one.kind === 'judged'),
+  );
+  const archivedFirst =
+    meta.archive == null
+      ? ''
+      : `<p><b>What is archived first</b>, in <code>${e(meta.archive)}</code>, where <a href="file://${meta.archive.split('/').map(encodeURIComponent).join('/')}/INDEX.html">INDEX.html</a> lists it for you:</p><ul><li>${tmpWords}</li><li>leftover files that Claude judged to be junk (part 4), in ${formatCount(archivedJunk.length, 'worktree')}.</li></ul>`;
   const unmerged = going.filter(notMerged);
   const {removed} = groups;
   const left = groups.total - removed.length;
@@ -362,13 +359,13 @@ export function renderReportPage(
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 ${MARKER}
-<title>Which worktrees may be deleted?</title><style>${STYLE}</style></head><body><main>
+<title>Which worktrees may be deleted?</title><style>${PAGE_STYLE}</style></head><body><main>
 <h1>Which worktrees may be deleted?</h1>
 <p>A worktree is a second copy of a project folder. Claude makes one for each piece of work. When the work is done, the copy only takes up space. This list has ${left} of them, in ${formatCount(projects.size, 'project')}. ${already}</p>
-<div class="numbers"><div class="go"><b>${going.length}</b>would go</div><div class="stay"><b>${staying.length}</b>stay</div><div><b>${sizeOf(going)}</b>freed at most, installed packages not counted</div></div>
+<div class="numbers"><div class="go"><b>${going.length}</b>would go</div><div class="stay"><b>${staying.length}</b>stay</div><div><b>${sizeOf(going)}</b>freed at most, installed packages${meta.archive == null ? '' : ' and archived files'} not counted</div></div>
 ${unread}${unreadRecords}
-<p><b>What is lost for good:</b></p><ul>
-<li>the files in their tmp/ folders: ${tmpTotal} in <a href="#tmp">${formatCount(withTmp.length, 'worktree')}</a>. ${mediaTotal}</li>
+${archivedFirst}<p><b>What is lost for good:</b></p><ul>
+${meta.archive == null ? `<li>${tmpWords}</li>` : otherLoss.length === 0 ? '<li>No file but what can be made again.</li>' : ''}
 ${otherLoss.map((text) => `<li>${e(text)}.</li>`).join('')}</ul>
 <p>Uncommitted changes are copied first. Installed packages and build output go as well; both can be made again.</p>
 <p><b>Not merged:</b> ${unmerged.length} of the ${going.length} that would go, in all parts together. Their work is on the remote (GitHub) and on their branches, and not in main.</p>
@@ -387,10 +384,11 @@ ${
     : `<li>Every branch and every commit of your projects. No branch is deleted. This is not true of the repositories inside ${formatCount(doomed.length, 'worktree')}: they go with their commits.</li>`
 }
 <li>Your main project folders in ~/Dev. They are not touched.</li>
+${meta.archive == null ? '' : '<li>The archive. Claude never deletes anything in it. It is only on this Mac.</li>'}
 <li>Claude’s conversations from those worktrees.</li>
 <li>A record of each removal: what went, the name of every file that was not saved, and the commands that bring the worktree back. The records are in ~/.local/state/worktree-retire/removed/. To read them, run <code>justin-sdk worktree-retire log</code>.</li>
 </ul></div></div>
-${section('tmp', `What is lost for good: tmp/ in ${formatCount(withTmp.length, 'worktree')}`, `Largest first. Claude made these worktrees, and tmp/ is its scratch space. No copy is kept, only the list of names. If you want something from here, say its name in your answer.`, withTmp.length === 0 ? '<p>None.</p>' : list(withTmp.map(tmpEntry)))}
+${section('tmp', `${meta.archive == null ? 'What is lost for good' : 'What is archived first'}: tmp/ in ${formatCount(withTmp.length, 'worktree')}`, `Largest first. Claude made these worktrees, and tmp/ is its scratch space. ${meta.archive == null ? 'No copy is kept, only the list of names. If you want something from here, say its name in your answer.' : 'All of it is copied to the archive before the worktree goes, and every copy is checked.'}`, withTmp.length === 0 ? '<p>None.</p>' : list(withTmp.map(tmpEntry)))}
 ${section(
   'as-is',
   `Part 1. Go as they are: ${groups.asIs.length}`,

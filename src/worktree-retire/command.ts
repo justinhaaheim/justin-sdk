@@ -37,6 +37,13 @@ Off, they make every check, print what they would do and write nothing but the
 keep verdicts they are given. The switch does not cover run: there, the count
 you type is your consent.
 
+THE ARCHIVE. Before a worktree goes, its tmp/ folders, and each ignored path that
+somebody accepted as junk, are cloned to
+~/Dev/data/worktree-salvage/<repo>/<worktree>/<stamp>/ and compared. INDEX.html there
+lists all of it. When that cannot be done, the worktree stays. Local only, and never
+deleted by this command. "archiveTmp": false beside the switches turns it off,
+"archive" names another folder on the same volume.
+
 VERDICTS
   eligible   nothing would be lost. A "first" line names a step that comes
              before the removal: the patch of a bun.lock to keep, commits only
@@ -54,11 +61,16 @@ CHECKS, each one a hold when it finds something or cannot run:
       rewrote
   C7  no other repository or worktree inside. A worktree inside it goes first,
       by its own checks: no key accepts it, and what keeps it keeps both
-  C8  submodules clean and pushed, old ones included
+  C8  submodules clean and pushed, old ones included. Nothing is copied or
+      archived out of one, so a file git ignores in it holds the worktree, but
+      not one that can be made again or is the same in the main checkout's
   C9  each ignored path is in a tmp/ of a worktree Claude Code made (its files
       are listed, what looks like yours is noted), rebuildable by the evidence
       beside it, the same as in the main checkout, declared in your user
-      config, or beads. A built app, an archive or debug symbols hold.
+      config, or beads. A built app, an archive or debug symbols hold. So does a
+      file that can hold keys (.env, .env.*, *.pem, *.key, *.p12, *.pfx, id_rsa*,
+      id_ed25519*) in what would be archived: it is never copied. Not .env.example
+      or .env.sample, nor one that is the same in the main checkout.
   C10 every folder and file in it can be deleted
   C11 no process has its cwd or an open file inside (lsof)
   C12 no live Claude session or agent, by its registry and its lock
@@ -97,7 +109,7 @@ RECORDS per worktree: path, branch, HEAD, its commits, each hold with its
              and its Claude Code project folder with its file count.
 
 --report <file.html>  one page for the person who decides: what would go, what
-             stays and why, what is lost for good. It is written only there,
+             stays and why, what is archived first, what is lost. It is written only there,
              loads nothing, and names private files: keep it on this Mac. It
              reads sizes and tmp/ pictures from disk, which takes about a minute.
 --verdicts <file>  (see finish --help) adds the judgement on each worktree that
@@ -136,16 +148,27 @@ FOR ONE WORKTREE, in order:
      $XDG_DATA_HOME/beads-backups/<repo>/<stamp>-retire/<name>/, refs under
      refs/retired-worktrees/ that keep every commit only git's private folder for
      it names (what a fetch wrote there counts when no remote-tracking branch has
-     it), and an accepted uncommitted change into the record's folder (20 MB at most)
+     it), and an accepted uncommitted change into the record's folder (20 MB at most).
+     Then the archive: tmp/ and every accepted ignored path, as clones, each read
+     back. The same bytes in an earlier archive of this worktree are not cloned again
   4. writes the record: what was read, what is saved, every file that is not,
      and the commands that bring it back
-  5. makes every check again, and compares each copy with its source again
+  5. makes every check again, and compares each copy with its source again, the
+     archive both ways: a file more or fewer on either side leaves the worktree
   6. git worktree remove. --force only for a bun.lock that only bun install
      rewrote, an accepted change that still equals its copy, or submodules it
      just verified. The branch is always kept.
   7. completes the record
 
-tmp/ is NOT saved: the record lists its files.
+THE ARCHIVE is <archive>/<repo>/<worktree>/<stamp>/, with files/, README.txt and
+SHA256SUMS; <archive> is ~/Dev/data/worktree-salvage unless the user config names
+another one. It is made of clones, so it takes no space until the worktree is gone.
+macOS only, on the volume of the worktree, with 1 GB free; else the worktree stays. A
+copy that failed half-way stays as <stamp>.partial, and nothing there is ever
+deleted. NOT archived: what can be made again, what your config calls generated, and
+files that can hold keys, which go for good once accepted and are named in the
+record. With "archiveTmp": false in the user config tmp/ goes for good too.
+--dry-run says where each worktree's files would go, or where they are already.
 
 WHEN SOMETHING BREAKS before the removal has started (a copy that fails, a repo
 that cannot be read), that worktree is left alone with its reason and the run goes

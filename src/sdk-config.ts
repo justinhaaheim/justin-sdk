@@ -1088,6 +1088,18 @@ const componentConfigSchema = z
       ),
     'worktree-retire': z
       .looseObject({
+        archive: z
+          .string()
+          .optional()
+          .describe(
+            'The folder that worktree-retire archives in, as an absolute path or one that starts with ~/ (home-base-qxz04.31.12). Before a worktree is removed, its tmp/ folders and each ignored path that somebody accepted as junk are cloned to <archive>/<repo>/<worktree>/<stamp>/ and checked. It must be on the volume of the worktrees, or nothing is removed. USER file only. Absent (DEFAULT): ~/Dev/data/worktree-salvage.',
+          ),
+        archiveTmp: z
+          .boolean()
+          .optional()
+          .describe(
+            'false turns that archive off: tmp/ and what was accepted as junk then go for good, and the record lists their names. true (DEFAULT). A user config that cannot be read, or that holds another value here, archives. Nothing in the archive is ever deleted by worktree-retire. USER file only.',
+          ),
         generated: z
           .record(z.string(), z.array(z.string()))
           .optional()
@@ -1436,7 +1448,14 @@ export const DEFAULT_COMPONENT_CONFIG = {
     shortNotices: USAGE_CHECK_DEFAULTS.shortNotices,
     wrapUpAt: USAGE_CHECK_DEFAULTS.wrapUpAt,
   },
-  'worktree-retire': {generated: {}, keep: {}, remove: false, sweep: false},
+  'worktree-retire': {
+    archive: '~/Dev/data/worktree-salvage',
+    archiveTmp: true,
+    generated: {},
+    keep: {},
+    remove: false,
+    sweep: false,
+  },
 } as const;
 
 /** Justin's numbers, in MINUTES (home-base-uxwc D2). */

@@ -3890,7 +3890,7 @@ export const threadCommand: CommandModule = {
             .option('json', {
               default: false,
               describe:
-                'Print one JSON line: {ok, tracked, sessionId, questions: [{id, beadId, priority, title, form, recommended: {letter, label} | null, createdAt}]}. A session with no session bead prints tracked false and no questions.',
+                'Print one JSON line: {ok, tracked, mayor, sessionId, questions: [{id, beadId, priority, title, form, recommended: {letter, label} | null, createdAt}]}. A session with no session bead prints tracked false, mayor false and no questions. mayor is true when the session bead carries session-role:mayor (thread mark --mayor), the mark the status report reads; a mark that cannot be read exits 1.',
               type: 'boolean' as const,
             })
             .option('session', {

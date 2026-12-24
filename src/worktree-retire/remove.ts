@@ -5,9 +5,9 @@
  * WHY A LAST LOOK. Between the second full reading and git's deletion another
  * program can still write. Without --force git refuses a changed or untracked
  * file by itself, but it deletes a new IGNORED file in silence, and with --force
- * it deletes everything. So HEAD, the branch, git status, the beads files, the
- * class and the digest of every ignored path, and for an accepted change the
- * bytes themselves, are read once more right here (A6).
+ * it deletes everything. So HEAD, the branch, git status, the submodules, the
+ * beads files, the class and the digest of every ignored path, and for an accepted
+ * change the bytes themselves, are read once more right here (A6).
  * WHAT STAYS OPEN: an ignored file written after this look read its folder and
  * before git deletes it is lost. That is as long as the rest of the look and
  * git's own deletion take: seconds in a worktree with a big node_modules, not
@@ -38,8 +38,8 @@ import {gitEnv, gitTimeLimitMs} from '../git-env';
 import {formatCount} from '../worktree-salvage/save';
 import {runGit} from '../worktree-salvage/status';
 import {classifyIgnored, readBeadsFiles} from './contents';
-import {copiedLine} from './evidence-types';
-import {readLink, readTracked} from './git-state';
+import {copiedLine, submoduleLines} from './evidence-types';
+import {readLink, readSubmodules, readTracked} from './git-state';
 import {assertUnderInterlock} from './interlock';
 import {readStatuses} from './statuses';
 import {uncommittedFindings} from './uncommitted';
@@ -128,7 +128,9 @@ function classLines(classes: IgnoredClasses): string[] {
       (entry) => `${entry.path} (generated) ${entry.digest}`,
     ),
     ...classes.empty.map((path) => `${path} (empty)`),
-    ...classes.held.map((entry) => `${entry.path} (held)`),
+    ...classes.held.map(
+      (entry) => `${entry.path} (held) ${entry.digest ?? 'not read'}`,
+    ),
     ...classes.identical.map((path) => `${path} (as in main)`),
     ...classes.rebuildable.map((entry) => `${entry.path} (can be made again)`),
     ...classes.tmp.map((entry) => `${entry.path} (tmp) ${entry.digest}`),
@@ -172,6 +174,33 @@ function changedIgnored(
   return problems;
 }
 
+/**
+ * Which submodules are not as they were read. The worktree's own status names no file
+ * that one ignores, nor any in the folder of one that nobody initialised.
+ */
+function changedSubmodules(
+  evidence: WorktreeEvidence,
+  repoRoot: string,
+  gitDir: string,
+): string[] {
+  const {path: root, submodules} = evidence;
+  if (submodules?.ok !== true) return ['they were not read'];
+  if (submodules.value.length === 0) return [];
+  const again = readSubmodules({
+    doomed: [root, gitDir],
+    forIdle: false,
+    mainRoot: repoRoot,
+    root,
+  });
+  if (!again.ok) return [again.error];
+  const before = submoduleLines(submodules.value);
+  const now = submoduleLines(again.value);
+  const added = now.filter((line) => !before.includes(line));
+  return added.length > 0
+    ? added
+    : before.filter((line) => !now.includes(line));
+}
+
 /** What differs from `evidence` right now. Empty: nothing does. */
 export function lastLook(
   evidence: WorktreeEvidence,
@@ -205,6 +234,10 @@ export function lastLook(
   const other = changedIgnored(evidence, repoRoot, ignored, by);
   if (other.length > 0) {
     problems.push(`ignored files changed: ${other.slice(0, 5).join(', ')}`);
+  }
+  const submodules = changedSubmodules(evidence, repoRoot, link.value.gitDir);
+  if (submodules.length > 0) {
+    problems.push(`its submodules changed: ${submodules.join(', ')}`);
   }
   if (problems.length > 0) return problems;
   // The change itself, byte for byte: git with --force would not look.

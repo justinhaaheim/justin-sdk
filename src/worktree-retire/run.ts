@@ -26,6 +26,7 @@ import {appendLog} from './finish-one';
 import {assertUnderInterlock} from './interlock';
 import {finishAll, renderOutcomes} from './outcomes';
 import {type Plan, PLAN_SCHEMA_VERSION, PlanSchema, renderPlan} from './plan';
+import {isArchiving} from './settings';
 
 /** What `run` needs beyond CommandIo: is there a terminal, and how to ask. */
 export interface RetireIo extends CommandIo {
@@ -139,7 +140,7 @@ export async function runRunCommand(
     assertUnderInterlock(target.path);
   }
   await io.stdout(
-    `${renderPlan(plan, args.planFile, io.stdoutStyle, {eligibleOnly: true})}\n\n`,
+    `${renderPlan(plan, args.planFile, io.stdoutStyle, {archiving: isArchiving(io.env), eligibleOnly: true})}\n\n`,
   );
   for (const problem of problems) {
     await io.stdout(`COULD NOT READ a record: ${problem}\n\n`);

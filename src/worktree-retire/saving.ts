@@ -10,7 +10,8 @@
  *   - an ACCEPTED uncommitted change: worktree-salvage's own save, so every
  *     changed and new file, every staged version, and the patch, each re-read;
  *   - the native files (contents.ts), under native/, links as links;
- *   - an accepted patch lint-staged set aside; the patch of a bun.lock.
+ *   - an accepted patch lint-staged set aside; the patch of a bun.lock;
+ *   - tmp/ and the accepted ignored files, cloned to the archive (archive.ts).
  *
  * `stillSaved` is asked again after the second reading: a copy that no longer
  * equals its source keeps the worktree.
@@ -27,7 +28,6 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
-  statfsSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
@@ -42,20 +42,26 @@ import {
 } from '../worktree-salvage/save';
 import {runGit} from '../worktree-salvage/status';
 import {checkoutMatchesSave} from '../worktree-salvage/verify';
+import {
+  type Archived,
+  archiveDiffers,
+  type ArchivePlace,
+  type ArchiveSeams,
+  archiveWorktree,
+  freeBytesAt,
+} from './archive';
 import {commitsNotIn, RETIRED_REFS} from './commits';
 import {CHANGE_LIMIT_BYTES} from './evidence-types';
 import {changeBytes} from './uncommitted';
 
 /** Test seams. Production passes none. */
-export interface SavingSeams {
+export interface SavingSeams extends ArchiveSeams {
   /** Copies one file and returns the bytes and sha256 it read. Default: worktree-salvage's copyRegular. */
   copyFile?: (
     source: string,
     dest: string,
     mode: number,
   ) => {bytes: number; sha256: string};
-  /** Free bytes at a directory, or null when unknown. Default: statfs. */
-  freeBytes?: (dir: string) => number | null;
   /** worktree-salvage's own seams, for an accepted change. */
   salvage?: SaveSeams;
 }
@@ -66,22 +72,13 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function defaultFreeBytes(dir: string): number | null {
-  try {
-    const stats = statfsSync(dir);
-    return Number(stats.bavail) * Number(stats.bsize);
-  } catch {
-    return null;
-  }
-}
-
 /** Null when `bytes` fit at `dir` with room to spare; else why not. */
 function spaceProblem(
   dir: string,
   bytes: number,
   seams: SavingSeams,
 ): string | null {
-  const free = (seams.freeBytes ?? defaultFreeBytes)(dir);
+  const free = (seams.freeBytes ?? freeBytesAt)(dir);
   if (free == null) return `the free space at ${dir} could not be measured`;
   return free < bytes + FREE_SPACE_MARGIN
     ? `${formatBytes(bytes)} to copy, but only ${formatBytes(free)} free at ${dir}`
@@ -212,6 +209,8 @@ function copyNative(
 
 /** Everything a save made, with what `stillSaved` needs to check it again. */
 export interface Kept {
+  /** Null: archiving is off. `made` null: there was nothing to archive. */
+  archive: {made: Archived | null} | null;
   beads: BeadsFile[];
   bunLockDiff: string | null;
   change: Manifest | null;
@@ -235,12 +234,20 @@ function refProblem(repoRoot: string, ref: string): string | null {
 /** Save what the evidence says must be saved. The first thing that fails ends it. */
 export function saveWorktree(
   evidence: WorktreeEvidence,
-  places: {beads: string; folder: string; gitDir: string; repoRoot: string},
+  places: {
+    /** Null: the user config turned archiving off. */
+    archive: ArchivePlace | null;
+    beads: string;
+    folder: string;
+    gitDir: string;
+    repoRoot: string;
+  },
   changeAccepted: boolean,
   seams: SavingSeams = {},
 ): Measured<Kept> {
   const {folder, gitDir, repoRoot} = places;
   const saved: Saved = {
+    archive: null,
     beads: null,
     bunLock: null,
     change: null,
@@ -253,7 +260,11 @@ export function saveWorktree(
   if (evidence.ignored?.ok !== true) {
     return {error: 'the ignored files were not listed', ok: false};
   }
-  const natives = evidence.ignored.value.copied;
+  // A file that can hold keys is copied nowhere, whatever folder it is in (A2).
+  const keys = new Set(evidence.ignored.value.keys?.map((file) => file.path));
+  const natives = evidence.ignored.value.copied.filter(
+    (file) => !keys.has(file.path),
+  );
   let bytes = [...evidence.privateFiles, ...natives].reduce(
     (sum, file) => sum + file.bytes,
     0,
@@ -330,6 +341,18 @@ export function saveWorktree(
   }
   if (beads.value.files.length > 0) saved.beads = places.beads;
 
+  // After everything that is quick to fail: this can read gigabytes.
+  let archive: Kept['archive'] = null;
+  if (places.archive != null) {
+    const made = archiveWorktree(evidence, places.archive, seams);
+    if (!made.ok) return made;
+    archive = {made: made.value};
+    if (made.value != null) {
+      const {bytes: size, files, folder: at} = made.value;
+      saved.archive = {bytes: size, files, folder: at};
+    }
+  }
+
   if (evidence.reflogOnly?.ok !== true || evidence.reflogTips == null) {
     return {error: 'the reflog commits were not listed', ok: false};
   }
@@ -352,6 +375,7 @@ export function saveWorktree(
   return {
     ok: true,
     value: {
+      archive,
       beads: beads.value.files,
       bunLockDiff: evidence.bunLockDiff,
       change,
@@ -399,6 +423,9 @@ export function stillSaved(
     if (!match.ok) {
       problems.push(`the saved change could not be compared: ${match.error}`);
     } else if (!match.value.matches) problems.push(...match.value.reasons);
+  }
+  if (kept.archive != null) {
+    problems.push(...archiveDiffers(kept.archive.made, now));
   }
   for (const ref of kept.saved.refs) {
     const problem = refProblem(repoRoot, ref);

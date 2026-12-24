@@ -20,6 +20,7 @@ import {readReportFacts} from './report-facts';
 import {goingRows, groupPlan, stayingRows} from './report-groups';
 import {renderReportPage, writeReportFile} from './report-page';
 import {readPlanFile} from './run';
+import {archiveRoot} from './settings';
 
 export interface ReportArgs {
   planFile: string;
@@ -54,16 +55,20 @@ export async function writeReport(
   const {names, problems} = judged.value;
   const unknown = unknownNames(verdicts, names, 'of the plan', problems);
   if (unknown != null) return await refuse(unknown, 2);
-  const groups = groupPlan(plan.value, judged.value);
+  const archive = archiveRoot(io.env);
+  if (!archive.ok) return await refuse(archive.error, 1);
+  const groups = groupPlan(plan.value, judged.value, archive.value != null);
   const going = goingRows(groups);
-  const facts = await readReportFacts(going, [
-    ...going,
-    ...stayingRows(groups),
-  ]);
+  const facts = await readReportFacts(
+    going,
+    [...going, ...stayingRows(groups)],
+    archive.value,
+  );
   const reportFile = resolve(io.cwd, args.reportFile);
   const problem = writeReportFile(
     reportFile,
     renderReportPage(groups, facts, {
+      archive: archive.value,
       createdAt: plan.value.createdAt,
       idle: planWorktrees(plan.value).some((one) => one.idle != null),
       planFile,

@@ -275,7 +275,7 @@ describe('the round trip', () => {
     'what goes unsaved is listed: tmp/, and an accepted folder',
     async () => {
       const w = world();
-      configure(w, {remove: true});
+      configure(w, {archiveTmp: false, remove: true});
       write(w.wt, 'tmp/run/out.txt', 'x\n');
       write(w.wt, 'artifacts/shot.png', 'x\n');
       expect((await finish(w, {accept: [await keyOf(w)]})).code).toBe(0);

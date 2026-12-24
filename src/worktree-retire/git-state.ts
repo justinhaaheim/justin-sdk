@@ -25,6 +25,7 @@ import {
   couldNotCheck,
   type Hold,
   hold,
+  type ListedFile,
   type PrivateFile,
   type SubmoduleState,
 } from './evidence-types';
@@ -233,10 +234,17 @@ function pausedIn(gitDir: string): string[] {
   ];
 }
 
+export interface SubmoduleTask {
+  /** The folders the removal deletes, where a remote is no copy. */
+  doomed: readonly string[];
+  /** Read what C14 needs too. */
+  forIdle: boolean;
+  mainRoot: string;
+  root: string;
+}
+
 function readSubmodule(
-  root: string,
-  mainRoot: string,
-  doomed: readonly string[],
+  {doomed, forIdle, mainRoot, root}: SubmoduleTask,
   prefix: string,
   sha: string,
   path: string,
@@ -303,6 +311,8 @@ function readSubmodule(
       );
     }
   }
+  let results: ListedFile[] = [];
+  let newest: SubmoduleState['newest'];
   if (status.ok) {
     const changed = status.value.uncommitted.length;
     if (changed > 0) problems.push(`${changed} uncommitted paths`);
@@ -314,19 +324,29 @@ function readSubmodule(
         `a filter may hide edits in: ${status.value.filtered.slice(0, 5).join(', ')}`,
       );
     }
-    // The superproject's status never shows what a submodule ignores.
+    // The superproject's status never shows what a submodule ignores. Nothing is
+    // copied or archived out of one, so whatever this reading says must hold the
+    // worktree or be named: every hold, not only those with a path in `held`.
     if (tracked.ok) {
-      const {classes} = classifyIgnored({
+      const read = classifyIgnored({
         beadsAreCopied: false,
         claudeMade: false,
         declared: {ok: true, value: []},
+        forIdle,
         ignored: status.value.ignored,
         mainRoot: isRealDir(join(mainRoot, path)) ? join(mainRoot, path) : null,
         root: sub,
         tracked: tracked.value.paths,
       });
-      for (const entry of classes.held) {
-        problems.push(`ignored inside it: ${entry.path} (${entry.detail})`);
+      for (const {detail} of read.holds) {
+        problems.push(`ignored inside it: ${detail}`);
+      }
+      results = read.classes.rebuildable.flatMap((folder) =>
+        folder.list.map((file) => ({...file, path: join(path, file.path)})),
+      );
+      if (forIdle && read.newest != null) {
+        const {ms, what} = read.newest;
+        newest = {ms, what: join(path, what)};
       }
     }
   }
@@ -345,19 +365,18 @@ function readSubmodule(
       : problems.join('; '),
     head: head.ok ? head.value.trim() : null,
     initialized: true,
+    ...(newest == null ? {} : {newest}),
     path,
+    ...(results.length === 0 ? {} : {results}),
     strays: [],
     verified,
   };
 }
 
-/** `doomed`: the folders the removal deletes, where a remote is no copy. */
 export function readSubmodules(
-  root: string,
-  mainRoot: string,
-  doomed: readonly string[],
+  task: SubmoduleTask,
 ): Measured<SubmoduleState[]> {
-  const out = runGit(root, ['submodule', 'status']);
+  const out = runGit(task.root, ['submodule', 'status']);
   if (!out.ok) return out;
   const states: SubmoduleState[] = [];
   for (const line of lines(out.value)) {
@@ -368,9 +387,7 @@ export function readSubmodules(
         ok: false,
       };
     }
-    states.push(
-      readSubmodule(root, mainRoot, doomed, match[1], match[2], match[3]),
-    );
+    states.push(readSubmodule(task, match[1], match[2], match[3]));
   }
   return {ok: true, value: states};
 }

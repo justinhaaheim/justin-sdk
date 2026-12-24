@@ -36,6 +36,7 @@ import {projectDirSlug} from '../thread/transcript-messages';
 import {isAbsent, isRealDir} from '../tree-walk';
 import {formatCount} from '../worktree-salvage/save';
 import {runGit} from '../worktree-salvage/status';
+import {archivedPaths} from './archive';
 import {
   commitHolds,
   type CommitTask,
@@ -81,6 +82,7 @@ import {
 } from './in-use';
 import {assertUnderInterlock} from './interlock';
 import {badKeepKeys, type Keep, readKeeps} from './keeps';
+import {keyFindings} from './key-files';
 import {nameKey} from './names';
 import {findNeeds, needHolds, type OpenBead, readOpenBeads} from './needs';
 import {stateDir} from './places';
@@ -673,9 +675,15 @@ function readLinked(task: WorktreeTask): WorktreeEvidence {
   holds.push(...changes.holds);
   const notes = [...task.notes, ...inMainNotes(changes.changes)];
 
+  const forIdle = task.idleAt != null || task.parked.length > 0;
   const hasSubmodules = !tracked.ok || tracked.value.submodules.length > 0;
   const submodules: Findings['submodules'] = hasSubmodules
-    ? readSubmodules(root, commit.repoRoot, [root, gitDir])
+    ? readSubmodules({
+        doomed: [root, gitDir],
+        forIdle,
+        mainRoot: commit.repoRoot,
+        root,
+      })
     : {ok: true, value: []};
   if (!submodules.ok) holds.push(couldNotCheck('C8', submodules.error));
   else {
@@ -708,7 +716,7 @@ function readLinked(task: WorktreeTask): WorktreeEvidence {
       beadsAreCopied: true,
       claudeMade: task.claudeMade,
       declared: task.declared,
-      forIdle: task.idleAt != null || task.parked.length > 0,
+      forIdle,
       ignored: status.value.ignored,
       mainRoot: commit.repoRoot,
       root,
@@ -762,6 +770,17 @@ function readLinked(task: WorktreeTask): WorktreeEvidence {
     }
   }
 
+  // Last of these: a repository that C7 holds would be archived too.
+  if (ignored.ok && tracked.ok) {
+    const {value} = ignored;
+    const found = keyFindings(
+      {mainRoot: commit.repoRoot, root, tracked: tracked.value.paths},
+      archivedPaths(value, holds),
+    );
+    holds.push(...found.holds);
+    ignored = {ok: true, value: {...value, keys: found.keys}};
+  }
+
   holds.push(
     ...needHolds(
       root,
@@ -772,14 +791,20 @@ function readLinked(task: WorktreeTask): WorktreeEvidence {
   );
 
   let idle: Findings['idle'] = null;
-  if (task.idleAt != null || task.parked.length > 0) {
+  if (forIdle) {
     const files = [
       ...(tracked.ok ? tracked.value.paths : []),
       ...(status.ok
         ? status.value.uncommitted.map((line) => line.slice(3))
         : []),
     ];
-    const activity = readActivity(root, task.home, files, newestIgnored);
+    const [newest = null] = [
+      newestIgnored,
+      ...(submodules.ok ? submodules.value.map((state) => state.newest) : []),
+    ]
+      .filter((file) => file != null)
+      .sort((a, b) => b.ms - a.ms);
+    const activity = readActivity(root, task.home, files, newest);
     // F2: a Claude process that left keeps a handle for as long as it runs.
     const recent = idleHolds(activity, new Date(task.now));
     for (const line of task.parked) {

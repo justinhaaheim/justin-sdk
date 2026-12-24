@@ -26,6 +26,7 @@ import {basename, dirname} from 'path';
 import {formatCount} from '../worktree-salvage/save';
 import {decide} from './accept';
 import {withoutSlash} from './contents';
+import {HOLDS_KEYS} from './key-files';
 import {nameKey} from './names';
 import {type WhatGoes, whatGoes} from './what-goes';
 
@@ -137,6 +138,7 @@ const TASK = 'An open task still names a file in it';
 const CHANGE = 'An uncommitted change';
 const SET_ASIDE = 'Edits that a commit hook set aside';
 const REPO = 'Another repository inside it';
+const KEYS = 'Files that can hold keys or passwords';
 
 /** What a hold that can be accepted is about: the title of its group. */
 function causeOf(entry: Hold): string {
@@ -144,13 +146,22 @@ function causeOf(entry: Hold): string {
   if (entry.check === 'C6') return CHANGE;
   if (entry.check === 'C4') return SET_ASIDE;
   if (entry.check === 'C7') return REPO;
+  if (entry.detail.includes(`: ${HOLDS_KEYS}`)) return KEYS;
   return entry.detail.includes('holds built things: ')
     ? builtCause(entry.detail)
     : filesCause(pathOfHold(entry));
 }
 
 /** A worktree with several causes is listed under the first of these it has. */
-const CAUSE_ORDER = [TASK, CHANGE, SET_ASIDE, BUILT_APP, REPO, DEBUG_SYMBOLS];
+const CAUSE_ORDER = [
+  TASK,
+  CHANGE,
+  KEYS,
+  SET_ASIDE,
+  BUILT_APP,
+  REPO,
+  DEBUG_SYMBOLS,
+];
 
 function is(...checks: CheckId[]): (entry: Hold) => boolean {
   return (entry) => checks.includes(entry.check);
@@ -396,6 +407,8 @@ export function groupPlan(
     unsure,
     verdicts,
   }: Omit<JudgedPlan, 'names' | 'problems'>,
+  /** Whether tmp/ and what is accepted are archived first (archiveRoot). */
+  archiving: boolean,
 ): ReportGroups {
   const groups: ReportGroups = {
     agree: [],
@@ -418,7 +431,7 @@ export function groupPlan(
       const own = verdicts.filter(
         (entry) => nameKey(entry.worktree) === nameKey(worktree),
       );
-      const goes = whatGoes(evidence);
+      const goes = whatGoes(evidence, archiving);
       const row: ReportRow = {
         also: [],
         details: detailLines(evidence),
