@@ -1,0 +1,15 @@
+{
+  "exitCode": 0,
+  "repo": "/Users/someone/.cache/justin-sdk/e2e-justin-loop/a/repo",
+  "scenario": "a",
+  "slug": "e2eak7q2xm",
+  "sweep": {
+    "leftover": [],
+    "ok": true,
+    "reason": null,
+    "removed": ["5a1c0e01", "b7e2d402"],
+    "stopped": ["b7e2d402"]
+  },
+  "timedOut": false,
+  "wallMs": 86214
+}

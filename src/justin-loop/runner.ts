@@ -158,6 +158,17 @@ export interface JustinLoopOptions {
    */
   handoffSettleMin: number;
   /**
+   * `--keep-final-session` (D19, home-base-4k2kc): leave the run's final
+   * session running when its turn ended cleanly and no successor will be
+   * dispatched, so Justin can keep talking to it. Every other session is still
+   * stopped and verified gone (D6). `decideKeepFinalSession` is the rule.
+   *
+   * Off by default: on, a kept session keeps a live `claude` process (D8
+   * measured "state='done' WITH A LIVE PID … indefinitely"), and the life daily
+   * run, which asked for it, stops its old sessions itself.
+   */
+  keepFinalSession: boolean;
+  /**
    * `--label`: the slug half of every session label in this run (D3). null means
    * derive one from the ask. Normalised to `[a-z0-9-]` either way, because the
    * session contract interpolates the label into `--from=<label>` unquoted.
@@ -278,6 +289,8 @@ export const DEFAULT_OPTIONS: JustinLoopOptions = {
   // OFF (D15). A second ending signal that fires by default would change what
   // every existing run means, and this one has never run outside a test.
   handoffSettleMin: 0,
+  // OFF (D19): with it off, every session is stopped, exactly as before.
+  keepFinalSession: false,
   label: null,
   maxSessions: 3,
   model: 'opus',
@@ -942,13 +955,18 @@ export function signalPid(pid: number, sig: NodeJS.Signals): boolean {
  *               is gone is UNKNOWN. Not absence, not presence — its own answer,
  *               because the alternative is spending "we could not look" as
  *               "it is gone" (critical rule 6).
+ * kept          NOTHING was stopped, on purpose: `--keep-final-session` left
+ *               the run's final session running (D19, home-base-4k2kc). It is
+ *               still running, so it is NOT verified gone, and it licenses no
+ *               successor and no demand.
  */
 export type StopOutcome =
   | 'already-gone'
   | 'stopped'
   | 'no-pid'
   | 'kill-failed'
-  | 'unverified';
+  | 'unverified'
+  | 'kept';
 
 /** The two outcomes that mean the predecessor is provably not running. */
 export function isVerifiedGone(outcome: StopOutcome): boolean {
@@ -1471,6 +1489,171 @@ export function scanForOwnHandoff(
     case 'enforce':
       return {kind: 'none'};
   }
+}
+
+// ---------------------------------------------------------------------------
+// --keep-final-session (D19, home-base-4k2kc)
+// ---------------------------------------------------------------------------
+
+/** Whether `--keep-final-session` leaves this session running (D19). */
+export type KeepDecision = {kind: 'keep'; why: string} | {kind: 'stop'};
+
+/**
+ * D19 (home-base-4k2kc, its design K2): which session `--keep-final-session`
+ * leaves running. Called only with the flag on AND a session that ended
+ * cleanly with its row SEEN done (`ended` with `row: 'done'`); every other
+ * ending, an `ended` whose row was absent included (D20 F1), is stopped before
+ * this question is asked.
+ *
+ * Kept only when no successor can follow it, in this order:
+ *   - `blocked`: STOP, even as the last allowed session. The spec stops
+ *     blocked sessions as before, and the ledger's `blocked` outcome also
+ *     covers a blocked-timeout, so `outcome=blocked, stop=kept` would
+ *     contradict itself (the conductor's call, 2026-12-18).
+ *   - `enforce` with `handoffRetries` > 0: STOP. A demand wakes the session,
+ *     and `demandHandoff` refuses to wake one that is not verified gone (D10).
+ *     With 0 retries no demand is sent, so the last allowed session may stay.
+ *   - `done`: KEEP. A done handoff has no successor by construction.
+ *   - the run's last allowed session: KEEP (continue, multiple, br-unavailable,
+ *     enforce with 0 retries). Nothing can be dispatched after it.
+ *   - anything else: STOP, exactly as before.
+ */
+export function decideKeepFinalSession(input: {
+  handoffRetries: number;
+  /** `i === opts.maxSessions`: the run's position, never the arc's `n`. */
+  lastAllowed: boolean;
+  /** The bead verdict, read BEFORE any stop (D19's early read). */
+  verdict: SessionOutcome;
+}): KeepDecision {
+  const {handoffRetries, lastAllowed, verdict} = input;
+  if (verdict.kind === 'blocked') return {kind: 'stop'};
+  if (verdict.kind === 'enforce' && handoffRetries > 0) return {kind: 'stop'};
+  if (verdict.kind === 'done') {
+    return {
+      kind: 'keep',
+      why: `its handoff ${verdict.match.row.id} says done, so no successor will be dispatched`,
+    };
+  }
+  if (lastAllowed) {
+    return {
+      kind: 'keep',
+      why: "it is this run's last allowed session (--max-sessions), so nothing will be dispatched after it",
+    };
+  }
+  return {kind: 'stop'};
+}
+
+/**
+ * The continue path's spawn guard (D6), with D19's one exception (K5): a
+ * session `--keep-final-session` kept may pass ONLY as the run's last allowed
+ * session, because nothing is spawned after it. Every other outcome that is
+ * not verified gone refuses — a kept session that is NOT the last allowed one
+ * included. `decideKeepFinalSession` never keeps one, but if one got here the
+ * run would refuse rather than spawn onto it.
+ */
+export function refusesToSpawn(
+  outcome: StopOutcome,
+  lastAllowed: boolean,
+): boolean {
+  if (isVerifiedGone(outcome)) return false;
+  return !(outcome === 'kept' && lastAllowed);
+}
+
+// ---------------------------------------------------------------------------
+// D20 (home-base-4k2kc, its design K6): the cross-run guard
+//
+// Until D19, every session was stopped and verified gone before its run ended,
+// so a run that picked up a handoff never had to check that the session which
+// wrote it was gone. A kept session breaks that: the next run can pick up a
+// `continue` bead whose writer is still running in the same worktree. So when
+// the newest ledger row for the picked-up bead's `from` says `kept`, the run
+// reads `claude agents` before its first quota read and its first spawn, and
+// refuses unless that session is verified absent.
+//
+// Absence is judged exactly as stopAndVerify judges `already-gone`: one
+// readable lookup of the short id the runner watched it by, with no row, in a
+// listing that skipped no row it could not place (malformedBlocksAbsence;
+// 33.16's id-less interactive rows do not count). The run never stops a kept
+// session itself: Justin may be talking in it. A row that does not say `kept`
+// changes nothing: no listing call and no output. Rows that say `unverified`,
+// `no-pid` or `kill-failed` are a separate, older gap (home-base-3hlhq).
+// ---------------------------------------------------------------------------
+
+/** Does the newest ledger row for the picked-up bead's `from` say `kept`? */
+export function ledgerRowSaysKept(
+  read: LedgerSessionIdRead,
+): read is Extract<LedgerSessionIdRead, {kind: 'found' | 'no-session-id'}> {
+  return (
+    (read.kind === 'found' || read.kind === 'no-session-id') &&
+    read.stopOutcome === 'kept'
+  );
+}
+
+/** What the guard found (D20). */
+export type KeptPredecessorCheck =
+  /** The newest row does not say `kept`: nothing was checked. */
+  | {kind: 'not-kept'}
+  /** Verified absent from `claude agents`: proceed, printing `line`. */
+  | {kind: 'gone'; line: string}
+  /** Still listed, or not checkable: exit 2 before anything is spawned. */
+  | {kind: 'refuse'; reason: string};
+
+/**
+ * The D20 guard for a run that boots from a picked-up handoff bead. `from` is
+ * that bead's `from`, and `read` is what `readLedgerSessionId` found for it.
+ * Makes at most ONE `findAgent` call, and none unless the row says `kept`.
+ */
+export async function checkKeptPredecessor(
+  cwd: string,
+  from: string,
+  read: LedgerSessionIdRead,
+  findAgent: StopDeps['findAgent'],
+): Promise<KeptPredecessorCheck> {
+  if (!ledgerRowSaysKept(read)) return {kind: 'not-kept'};
+  const rerun = `then re-run: ${rerunCommand(from)}`;
+  const kept = `${from} was kept by --keep-final-session`;
+  if (read.kind === 'no-session-id') {
+    const stopIt =
+      read.agentsId == null
+        ? 'Stop it by the id `claude agents` shows for it if it is still running'
+        : `If it is still running, stop it with: claude stop ${read.agentsId}`;
+    return {
+      kind: 'refuse',
+      reason: `REFUSING TO SPAWN: ${kept}, and whether it is still running could not be checked: ${read.detail}. ${stopIt}; ${rerun}`,
+    };
+  }
+  const full = read.sessionId;
+  const stopIt = `If it is still running, stop it with: claude stop ${full}; ${rerun}`;
+  if (read.agentsId == null) {
+    return {
+      kind: 'refuse',
+      reason: `REFUSING TO SPAWN: ${kept} (session ${full}), and whether it is still running could not be checked: its ledger row carries no \`claude agents\` id to look it up by. ${stopIt}`,
+    };
+  }
+  const look = await findAgent(cwd, read.agentsId);
+  if (!look.ok) {
+    return {
+      kind: 'refuse',
+      reason: `REFUSING TO SPAWN: ${kept} (session ${full}), and whether it is still running could not be checked: \`claude agents\` could not be read (${look.reason}). ${stopIt}`,
+    };
+  }
+  if (look.row != null) {
+    return {
+      kind: 'refuse',
+      reason: `REFUSING TO SPAWN: ${kept} (session ${full}) and is still in \`claude agents\` (state=${look.row.state ?? 'unknown'}). A successor beside a live predecessor is the failure this check exists to prevent, and the run never stops a kept session itself: you may be talking in it. Stop it with: claude stop ${full}; ${rerun}`,
+    };
+  }
+  const blocked = malformedBlocksAbsence(read.agentsId, look.malformed);
+  if (blocked != null) {
+    return {
+      kind: 'refuse',
+      reason: `REFUSING TO SPAWN: ${kept} (session ${full}), and whether it is still running could not be checked: ${blocked}. ${stopIt}`,
+    };
+  }
+  return {
+    kind: 'gone',
+    line: `kept predecessor ${from} (session ${full}) is gone from \`claude agents\` — proceeding`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2229,12 +2412,35 @@ export function appendLedgerRow(
  * this label carries no id" — which is itself either a session whose `claude
  * agents` row was never read or a row written before the field existed, and the
  * `detail` says which. Only `found` produces an id, and it is never `''`.
+ *
+ * The two outcomes that come from a row also carry two more of THAT row's
+ * fields (D20, home-base-4k2kc K6), read in the same pass so they can never
+ * come from a different row than the id: `stopOutcome`, which says whether
+ * `--keep-final-session` left the session running, and `agentsId`, the short
+ * `claude agents` id the runner watched and stopped it by.
  */
 export type LedgerSessionIdRead =
   | {detail: string; kind: 'no-row'}
-  | {detail: string; kind: 'no-session-id'}
-  | {kind: 'found'; sessionId: string}
+  | ({detail: string; kind: 'no-session-id'} & LedgerRowFacts)
+  | ({kind: 'found'; sessionId: string} & LedgerRowFacts)
   | {kind: 'unreadable'; reason: string};
+
+/** The newest row's own fields beside its id (D20). */
+export interface LedgerRowFacts {
+  /**
+   * The row's `sessionId` field: the 8-character `claude agents` id, the one
+   * `findAgent` and `claude stop` were given for this session. null when the
+   * row carries no non-empty string there.
+   */
+  agentsId: string | null;
+  /**
+   * The row's `stopOutcome` exactly as written when it is a string. null when
+   * it was written as null (the run never had a session to stop), is absent, or
+   * is not a string. Only `'kept'` changes anything (D20), and none of the
+   * null cases can say it.
+   */
+  stopOutcome: string | null;
+}
 
 /**
  * How much of the ledger one lookup reads, from the END.
@@ -2328,11 +2534,21 @@ export function readLedgerSessionId(
     }
     if (row.label !== label) continue;
 
+    // The same row's facts, from this same parse (D20): a second scan could
+    // land on an older row with the same label, which is a different session.
+    const facts: LedgerRowFacts = {
+      agentsId:
+        typeof row.sessionId === 'string' && row.sessionId.trim() !== ''
+          ? row.sessionId.trim()
+          : null,
+      stopOutcome: typeof row.stopOutcome === 'string' ? row.stopOutcome : null,
+    };
     const full = row.fullSessionId;
     if (typeof full === 'string' && full.trim() !== '') {
-      return {kind: 'found', sessionId: full.trim()};
+      return {...facts, kind: 'found', sessionId: full.trim()};
     }
     return {
+      ...facts,
       detail:
         full === undefined
           ? `the newest ledger row for \`${label}\` predates the fullSessionId field (schemaVersion ${typeof row.schemaVersion === 'number' ? row.schemaVersion : 'unrecorded'}), so the id was never written down`
@@ -2690,7 +2906,15 @@ export const REAL_DEPS: RunnerDeps = {
 
 /** How one session's own run ended, before any bead is consulted. */
 export type SessionEnding =
-  | {kind: 'ended'}
+  /**
+   * The session's turn is over, and `row` says how that was seen (D20 F1,
+   * home-base-4k2kc): `done` when its `claude agents` row reached `done`,
+   * `absent` when the row was gone from the listing. They take the same path
+   * everywhere but one: `--keep-final-session` (D19) keeps only a row SEEN
+   * done, because an absent session is already gone and cannot be left
+   * running.
+   */
+  | {kind: 'ended'; row: 'absent' | 'done'}
   | {afterMin: number; kind: 'timeout'}
   /**
    * The session wrote its handoff bead and its row never reached `done` (D15,
@@ -3118,7 +3342,7 @@ async function watchSession(
     if (row == null || isSessionEnded(row)) {
       return {
         durationMs: deps.now() - started,
-        ending: {kind: 'ended'},
+        ending: {kind: 'ended', row: row == null ? 'absent' : 'done'},
         fullSessionId,
         id,
         listingExcusedPolls,
@@ -3862,6 +4086,18 @@ export async function runJustinLoop(
   }
 
   if (opts.dryRun) {
+    // D20: a dry run reads the ledger row (a file read) and says what a real
+    // run would check, but never reads `claude agents` for it.
+    if (
+      startBoot.plan.kind === 'handoff' &&
+      ledgerRowSaysKept(
+        deps.readLedgerSessionId(ledgerPath, startBoot.plan.match.handoff.from),
+      )
+    ) {
+      deps.write(
+        `${DIM}handoff${RESET} ${startBoot.plan.match.handoff.from} was kept by --keep-final-session: a real run checks \`claude agents\` for it before spawning anything, and refuses while it is still running\n`,
+      );
+    }
     if (!opts.usageGate) {
       deps.write(
         `${DIM}dry run — no sessions spawned${RESET}\n` +
@@ -3918,12 +4154,28 @@ export async function runJustinLoop(
    * to link to, and the successor is told so rather than handed an empty string.
    */
   let predecessorSessionId: string | null = null;
+  /**
+   * The session `--keep-final-session` left running (D19), for the run
+   * summary's `kept` line. At most one: only the run's final session is kept.
+   * `fullSessionId` is null when its `claude agents` row never showed one.
+   */
+  let kept: {
+    fullSessionId: string | null;
+    label: string;
+    sessionId: string;
+  } | null = null;
 
   // A run that BOOTS from a picked-up handoff bead has a predecessor it never
   // watched, so there is nothing in memory to hand its first session (33.12).
   // The bead's `from` is a ledger row's `label`, and that row carries the full
   // session id — so the thread link survives a `--pickup` restart. Every outcome
   // is printed: a miss must never look like a feature that did not run.
+  //
+  // The same row also says whether --keep-final-session left that predecessor
+  // running (D20, K6). If it did, `claude agents` is read here, before the
+  // first quota read and the first spawn, and a predecessor that is not
+  // verified absent refuses the whole run: nothing is dispatched.
+  let keptRefusal: string | null = null;
   if (startBoot.plan.kind === 'handoff') {
     const from = startBoot.plan.match.handoff.from;
     const read = deps.readLedgerSessionId(ledgerPath, from);
@@ -3941,12 +4193,19 @@ export async function runJustinLoop(
         }; this session's thread will not be linked to ${from}'s\n`,
       );
     }
+    const guard = await checkKeptPredecessor(cwd, from, read, deps.findAgent);
+    if (guard.kind === 'gone') {
+      deps.write(`${DIM}handoff${RESET} ${guard.line}\n`);
+    }
+    if (guard.kind === 'refuse') keptRefusal = guard.reason;
   }
+  if (keptRefusal != null) end = {exitCode: 2, reason: keptRefusal};
 
   // `i` is this run's position (`#2/3`), `n` is the session's number in the ARC
   // (33.11): they are the same thing only for a run that starts fresh, and the
   // label, the ledger row and the notification all want the arc's number.
-  for (let i = 1; i <= opts.maxSessions; i++) {
+  // A D20 refusal enters the loop not at all: no quota read, no spawn.
+  for (let i = 1; keptRefusal == null && i <= opts.maxSessions; i++) {
     const n = startN + i - 1;
     const label = sessionLabel(slug, n);
     const name = sessionName(stamp, label);
@@ -4089,14 +4348,51 @@ export async function runJustinLoop(
     // The stop REMOVES the row, and with it the only place the full session id
     // is published — which is why `runSession` captured it while polling. A
     // demand needs it (D10) and the short id would fork a copy.
+    //
+    // D19 (home-base-4k2kc, its design K3): the ONE exception. With
+    // --keep-final-session and a session that ended cleanly, the beads are read
+    // FIRST, to learn whether a successor can follow it. That read is safe for
+    // an `ended` whose row was SEEN done only: the session's turn is over and
+    // it is not writing its beads any more. The stop-first order protects the
+    // endings where it may still be writing (timeout, handoff-settled), and
+    // those never take this path. An `ended` whose row was ABSENT (D20 F1)
+    // takes today's path too: that session is already gone, so keeping it
+    // would record a running session that is not there, and stopAndVerify
+    // reports it `already-gone`. When the session is kept, that same verdict
+    // is acted on below, with no second read. When it is not kept, the early
+    // read is discarded and the stop and the read run exactly as without the
+    // flag. With the flag off nothing here runs: no early read at all.
+    let keptVerdict: SessionOutcome | null = null;
+    let keptWhy = '';
+    if (
+      opts.keepFinalSession &&
+      run.ending.kind === 'ended' &&
+      run.ending.row === 'done'
+    ) {
+      const early = decideAfterSession(scanHandoffBeads(cwd, deps.br), label);
+      const keep = decideKeepFinalSession({
+        handoffRetries: opts.handoffRetries,
+        lastAllowed: i === opts.maxSessions,
+        verdict: early,
+      });
+      if (keep.kind === 'keep') {
+        keptVerdict = early;
+        keptWhy = keep.why;
+      }
+    }
+
     // Notes stream out of the ladder itself as each rung is tried; printing
-    // `stop.notes` here as well would print every one of them twice.
-    let stop = await stopAndVerify(
-      cwd,
-      sessionId,
-      opts.stopPollSec * 1000,
-      deps,
-    );
+    // `stop.notes` here as well would print every one of them twice. A kept
+    // session runs no ladder, so its one note is printed here, once.
+    let stop: StopReport;
+    if (keptVerdict != null) {
+      const note = `kept: ${sessionId} left running by --keep-final-session — ${keptWhy}. It was NOT stopped.`;
+      deps.write(`   ${DIM}stop${RESET} ${note}\n`);
+      stop = {notes: [note], outcome: 'kept'};
+      kept = {fullSessionId: run.fullSessionId, label, sessionId};
+    } else {
+      stop = await stopAndVerify(cwd, sessionId, opts.stopPollSec * 1000, deps);
+    }
 
     if (run.ending.kind === 'agents-unreadable') {
       // We stopped watching, so we do not know what this session is doing. The
@@ -4143,7 +4439,10 @@ export async function runJustinLoop(
         `   ${YELLOW}!${RESET} session ${label} wrote handoff bead ${run.ending.beadId} but its \`claude agents\` row was still \`working\` ${run.ending.afterMin}m later (--handoff-settle-min) — stopped, and now reading its handoff beads (D15)\n`,
       );
     }
-    const scanned = decideAfterSession(scanHandoffBeads(cwd, deps.br), label);
+    // A kept session's verdict was read before the stop it skipped (D19), and
+    // is used as it stands: no second read.
+    const scanned =
+      keptVerdict ?? decideAfterSession(scanHandoffBeads(cwd, deps.br), label);
 
     if (scanned.kind !== 'br-unavailable')
       renderInvalid(scanned.invalid, deps.write);
@@ -4321,10 +4620,15 @@ export async function runJustinLoop(
     }
 
     // --- continue: spawn a successor, but ONLY off a verified-gone predecessor ---
-    if (!isVerifiedGone(stop.outcome)) {
+    // D19 (K5): a session kept as the run's LAST allowed one passes, because
+    // nothing is spawned after it. A kept session anywhere else refuses.
+    if (refusesToSpawn(stop.outcome, i === opts.maxSessions)) {
       end = {
         exitCode: 2,
-        reason: `REFUSING TO SPAWN: session ${label} is still present in \`claude agents\` after every stop attempt (${stop.outcome}). A successor on a live predecessor is the failure this check exists to prevent.`,
+        reason:
+          stop.outcome === 'kept'
+            ? `REFUSING TO SPAWN: session ${label} was left running by --keep-final-session, but it is not this run's last allowed session. A successor on a live predecessor is the failure this check exists to prevent.`
+            : `REFUSING TO SPAWN: session ${label} is still present in \`claude agents\` after every stop attempt (${stop.outcome}). A successor on a live predecessor is the failure this check exists to prevent.`,
       };
       break;
     }
@@ -4369,7 +4673,26 @@ export async function runJustinLoop(
     `\n${BOLD}── run summary ──${RESET}\n` +
       `  stopped     ${end.reason}${bound}\n` +
       `  sessions    ${sessionsRun}\n` +
+      (kept == null ? '' : `  kept        ${keptSummary(kept)}\n`) +
       `  ledger      ${ledgerPath}\n\n`,
   );
   return end.exitCode;
+}
+
+/**
+ * The run summary's `kept` line (D19, K4): which session was left running on
+ * purpose, and the command that stops it. The FULL id is the one to stop it
+ * by. When its `claude agents` row never showed one, the line says so and
+ * names the short id, the one the runner's own stop ladder passes to
+ * `claude stop` — never an empty id (critical rule 7).
+ */
+function keptSummary(kept: {
+  fullSessionId: string | null;
+  label: string;
+  sessionId: string;
+}): string {
+  const left = `${kept.label} was left running by --keep-final-session`;
+  return kept.fullSessionId == null
+    ? `${left}; its full session id is UNKNOWN (its \`claude agents\` row never showed one). Stop it with: claude stop ${kept.sessionId}`
+    : `${left} (session ${kept.fullSessionId}). Stop it with: claude stop ${kept.fullSessionId}`;
 }

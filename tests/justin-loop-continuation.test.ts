@@ -260,7 +260,13 @@ describe('readLedgerSessionId — the id comes back off disk (33.12)', () => {
 
   test('the FULL id comes back, never the 8-character one beside it', () => {
     const read = readLedgerSessionId(ledger([rowJson({})]), 'the-arc-1');
-    expect(read).toEqual({kind: 'found', sessionId: PRED});
+    // The same row's agentsId and stopOutcome come back beside it (D20).
+    expect(read).toEqual({
+      agentsId: PRED.slice(0, 8),
+      kind: 'found',
+      sessionId: PRED,
+      stopOutcome: 'stopped',
+    });
     // Spelled out because the two differ by truncation, and the short one is a
     // legal string that would sail through any "is it set?" check.
     expect(read.kind === 'found' ? read.sessionId : '').not.toBe(
@@ -276,8 +282,10 @@ describe('readLedgerSessionId — the id comes back off disk (33.12)', () => {
       rowJson({fullSessionId: newer}),
     ]);
     expect(readLedgerSessionId(path, 'the-arc-1')).toEqual({
+      agentsId: PRED.slice(0, 8),
       kind: 'found',
       sessionId: newer,
+      stopOutcome: 'stopped',
     });
   });
 
@@ -363,7 +371,12 @@ describe('readLedgerSessionId — the id comes back off disk (33.12)', () => {
       rowJson({}),
     ]);
     const whole = readLedgerSessionId(path, 'the-arc-1');
-    expect(whole).toEqual({kind: 'found', sessionId: PRED});
+    expect(whole).toEqual({
+      agentsId: PRED.slice(0, 8),
+      kind: 'found',
+      sessionId: PRED,
+      stopOutcome: 'stopped',
+    });
 
     // A tail smaller than one row: nothing whole survives the cut, so there is
     // no match — and no crash, and no id invented out of half a row.

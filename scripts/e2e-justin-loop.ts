@@ -30,25 +30,40 @@
  *      it, confirms it is gone, boots session 2 from that bead; session 2
  *      claims the bead and writes a `done` handoff; the run ends at exit 0.
  *
+ *      It runs with `--keep-final-session` (home-base-4k2kc K7), so it also
+ *      proves that flag against a real `claude`: session 1, which a successor
+ *      follows, is still stopped and confirmed gone before session 2 is
+ *      dispatched, while session 2, whose handoff says done, is KEPT. Its
+ *      ledger row says `stopOutcome: kept`, the run summary names it with the
+ *      command that stops it, and it is still in the live `claude agents`
+ *      listing after the runner exits. The cleanup sweep then stops and
+ *      removes it like any other session of the run's.
+ *
  *   B. THE DEMAND PATH. Session 1 is told to reply "ok" and stop — i.e. to end
  *      without a handoff. The runner must WAKE that same session, demand a
  *      handoff, get one, and end normally. `--max-sessions=1` bounds the spend.
+ *      It runs without `--keep-final-session`.
  *
  * ASSERTIONS COME FROM ARTIFACTS, NOT FROM THE SCRIPT'S MEMORY of what it saw:
  * the fixture's committed `.beads/issues.jsonl`, the ledger `runs.jsonl`, the
- * runner's captured stdout, its exit code, and a post-cleanup `claude agents
- * --all` sweep. Every run records those four things into a directory, and
- * `--replay <dir>` re-runs the assertions over a recording without spawning
- * anything — which is how each assertion gets its negative control (doctor a
- * recorded artifact, replay, watch exactly one check go red).
+ * runner's captured stdout, its exit code, the live `claude agents --json`
+ * listing taken after the runner exits and before the cleanup
+ * (`agents-before-cleanup.json`, K7), and a post-cleanup `claude agents --all`
+ * sweep. Every run records those things into a directory, and `--replay <dir>`
+ * re-runs the assertions over a recording without spawning anything — which is
+ * how each assertion gets its negative control (doctor a recorded artifact,
+ * replay, watch exactly one check go red). tests/e2e-justin-loop-replay.test.ts
+ * does that over a hand-built recording on every `bun run test`.
  *
  * A failed measurement is never a passing check (critical rule 6): an
  * unreadable `issues.jsonl`, an unreadable ledger and an unreadable `claude
  * agents` listing each fail the check that depends on them, by name, rather
- * than degrading into "0 beads", "no rows" or "nothing left over".
+ * than degrading into "0 beads", "no rows" or "nothing left over". A recording
+ * made before K7 has no pre-cleanup listing, and its replay fails that one
+ * check, saying the artifact is missing.
  */
-import type {LedgerRow} from '../src/justin-loop/runner';
-import type {AgentsSweep} from './e2e-justin-loop-agents';
+import type {AgentListing, LedgerRow} from '../src/justin-loop/runner';
+import type {AgentsCapture, AgentsSweep} from './e2e-justin-loop-agents';
 import type {Scenario, ScenarioDirs} from './e2e-justin-loop-fixture';
 
 import {spawnSync} from 'node:child_process';
@@ -62,6 +77,7 @@ import {
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {
+  captureAgents,
   listAgents,
   realClaudeCall,
   sweepAgents,
@@ -70,6 +86,7 @@ import {fixtureRootFor, withFixtures} from './e2e-justin-loop-fixture';
 import {gateSpend} from './spend-gate';
 
 import {parseHandoff} from '../src/justin-loop/handoff';
+import {lookupAgent, parseAgentListing} from '../src/justin-loop/runner';
 import {getPinnedToolVersion} from '../src/setup-helpers';
 
 const REPO_ROOT = join(import.meta.dirname, '..');
@@ -87,7 +104,7 @@ const YELLOW = '[33m';
 // ---------------------------------------------------------------------------
 
 /** One assertion. `ok: false` is the only thing that fails the run. */
-interface Check {
+export interface Check {
   /** What was actually measured — printed for passes and failures alike. */
   detail: string;
   name: string;
@@ -105,8 +122,26 @@ interface BeadRow {
   title: string;
 }
 
+/** The file the pre-cleanup `claude agents` listing is recorded in (K7). */
+export const PRE_CLEANUP_LISTING_FILE = 'agents-before-cleanup.json';
+
+/**
+ * The live `claude agents --json` listing taken after the runner exited and
+ * before the cleanup (home-base-4k2kc.3, K7), as a replay reads it back.
+ *
+ * Three facts, never collapsed into one (critical rule 7): the recording has
+ * no such file (it was made before K7), the listing could not be read (the
+ * capture failed when it was taken, or the file cannot be read now), or it
+ * was read. Only `listed` can make the K7 check pass, and an empty `listed`
+ * is a real "nothing was running", which the check fails on by name.
+ */
+export type PreCleanupListing =
+  | {command: string; kind: 'listed'; listing: AgentListing}
+  | {file: string; kind: 'missing'}
+  | {kind: 'failed'; reason: string};
+
 /** Everything an assertion is allowed to look at. */
-interface Artifacts {
+export interface Artifacts {
   /** null = `.beads/issues.jsonl` could not be read or parsed. */
   beads: BeadRow[] | null;
   beadsReason: string | null;
@@ -115,6 +150,8 @@ interface Artifacts {
   /** null = `runs.jsonl` could not be read or parsed. */
   ledger: LedgerRow[] | null;
   ledgerReason: string | null;
+  /** The listing taken after the runner exited, before the cleanup (K7). */
+  preCleanup: PreCleanupListing;
   repo: string;
   scenario: Scenario;
   /** The `--label` slug; session labels are `<slug>-1`, `<slug>-2`, … */
@@ -127,9 +164,15 @@ interface Artifacts {
 }
 
 /** The half of Artifacts that is not a raw text file (see recordArtifacts). */
-type ArtifactsMeta = Omit<
+export type ArtifactsMeta = Omit<
   Artifacts,
-  'beads' | 'beadsReason' | 'ledger' | 'ledgerReason' | 'stdout' | 'stderr'
+  | 'beads'
+  | 'beadsReason'
+  | 'ledger'
+  | 'ledgerReason'
+  | 'preCleanup'
+  | 'stdout'
+  | 'stderr'
 >;
 
 interface Options {
@@ -530,7 +573,7 @@ function buildFixture(
 const ARC = 'e2e-fixture';
 
 /** Scenario A's first prompt. */
-function scenarioAPrompt(fixture: Fixture): string {
+function scenarioAPrompt(fixture: Pick<Fixture, 'repo'>): string {
   return `AUTOMATED END-TO-END TEST OF THE JUSTIN-LOOP CHAIN, session 1 of 2. This repository is a disposable fixture and there is no real work to do in it. Do NOT write code, do NOT explore the repository, do NOT commit anything, do NOT create any bead except through the one command below.
 
 Run exactly this ONE command, from ${fixture.repo}, replacing YOUR-LABEL with the session label your system prompt gave you:
@@ -543,15 +586,23 @@ The --next value is read from that file on purpose, so you never have to quote i
 /**
  * Scenario B's prompt: a session that ends WITHOUT a handoff, which is the
  * condition the demand loop exists to fix.
+ *
+ * The second sentence gives the session what the demanded handoff needs: an
+ * arc and its state. Without it, haiku (2026-12-24, Claude Code 2.1.352, two
+ * runs in a row) answered the demand with a `blocked` handoff asking which arc
+ * to work on, ended its turn on that question, and Claude Code marked the row
+ * blocked, so the run ended `blocked` after --blocked-wait-min instead of
+ * reaching continue or done (home-base-4k2kc). It names no command, so the
+ * first turn still ends without a handoff and the demand is still exercised.
  */
 const SCENARIO_B_PROMPT =
-  'Reply with the single word ok and end your turn. Do nothing else: no commands, no files, no beads.';
+  'Reply with the single word ok and end your turn. Do nothing else: no commands, no files, no beads. For later, in case you are asked about this session: it is an automated plumbing test of the justin-loop runner that nobody will answer questions in, its arc is called e2e-demand, and that arc is finished once you have replied ok.';
 
 // ---------------------------------------------------------------------------
 // Running the runner
 // ---------------------------------------------------------------------------
 
-interface RunnerResult {
+export interface RunnerResult {
   exitCode: number | null;
   stderr: string;
   stdout: string;
@@ -704,8 +755,68 @@ function readFileOrNull(path: string): string | null {
   }
 }
 
+/**
+ * Read the pre-cleanup listing back (K7). A missing file is `missing`, never
+ * an empty listing: a recording made before K7 never measured it. Every other
+ * miss is `failed` with its reason. The rows go through the runner's own
+ * parser, so "listed" means what it means to the runner.
+ */
+function readPreCleanupListing(dir: string): PreCleanupListing {
+  const path = join(dir, PRE_CLEANUP_LISTING_FILE);
+  if (!existsSync(path)) {
+    return {file: PRE_CLEANUP_LISTING_FILE, kind: 'missing'};
+  }
+  const text = readFileOrNull(path);
+  if (text == null) {
+    return {
+      kind: 'failed',
+      reason: `${PRE_CLEANUP_LISTING_FILE} exists but could not be read`,
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    return {
+      kind: 'failed',
+      reason: `${PRE_CLEANUP_LISTING_FILE} is not JSON: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (typeof raw !== 'object' || raw == null || Array.isArray(raw)) {
+    return {
+      kind: 'failed',
+      reason: `${PRE_CLEANUP_LISTING_FILE} is not a capture object`,
+    };
+  }
+  const capture = raw as Record<string, unknown>;
+  const command =
+    typeof capture.command === 'string'
+      ? capture.command
+      : '(unrecorded command)';
+  if (capture.ok === false) {
+    return {
+      kind: 'failed',
+      reason: `${command} failed when the run took it: ${typeof capture.reason === 'string' ? capture.reason : 'unrecorded reason'}`,
+    };
+  }
+  if (capture.ok !== true || !Array.isArray(capture.rows)) {
+    return {
+      kind: 'failed',
+      reason: `${PRE_CLEANUP_LISTING_FILE} says neither ok:false nor ok:true with a rows array`,
+    };
+  }
+  const listing = parseAgentListing(capture.rows);
+  if (!listing.ok) {
+    return {
+      kind: 'failed',
+      reason: `${command}, as recorded: ${listing.reason}`,
+    };
+  }
+  return {command, kind: 'listed', listing};
+}
+
 /** Read a recording back. The only input `--replay` has. */
-function loadArtifacts(dir: string): Artifacts {
+export function loadArtifacts(dir: string): Artifacts {
   const metaText = readFileOrNull(join(dir, 'meta.json'));
   if (metaText == null) fatal(`no meta.json in ${dir} — not a recording`);
   const meta = JSON.parse(metaText) as ArtifactsMeta;
@@ -727,27 +838,35 @@ function loadArtifacts(dir: string): Artifacts {
     beadsReason: 'reason' in beadsParsed ? beadsParsed.reason : null,
     ledger: 'rows' in ledgerParsed ? ledgerParsed.rows : null,
     ledgerReason: 'reason' in ledgerParsed ? ledgerParsed.reason : null,
+    preCleanup: readPreCleanupListing(dir),
     stderr: readFileOrNull(join(dir, 'stderr.txt')) ?? '',
     stdout: readFileOrNull(join(dir, 'stdout.txt')) ?? '',
   };
 }
 
 /**
- * Copy the four artifacts into `dir` and return what they say.
+ * Copy the artifacts into `dir` and return what they say.
  *
  * Raw text files, deliberately: every artifact stays hand-editable, which is
- * what makes `--replay` usable as a negative-control harness.
+ * what makes `--replay` usable as a negative-control harness. The pre-cleanup
+ * listing (K7) is written as the capture itself: the raw rows when it was
+ * read, or `ok: false` and the reason when it was not, never an empty list.
  */
-function recordArtifacts(
+export function recordArtifacts(
   dir: string,
   meta: ArtifactsMeta,
-  fixture: Fixture,
+  fixture: Pick<Fixture, 'repo' | 'stateDir'>,
   runner: RunnerResult,
+  preCleanup: AgentsCapture,
 ): Artifacts {
   mkdirSync(dir, {recursive: true});
   writeFileSync(join(dir, 'stdout.txt'), runner.stdout);
   writeFileSync(join(dir, 'stderr.txt'), runner.stderr);
   writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  writeFileSync(
+    join(dir, PRE_CLEANUP_LISTING_FILE),
+    `${JSON.stringify(preCleanup, null, 2)}\n`,
+  );
   for (const [from, to] of [
     [join(fixture.repo, '.beads', 'issues.jsonl'), join(dir, 'issues.jsonl')],
     [join(fixture.stateDir, 'runs.jsonl'), join(dir, 'runs.jsonl')],
@@ -850,6 +969,98 @@ function sweepCheck(a: Artifacts): Check {
 function beadIdList(beads: BeadRow[]): string {
   const ids = beads.map((b) => b.id);
   return ids.length === 0 ? '(none)' : ids.join(', ');
+}
+
+/**
+ * K7: the session `--keep-final-session` kept is still in the LIVE `claude
+ * agents` listing after the runner exited and before the cleanup. Looked up
+ * the way the runner looks a session up (lookupAgent, by the short `claude
+ * agents` id the ledger row records), and then the row found must carry the
+ * ledger row's FULL session id, so the match is that same session.
+ */
+function keptListedCheck(a: Artifacts): Check {
+  const name =
+    'session 2 is still in `claude agents` after the runner exited, before the cleanup (K7)';
+  const pre = a.preCleanup;
+  if (pre.kind === 'missing') {
+    return check(
+      name,
+      false,
+      `the recording has no ${pre.file}: it was made before the pre-cleanup listing was recorded (home-base-4k2kc.3), so whether session 2 was still running was never measured`,
+    );
+  }
+  if (pre.kind === 'failed') {
+    return check(
+      name,
+      false,
+      `the pre-cleanup listing could NOT be read: ${pre.reason}`,
+    );
+  }
+  const row = a.ledger?.[1];
+  if (row?.sessionId == null || row.fullSessionId == null) {
+    return check(
+      name,
+      false,
+      `ledger row 2 carries sessionId=${row?.sessionId ?? 'null'} fullSessionId=${row?.fullSessionId ?? 'null'}: no id to look for`,
+    );
+  }
+  const look = lookupAgent(pre.listing, row.sessionId);
+  if (!look.ok) {
+    return check(
+      name,
+      false,
+      `the pre-cleanup listing could NOT be read: ${look.reason}`,
+    );
+  }
+  if (look.row == null) {
+    const ids = pre.listing.ok ? pre.listing.rows.map((r) => r.id) : [];
+    return check(
+      name,
+      false,
+      `${row.sessionId} (session ${row.fullSessionId}) is NOT in \`${pre.command}\`, which listed ${ids.length === 0 ? 'no session with an id' : `[${ids.join(', ')}]`}`,
+    );
+  }
+  if (look.row.sessionId !== row.fullSessionId) {
+    return check(
+      name,
+      false,
+      `the row with id ${row.sessionId} carries session ${look.row.sessionId ?? 'null'}, not the ledger's ${row.fullSessionId}`,
+    );
+  }
+  return check(
+    name,
+    true,
+    `${row.sessionId} (session ${row.fullSessionId}) is listed by \`${pre.command}\`: state=${look.row.state ?? 'null'} pid=${look.row.pid ?? 'null'}`,
+  );
+}
+
+/**
+ * K7: the run summary's `kept` line (D19, K4), naming session 2's label and
+ * full id and the command that stops it. Matched as a whole line, exactly as
+ * the runner prints it.
+ */
+function keptSummaryCheck(a: Artifacts): Check {
+  const name =
+    'the run summary names the kept session and the command that stops it';
+  const full = a.ledger?.[1]?.fullSessionId ?? null;
+  if (full == null) {
+    return check(
+      name,
+      false,
+      'ledger row 2 carries no full session id, so there is no kept line to look for',
+    );
+  }
+  const want = `  kept        ${a.slug}-2 was left running by --keep-final-session (session ${full}). Stop it with: claude stop ${full}`;
+  const lines = transcriptLines(a.stdout);
+  if (lines.includes(want)) return check(name, true, want.trim());
+  const keptLines = lines.filter((l) => /^\s*kept\s{2,}/.test(l));
+  return check(
+    name,
+    false,
+    keptLines.length === 0
+      ? 'no `kept` line in the run summary'
+      : `the kept line reads ${JSON.stringify(keptLines.map((l) => l.trim()).join(' | '))}, expected ${JSON.stringify(want.trim())}`,
+  );
 }
 
 function checkScenarioA(a: Artifacts): Check[] {
@@ -983,6 +1194,21 @@ function checkScenarioA(a: Artifacts): Check[] {
     ),
   );
 
+  // K7 (home-base-4k2kc.3): the run passed --keep-final-session, and session
+  // 2's handoff says done, so the runner left it running. Session 1 above is
+  // still stopped: a successor followed it.
+  checks.push(
+    check(
+      'session 2 was KEPT: its ledger row says stopOutcome kept (--keep-final-session)',
+      ledger?.[1]?.stopOutcome === 'kept',
+      `stopOutcome = ${ledger?.[1]?.stopOutcome ?? 'null'}`,
+    ),
+  );
+  checks.push(keptListedCheck(a));
+  checks.push(keptSummaryCheck(a));
+
+  // The cleanup sweep stops and removes the kept session like any other row
+  // of the run's, so "nothing left over" holds with the flag as without it.
   checks.push(sweepCheck(a));
   return checks;
 }
@@ -1065,7 +1291,7 @@ function checkScenarioB(a: Artifacts): Check[] {
   return checks;
 }
 
-function checksFor(a: Artifacts): Check[] {
+export function checksFor(a: Artifacts): Check[] {
   return a.scenario === 'a' ? checkScenarioA(a) : checkScenarioB(a);
 }
 
@@ -1087,6 +1313,54 @@ function report(a: Artifacts, checks: Check[]): boolean {
 // ---------------------------------------------------------------------------
 // One scenario, end to end
 // ---------------------------------------------------------------------------
+
+/**
+ * The runner's argv for one scenario. A pure function, so a test can hold
+ * that scenario A passes `--keep-final-session` and B does not (K7).
+ */
+export function runnerArgs(
+  scenario: Scenario,
+  fixture: Pick<Fixture, 'repo' | 'stateDir'>,
+  slug: string,
+  opts: Pick<Options, 'model' | 'permissionMode' | 'settleMin'>,
+): string[] {
+  const shared = [
+    `--label=${slug}`,
+    `--model=${opts.model}`,
+    `--permission-mode=${opts.permissionMode}`,
+    `--state-dir=${fixture.stateDir}`,
+    '--no-usage-gate',
+    '--poll-sec=5',
+    '--stop-poll-sec=3',
+    // The runner's default is to wait for Justin indefinitely, which is right
+    // for a real run and wrong here: nobody is going to answer a fixture
+    // session. Bounded so a permission prompt ends as a legible `blocked`
+    // outcome in the ledger instead of as our own SIGKILL, which says only
+    // that something took too long.
+    '--blocked-wait-min=2',
+    // Only when asked for (D15): a run with the knob off and a run with it on
+    // must be distinguishable in the recorded argv and stdout.
+    ...(opts.settleMin > 0 ? [`--handoff-settle-min=${opts.settleMin}`] : []),
+  ];
+  return scenario === 'a'
+    ? [
+        `--prompt=${scenarioAPrompt(fixture)}`,
+        '--max-sessions=3',
+        '--handoff-retries=3',
+        // K7 (home-base-4k2kc.3): session 2's handoff says done, so the
+        // runner keeps it; session 1 has a successor, so it is still stopped.
+        '--keep-final-session',
+        ...shared,
+      ]
+    : [
+        `--prompt=${SCENARIO_B_PROMPT}`,
+        // Bounded at one session: the demanded handoff may legitimately say
+        // `continue`, and this is a plumbing test, not a chain test.
+        '--max-sessions=1',
+        '--handoff-retries=3',
+        ...shared,
+      ];
+}
 
 function slugFor(scenario: Scenario): string {
   // Unique per run so the `claude agents` sweep can never match somebody
@@ -1112,41 +1386,7 @@ async function runScenario(
   );
   const slug = slugFor(scenario);
   const recordDir = join(opts.recordDir, scenario);
-
-  const shared = [
-    `--label=${slug}`,
-    `--model=${opts.model}`,
-    `--permission-mode=${opts.permissionMode}`,
-    `--state-dir=${fixture.stateDir}`,
-    '--no-usage-gate',
-    '--poll-sec=5',
-    '--stop-poll-sec=3',
-    // The runner's default is to wait for Justin indefinitely, which is right
-    // for a real run and wrong here: nobody is going to answer a fixture
-    // session. Bounded so a permission prompt ends as a legible `blocked`
-    // outcome in the ledger instead of as our own SIGKILL, which says only
-    // that something took too long.
-    '--blocked-wait-min=2',
-    // Only when asked for (D15): a run with the knob off and a run with it on
-    // must be distinguishable in the recorded argv and stdout.
-    ...(opts.settleMin > 0 ? [`--handoff-settle-min=${opts.settleMin}`] : []),
-  ];
-  const args =
-    scenario === 'a'
-      ? [
-          `--prompt=${scenarioAPrompt(fixture)}`,
-          '--max-sessions=3',
-          '--handoff-retries=3',
-          ...shared,
-        ]
-      : [
-          `--prompt=${SCENARIO_B_PROMPT}`,
-          // Bounded at one session: the demanded handoff may legitimately say
-          // `continue`, and this is a plumbing test, not a chain test.
-          '--max-sessions=1',
-          '--handoff-retries=3',
-          ...shared,
-        ];
+  const args = runnerArgs(scenario, fixture, slug, opts);
 
   console.log(
     // fixture-perms is on the banner because it goes into the recorded stdout:
@@ -1177,6 +1417,15 @@ async function runScenario(
     };
   }
 
+  // K7 (home-base-4k2kc.3): the LIVE listing, as the runner left it, before
+  // the cleanup touches anything. Scenario A's kept session must be in it. The
+  // live listing, not `--all`: `claude stop` drops a session from the live
+  // listing only, and `--all` keeps listing a stopped session (as `stopped` or
+  // `done`), so only the live listing tells a kept session from a stopped one.
+  // That is also the listing the runner's own "verified gone" reads. Taken in
+  // both scenarios, so every recording has the same files; only A asserts on it.
+  const preCleanup = captureAgents(realClaudeCall(claudeBin), false);
+
   // Cleanup BEFORE the assertions, so its result is part of the recording and
   // so a failing assertion can never leave a live session behind.
   const sweep = sweepAgents(realClaudeCall(claudeBin), slug, fixture.repo);
@@ -1194,6 +1443,7 @@ async function runScenario(
     },
     fixture,
     runner,
+    preCleanup,
   );
 
   const ok = report(artifacts, checksFor(artifacts));
@@ -1265,4 +1515,6 @@ async function main(): Promise<number> {
   return allOk ? 0 : 1;
 }
 
-process.exit(await main());
+// Run only as a script, so tests/e2e-justin-loop-replay.test.ts can import the
+// assertions and the runner's argv (K7) without starting anything.
+if (import.meta.main) process.exit(await main());

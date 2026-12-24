@@ -203,7 +203,35 @@ export interface DispatchCall {
   env: Record<string, string>;
 }
 
+/**
+ * One row already in `runs.jsonl` (33.12). `sessionId` (the short `claude
+ * agents` id) and `stopOutcome` are optional so a row can be written as one
+ * from before either field (D20): an absent key reads back as null, as the
+ * real reader reads a missing field.
+ */
+export interface LedgerSeedRow {
+  fullSessionId: string | null;
+  label: string;
+  sessionId?: string | null;
+  stopOutcome?: string | null;
+}
+
+/** One `findAgent` call, with what had happened before it (D20). */
+export interface AgentsLookup {
+  /** `claude --bg` calls made before this lookup, resumes included. */
+  dispatchesBefore: number;
+  id: string;
+  /** `/usage` reads made before this lookup. */
+  usageReadsBefore: number;
+}
+
 export interface LoopResult {
+  /**
+   * Every `findAgent` call, in order (D20). A guard that must make NO listing
+   * call is asserted here: `events` deliberately does not carry lookups, so
+   * every older exact-order assertion keeps its meaning.
+   */
+  agentsLookups: AgentsLookup[];
   /** br argv, in order. */
   brCalls: string[][];
   /** Every `claude --bg` invocation, argv AND env, in order. */
@@ -247,6 +275,12 @@ export const MAX_POLLS = 500;
  * honest default for a repo where nothing is waiting.
  */
 export async function runLoop(spec: {
+  /**
+   * Rows already in `claude agents` when the run starts (D20): a session an
+   * earlier run kept with --keep-final-session and that is still running.
+   * Never dispatched by this run, and never stopped by it.
+   */
+  agentsAtStart?: AgentRow[];
   /** false on a given global poll = `claude agents --json` failed that time. */
   agentsReadable?: (poll: number) => boolean;
   /**
@@ -280,7 +314,7 @@ export async function runLoop(spec: {
    * bead it is booting from. `fullSessionId: null` is a session whose `claude
    * agents` row was never read — a failed measurement, not an absent one.
    */
-  ledgerSeed?: {fullSessionId: string | null; label: string}[];
+  ledgerSeed?: LedgerSeedRow[];
   /** The ledger file itself could not be read, and this is why. */
   ledgerUnreadable?: string;
   /**
@@ -329,6 +363,8 @@ export async function runLoop(spec: {
   let usageReads = 0;
   const transcriptProbes: {fullSessionId: string | null; now: number}[] = [];
   const pollsFor = new Map<string, number>();
+  const agentsLookups: AgentsLookup[] = [];
+  for (const row of spec.agentsAtStart ?? []) rows.set(row.id, row);
 
   let created = 0;
   const br: BrRunner = (_cwd, args) => {
@@ -472,6 +508,11 @@ export async function runLoop(spec: {
           `runJustinLoop did not terminate within ${MAX_POLLS} polls`,
         );
       }
+      agentsLookups.push({
+        dispatchesBefore: dispatchCalls.length,
+        id,
+        usageReadsBefore: usageReads,
+      });
       if (spec.agentsReadable?.(polls) === false) {
         return Promise.resolve({
           ok: false,
@@ -537,12 +578,18 @@ export async function runLoop(spec: {
       if (row == null) {
         return {detail: `no ledger row for \`${label}\``, kind: 'no-row'};
       }
+      // The same row's facts (D20), as the real reader returns them.
+      const facts = {
+        agentsId: row.sessionId ?? null,
+        stopOutcome: row.stopOutcome ?? null,
+      };
       return row.fullSessionId == null
         ? {
+            ...facts,
             detail: `the newest ledger row for \`${label}\` carries no fullSessionId`,
             kind: 'no-session-id',
           }
-        : {kind: 'found', sessionId: row.fullSessionId};
+        : {...facts, kind: 'found', sessionId: row.fullSessionId};
     },
     readUsage: () => {
       usageReads++;
@@ -598,6 +645,7 @@ export async function runLoop(spec: {
     deps,
   );
   return {
+    agentsLookups,
     brCalls,
     dispatchCalls,
     dispatches: dispatchCalls.map((call) => call.args),

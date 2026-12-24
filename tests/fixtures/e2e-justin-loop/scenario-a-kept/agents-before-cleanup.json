@@ -1,0 +1,37 @@
+{
+  "command": "claude agents --json",
+  "ok": true,
+  "rows": [
+    {
+      "cwd": "/Users/someone/Dev/some-project",
+      "kind": "interactive",
+      "name": "",
+      "pid": 40112,
+      "sessionId": "0c9d8e7f-1a2b-4c3d-8e4f-5a6b7c8d9e00",
+      "startedAt": 1766090000000,
+      "status": "idle"
+    },
+    {
+      "cwd": "/Users/someone/Dev/other-project",
+      "id": "77aa11bb",
+      "kind": "background",
+      "name": "2026-12-18 13:10 nightly-check-1",
+      "pid": 39870,
+      "sessionId": "77aa11bb-2c3d-4e5f-9a6b-7c8d9e0f1a2b",
+      "startedAt": 1766091000000,
+      "state": "working",
+      "status": "busy"
+    },
+    {
+      "cwd": "/Users/someone/.cache/justin-sdk/e2e-justin-loop/a/repo",
+      "id": "b7e2d402",
+      "kind": "background",
+      "name": "2026-12-18 14:00 e2eak7q2xm-2",
+      "pid": 41577,
+      "sessionId": "b7e2d402-3f9a-4b6d-8c21-6e0d4a9f7b02",
+      "startedAt": 1766095252630,
+      "state": "done",
+      "status": "idle"
+    }
+  ]
+}

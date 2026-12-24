@@ -812,6 +812,14 @@ void yargs(ARGV)
             'How many times a session that ended without a valid handoff bead is RESUMED and told to write one before the run gives up, files a bug bead and exits 2. 0 disables the demand and just stops the run.',
           type: 'number',
         })
+        // D19 (home-base-4k2kc): the life daily run feature-detects this exact
+        // name with `justin-loop --help | grep -- '--keep-final-session'`.
+        .option('keep-final-session', {
+          default: LOOP_DEFAULTS.keepFinalSession,
+          describe:
+            'Leave the run’s final session running, so you can keep talking to it, when its turn ended cleanly and no successor will be dispatched: its handoff says done, or it is the last session --max-sessions allows. Every other session is stopped as before: a blocked, timed-out or unreadable one, one followed by a successor, and one about to be told to hand off (--handoff-retries above 0). The ledger records the kept session as stop=kept, and the run summary names it with the command that stops it. The exit code and stop reason do not change.',
+          type: 'boolean',
+        })
         .option('handoff-settle-min', {
           default: LOOP_DEFAULTS.handoffSettleMin,
           describe:
@@ -966,6 +974,7 @@ void yargs(ARGV)
         gatePollMin: argv['gate-poll-min'],
         handoffRetries: argv['handoff-retries'],
         handoffSettleMin: argv['handoff-settle-min'],
+        keepFinalSession: argv['keep-final-session'],
         label: argv.label ?? null,
         maxSessions: argv['max-iterations'] ?? argv['max-sessions'],
         model: argv.model,

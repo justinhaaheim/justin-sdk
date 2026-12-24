@@ -1,0 +1,33 @@
+
+[1mjustin-loop[0m [2m→[0m /Users/someone/.cache/justin-sdk/e2e-justin-loop/a/repo
+[2mprompt=AUTOMATED END-TO-END TEST OF THE JUSTIN-LOOP CHAIN, session 1 of 2. (hand-built recording: the prompt is shortened)  model=haiku  perms=auto  max=3 sessions  labels=e2eak7q2xm-1…e2eak7q2xm-3  usage-gate=DISABLED[0m
+[2mno wall-clock timeout — sessions end when they hand off (--timeout-min to bound it); blocked sessions wait 2m for you, then stop[0m
+[2mclaude=/Users/someone/.local/bin/claude[0m
+[2mledger /Users/someone/.cache/justin-sdk/e2e-justin-loop/a/state/runs.jsonl[0m
+
+[2mhandoff[0m no open handoff beads (checked, label `handoff`)
+[2mhandoff[0m NOT picked up: --prompt was given explicitly; pass --pickup to start from the newest
+[1m#1/3[0m [2m2026-12-18 14:00 e2eak7q2xm-1[0m
+   [2mbackground 5a1c0e01 · inspect: claude logs 5a1c0e01 · step in: claude attach 5a1c0e01[0m
+   [2mstop[0m claude stop 5a1c0e01: exit 0
+   [2mstop[0m verified gone: 5a1c0e01 absent from `claude agents` on 2 consecutive polls after claude stop
+   [32mcontinue[0m[2m · 41s · no commit · stop=stopped[0m
+   [2mquota[0m [33m[gate disabled][0m[2m /usage not read — quota UNKNOWN, not 0% (--no-usage-gate)[0m
+   [2mhandoff e2e-1q4 · disposition=continue · arc=e2e-fixture[0m
+   e2e session 1: no work was done, this is a plumbing fixture
+   [2mnext session boots from e2e-1q4[0m
+[1m#2/3[0m [2m2026-12-18 14:00 e2eak7q2xm-2[0m
+   [2mbackground b7e2d402 · inspect: claude logs b7e2d402 · step in: claude attach b7e2d402[0m
+   [2mstop[0m kept: b7e2d402 left running by --keep-final-session — its handoff e2e-8zt says done, so no successor will be dispatched. It was NOT stopped.
+   [32mdone[0m[2m · 39s · no commit · stop=kept[0m
+   [2mquota[0m [33m[gate disabled][0m[2m /usage not read — quota UNKNOWN, not 0% (--no-usage-gate)[0m
+   [2mhandoff e2e-8zt · disposition=done · arc=e2e-fixture[0m
+   e2e chain complete: session 2 claimed the handoff bead and finished the arc
+   [2mclosed e2e-8zt — chain complete, read by justin-loop run 202612181400-e2eak7q2xm[0m
+
+[1m── run summary ──[0m
+  stopped     done — e2e-fixture is finished (handoff bead e2e-8zt)
+  sessions    2
+  kept        e2eak7q2xm-2 was left running by --keep-final-session (session b7e2d402-3f9a-4b6d-8c21-6e0d4a9f7b02). Stop it with: claude stop b7e2d402-3f9a-4b6d-8c21-6e0d4a9f7b02
+  ledger      /Users/someone/.cache/justin-sdk/e2e-justin-loop/a/state/runs.jsonl
+

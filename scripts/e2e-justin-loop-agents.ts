@@ -89,8 +89,22 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
-/** Parse `claude agents [--all] --json` stdout. `label` names the call. */
-export function parseAgents(stdout: string, label: string): AgentsRead {
+/**
+ * What one `claude agents [--all] --json` call printed, kept RAW (home-base
+ * -4k2kc.3, K7): the rows exactly as Claude Code wrote them, every field, so a
+ * recording can be read again later by any parser. A call that could not run,
+ * exited non-zero, or printed something that is not a JSON array is the
+ * `ok: false` member, never an empty `rows` (critical rule 7).
+ */
+export type AgentsCapture =
+  | {command: string; ok: false; reason: string}
+  | {command: string; ok: true; rows: unknown[]};
+
+/** `JSON.parse` and the array check, shared by every reader of the output. */
+function parseAgentsArray(
+  stdout: string,
+  label: string,
+): {ok: false; reason: string} | {ok: true; rows: unknown[]} {
   let raw: unknown;
   try {
     raw = JSON.parse(stdout);
@@ -103,8 +117,13 @@ export function parseAgents(stdout: string, label: string): AgentsRead {
   if (!Array.isArray(raw)) {
     return {ok: false, reason: `${label} did not return an array`};
   }
+  return {ok: true, rows: raw as unknown[]};
+}
+
+/** The rows of one listing, already known to be an array. */
+function parseAgentRows(raw: unknown[], label: string): AgentsRead {
   const rows: AgentRowLite[] = [];
-  for (const item of raw as unknown[]) {
+  for (const item of raw) {
     if (typeof item !== 'object' || item == null || Array.isArray(item)) {
       return {
         ok: false,
@@ -125,24 +144,51 @@ export function parseAgents(stdout: string, label: string): AgentsRead {
   return {ok: true, rows};
 }
 
+/** Parse `claude agents [--all] --json` stdout. `label` names the call. */
+export function parseAgents(stdout: string, label: string): AgentsRead {
+  const parsed = parseAgentsArray(stdout, label);
+  if (!parsed.ok) return parsed;
+  return parseAgentRows(parsed.rows, label);
+}
+
+/**
+ * One `claude agents [--all] --json` call, its rows kept raw (K7). The e2e
+ * records this as the listing taken after the runner exits and before the
+ * cleanup, which is where a session `--keep-final-session` left running must
+ * still be.
+ */
+export function captureAgents(call: ClaudeCall, all: boolean): AgentsCapture {
+  const args = ['agents', ...(all ? ['--all'] : []), '--json'];
+  const command = `claude ${args.join(' ')}`;
+  const result = call(args);
+  if (result.error != null) {
+    return {
+      command,
+      ok: false,
+      reason: `${command} could not run: ${result.error}`,
+    };
+  }
+  if (result.status !== 0) {
+    return {
+      command,
+      ok: false,
+      reason: `${command} exited ${result.status ?? 'without a status (killed)'}`,
+    };
+  }
+  const parsed = parseAgentsArray(result.stdout, command);
+  return parsed.ok
+    ? {command, ok: true, rows: parsed.rows}
+    : {command, ok: false, reason: parsed.reason};
+}
+
 /**
  * `claude agents --json`, or with `--all` the ended sessions too. The plain
  * listing is the LIVE one: a stopped session leaves it within seconds.
  */
 export function listAgents(call: ClaudeCall, all: boolean): AgentsRead {
-  const args = ['agents', ...(all ? ['--all'] : []), '--json'];
-  const label = `claude ${args.join(' ')}`;
-  const result = call(args);
-  if (result.error != null) {
-    return {ok: false, reason: `${label} could not run: ${result.error}`};
-  }
-  if (result.status !== 0) {
-    return {
-      ok: false,
-      reason: `${label} exited ${result.status ?? 'without a status (killed)'}`,
-    };
-  }
-  return parseAgents(result.stdout, label);
+  const captured = captureAgents(call, all);
+  if (!captured.ok) return {ok: false, reason: captured.reason};
+  return parseAgentRows(captured.rows, captured.command);
 }
 
 /**
